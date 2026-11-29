@@ -939,6 +939,19 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         @test (general(joinpath(out, "a.csv"))["blueprint_function"], general(joinpath(out, "b.csv"))["blueprint_function"]) ==
               ("variant_a", "variant_b")
         @test count(startswith("variants-"), readdir(out)) == 1
+        # the file that defines the builder is the last source (here listed first, before a helper): the folder is named
+        # after it, and runs include it after the helpers
+        write(joinpath(srcdir, "variant_helper.jl"), "variant_helper() = 1\n")
+        write(joinpath(srcdir, "ordered.jl"), """
+            ordered_cfg() = SimulationConfig(create_param_dict(:N => 7, :sim_func_name => :advection_solver_1d),
+                                             create_method_dict(:m => create_param_dict()), [:m];
+                                             sources = [@__FILE__, joinpath(@__DIR__, "variant_helper.jl")])
+            """)
+        include(joinpath(srcdir, "ordered.jl"))
+        set_sim_config!(Main.ordered_cfg)
+        @test basename.(cfg().sources) == ["variant_helper.jl", "ordered.jl"]
+        @test PDEStudio.save_params_to_csv("ordered", out, Dict("Save Type" => "test"))
+        @test startswith(general(joinpath(out, "ordered.csv"))["blueprint"], "ordered-")
         # loading runs the code (which switches the target module) and finds the builder where the code ran
         reset_manager!()
         PDEStudio.load_and_apply_csv!(joinpath(out, "b.csv"))
@@ -2286,6 +2299,53 @@ ingroup("agent") && @testset "Studio features: window access, lines with compare
     PDEStudio.load_and_apply_csv!(joinpath(dir, "series_export.csv"))      # the look carries the series
     @test haskey(manager.ui[:series][:data], "paper") && manager.ui[:series][:x_axis] === :cfl
     studio_clear_series!()
+end
+
+ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    set_stat_preset!("hyperbolic")
+    config = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                              create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                              varied = create_varied_dict(:N => [20, 40, 80, 160, 320]), reference = :exact_advection_factory)
+    launch_plotter(config; style = :lines)
+    studio_set!(:x_axis => :N, :u_axis => :l1error)
+    studio_set!(:t => 1.0)
+    # 1. A log axis over a swept parameter has its ticks at the swept values (all of them, or every k-th that fits)
+    @test PDEStudio._swept_axis_values() == [20.0, 40.0, 80.0, 160.0, 320.0]
+    studio_option!(:x_axis_1d, :log_scale, true)
+    ax = only(PDEStudio._plot_axes())
+    @test ax.xticks[] isa PDEStudio._Log10Ticks && ax.xticks[].values == [20.0, 40.0, 80.0, 160.0, 320.0]
+    @test Makie.get_tickvalues(ax.xticks[], 20.0 * (1 + 1e-12), 320.0) == [20.0, 40.0, 80.0, 160.0, 320.0]
+    @test PDEStudio._swept_ticks([20.0, 40, 80, 160, 320], 20, 320; max_ticks = 3) == [20.0, 80.0, 320.0]
+    @test isnothing(PDEStudio._swept_ticks([20.0, 40], 50, 100))   # (fewer than two in range: decades)
+    studio_option!(:x_axis_1d, :log_scale, false)
+    studio_set!(:x_axis => :x)
+    @test isnothing(PDEStudio._swept_axis_values())                # (a space axis: no swept values)
+
+    # 2. Lines over the variable of a plot axis are off (the same curve would be drawn once per value)
+    studio_set!(:x_axis => :N, :u_axis => :l1error)
+    studio_set!(:line_target => :N)
+    @test manager.line_state[1] === :methods && occursin("Lines over N are off: it is on a plot axis", studio_state().status.text)
+    studio_set!(:line_target => :methods)
+
+    # 3. Stored runs that can't be shown (a display resolution above the limit) are reported, and an export without
+    #    them isn't written
+    studio_set!(:x_axis => :x, :u_axis => :Solution)
+    set_resolution!(:x, 10_000); set_resolution!(:t, 10_000)
+    PDEStudio.force_simulation()
+    st = studio_state().status
+    @test st.level === :error && occursin("can't be shown", st.text) && occursin("display resolution", st.text)
+    @test !isempty(manager.load_failures)
+    err = try studio_export("too_fine"; formats = [:png]); nothing catch e; e end
+    @test err isa ErrorException && occursin("Not exported", err.msg)
+    set_resolution!(:x, 200); set_resolution!(:t, 50)
+    PDEStudio.force_simulation()
+    @test isempty(manager.load_failures) && studio_state().status.level !== :error
+    @test !isempty(studio_export("fine"; formats = [:png]))
+    reset_plotter!()
 end
 
 any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" begin

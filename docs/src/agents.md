@@ -161,7 +161,14 @@ studio_option!(:labels, :title, "Heat equation")
 ```
 
 On a log-scaled axis, values of a line or scatter plot that aren't positive (an error that is exactly 0 at t = 0) are
-left out of the drawing; the axis stays logarithmic.
+left out of the drawing; the axis stays logarithmic. A log-scaled x axis over a swept parameter (a convergence plot over
+`N`) has its ticks at the swept values (20, 40, 80, …; every second or third one if the labels don't fit), other log
+axes at decades.
+
+Lines (`:line_target`) over the variable that is on a plot axis are off (the status line says so): they would draw
+the same curve once per value. Stored runs that can't be shown, e.g. because the display resolution needs more than
+5 × 10⁷ points (x × y × t), are reported in the status line as an error, and `studio_export` refuses to write a
+figure without them: lower the resolution (`set_resolution!(:t, 50)`) first.
 
 ## Moving the camera
 

@@ -186,7 +186,12 @@ function _load_for_display(params::ParamDict, domain, mode::Val)
         return _load_snapshots(params, res, findfirst(==(time_dim), dim_keys))
     catch e
         # A missing file is normal (the simulation has not run yet); anything else is worth a warning.
-        e isa SimFileNotFoundError || @warn "Could not load the data of $(params)" exception = (e, catch_backtrace())
+        if !(e isa SimFileNotFoundError)
+            @warn "Could not load the data of $(params)" exception = (e, catch_backtrace())
+            # (reported in the status line once the data is collected, see `update_plot_data_collection!`)
+            msg = first(split(sprint(showerror, e isa LoadError ? e.error : e), '\n'))
+            msg in manager.load_failures || push!(manager.load_failures, msg)
+        end
         return nothing
     end
 end
@@ -695,6 +700,8 @@ Assembles missing tensors into `PlotSweepData` caches and prunes inactive ones f
 function update_plot_data_collection!(plot_data_dict, sim_config, active_methods; force_reload=false)
     force_reload && empty!(plot_data_dict)
     missing_methods = filter(m -> !haskey(plot_data_dict, m), active_methods)
+    # (what couldn't be loaded is reported until the data is loaded again)
+    (force_reload || !isempty(missing_methods)) && empty!(manager.load_failures)
     if !isempty(missing_methods)
         domain = _get_template_domain(sim_config)  # loaded once for all methods
         # The numerical methods first: the references are laid out on their domains and times (per sweep point).
@@ -708,6 +715,12 @@ function update_plot_data_collection!(plot_data_dict, sim_config, active_methods
     # Collect first: deleting while iterating a Dict skips entries.
     for k in collect(keys(plot_data_dict))
         Symbol(k) in active_methods || delete!(plot_data_dict, k)
+    end
+    # Stored runs that can't be shown (e.g. a display resolution above the limit) are not drawn: the status line says
+    # why, instead of the run's "finished", so an empty plot or a blank export isn't taken for a result
+    if !isempty(manager.load_failures)
+        _status!("Some stored runs can't be shown and are left out of the plots: " *
+                 _short(join(manager.load_failures, "; "), 160), :error)
     end
     return plot_data_dict
 end

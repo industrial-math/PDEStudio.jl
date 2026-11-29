@@ -92,7 +92,7 @@ of the same code share one folder** (the folder's `blueprint.csv` says `builds, 
 files, then calls the builder. It is looked up where the files ran first (a file may load a package that sets
 another target module, as `using HyperCloud` does), then in the target module. Each builder is confirmed on its own.
 The function must be found again by its name: one that the target module defines (like solvers), or one that the
-configuration's source files define. A configuration bound as a value (`launch_plotter(test_advection_1d())`) has no
+configuration's source files define; the file that defines it becomes the last source (the folder is named after it). A configuration bound as a value (`launch_plotter(test_advection_1d())`) has no
 blueprint: its exports hold values only.
 
 **A CSV without a blueprint** holds values for solvers of packages: it loads without running code, in a session

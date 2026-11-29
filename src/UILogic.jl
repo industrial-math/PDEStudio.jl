@@ -2619,6 +2619,12 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
         # (`studio_export` passes its name and formats instead of the name box and the export settings)
         request, manager.export_request = manager.export_request, nothing
         empty!(manager.last_export)
+        # (stored runs that can't be shown would be missing from the figure: an export without them isn't written)
+        if !isempty(manager.load_failures)
+            _status!("Not exported: some stored runs can't be shown (" * _short(join(manager.load_failures, "; "), 120) *
+                     "); fix that first, e.g. lower the display resolution.", :error)
+            return
+        end
         raw_filename = isnothing(request) ? _box_text(saveBox) : request.name
         isempty(raw_filename) && (raw_filename = "plot_export")
         
