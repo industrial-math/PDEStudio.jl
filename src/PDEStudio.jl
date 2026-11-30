@@ -208,6 +208,7 @@ Base.@kwdef mutable struct PlotManager
     pending_domain::Any = nothing                                    # data with axes the window lacks (rebuilt on "Run")
     is_exporting::Bool = false
     missing_runs::Vector{ParamDict} = ParamDict[]                    # runs the last dry run (set_compute!(false)) didn't find
+    load_failures::Vector{String} = String[]                         # why stored runs couldn't be loaded for display (status line)
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button
     last_export::Vector{String} = String[]                           # the files the last export wrote
     skip_next_camera_extract::Bool = false

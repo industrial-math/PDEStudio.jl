@@ -712,6 +712,13 @@ function _resolve_line_state!(T::Symbol, compare_target, pd, sim_data)
         vals = numeric ? collect(all_vals[picks]) : collect(picks)   # (non-numeric sweeps by index, like their sliders)
     end
     (isnothing(idx) || isempty(vals)) && return
+    # (a variable on a plot axis, e.g. the x axis over the swept parameter: a line per value would draw the same curve
+    # once per value)
+    if idx in manager.active_axes[]
+        _status!("Lines over $(frontend_key(target === :time ? :t : target)) are off: it is on a plot axis; choose " *
+                 "another variable for the lines (Lines) or the axis.", :warn)
+        return
+    end
     manager.line_state = (target, idx, labels, vals)
     methods = manager.methods[]
     by_value = compare_target === :methods   # (the methods are the subplots' titles)

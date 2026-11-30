@@ -370,6 +370,19 @@ function _function_blueprint(builder::Function, config::SimulationConfig)
     return nothing
 end
 
+# The file that defines `builder` is the configuration's own file: the last of its sources (PDEStudioCore's sources
+# contract, as `load_config_file` puts the file it runs last), so runs include it after the helpers and its blueprint
+# folder is named after it. Only if all of the builder's methods are defined in one file the sources list.
+function _builder_file_last!(config::SimulationConfig, builder::Function)
+    files = unique(normpath(string(m.file)) for m in methods(builder))
+    length(files) == 1 || return config
+    i = findfirst(src -> normpath(abspath(src)) == only(files), config.sources)
+    (isnothing(i) || i == length(config.sources)) && return config
+    src = config.sources[i]
+    config.sources = String[config.sources[1:i-1]; config.sources[i+1:end]; src]
+    return config
+end
+
 # The configuration that the function `func` builds after a blueprint's files ran in the module `ran_in`: the function
 # is looked up there first (where the files defined it; a file may load a package that sets another target module,
 # e.g. `using HyperCloud`), then in the target module (a function of a package).

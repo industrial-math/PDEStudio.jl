@@ -278,7 +278,7 @@ Any other function (an anonymous one, a local one, one defined in the REPL) is b
 returns. Returns the bound configuration.
 """
 function set_sim_config!(builder::Function)
-    config = to_simulation_config(builder, string(nameof(builder)))
+    config = _builder_file_last!(to_simulation_config(builder, string(nameof(builder))), builder)
     blueprint = _function_blueprint(builder, config)
     bound = set_sim_config!(config)
     manager.blueprint = blueprint
@@ -366,7 +366,7 @@ end
 
 function launch_plotter(builder::Function; kwargs...)
     # (a function that builds the configuration: bound as `set_sim_config!(builder)` binds it, with its blueprint)
-    config = to_simulation_config(builder, string(nameof(builder)))
+    config = _builder_file_last!(to_simulation_config(builder, string(nameof(builder))), builder)
     fig = launch_plotter(config; kwargs...)
     manager.blueprint = _function_blueprint(builder, config)
     return fig

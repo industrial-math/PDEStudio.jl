@@ -750,16 +750,37 @@ function _set_ticks!(ax::Axis, ui_x, ui_y)
             format[] === f || (format[] = f)
         end
         t = _axis_ticks(ax, ui, scale, horizontal)
-        ticks[] === t || (ticks[] = t)
+        _same_ticks(ticks[], t) || (ticks[] = t)
     end
     return nothing
 end
 
 function _axis_ticks(ax, ui, scale, horizontal)
     count = get(ui, :tick_count, 0)
+    # (a horizontal axis over a swept parameter gets its ticks at the swept values)
     scale === log10 && return _Log10Ticks(ax.layoutobservables.computedbbox, horizontal, max(count, 0),
-                                         Float64((horizontal ? ax.xticklabelsize : ax.yticklabelsize)[]))
+                                         Float64((horizontal ? ax.xticklabelsize : ax.yticklabelsize)[]),
+                                         horizontal ? _swept_axis_values() : nothing)
     return count > 0 ? LinearTicks(count) : Makie.automatic
+end
+
+# The swept values the horizontal axis shows (its variable a swept parameter with numeric values; a joint sweep by its
+# first parameter), positive and sorted, or `nothing`
+function _swept_axis_values()
+    w = manager.widgets
+    haskey(w, :x_axis) || return nothing
+    sel = w[:x_axis].selection[]
+    (isnothing(sel) || sel === :none) && return nothing
+    var = occursin('|', string(sel)) ? Symbol(split(string(sel), '|')[2]) : Symbol(sel)
+    data = manager.plot_data[]
+    isempty(data) && return nothing
+    pd = _primary_sweep(data)
+    i = findfirst(isequal(var), manager.plot_vars)
+    (isnothing(i) || i > length(pd.active_param_values)) && return nothing
+    vals = _shown_sweep_values(var, pd.active_param_values[i])
+    _is_numeric_sweep(vals) || return nothing
+    pos = sort!(unique!(Float64[v for v in vals if v > 0]))
+    return length(pos) >= 2 ? pos : nothing
 end
 
 """
@@ -767,19 +788,48 @@ end
 
 The ticks of a log10 axis: 1, 2, 3, 5 × 10ᵏ, 1, 2, 5 × 10ᵏ, the decades or every k-th decade, the densest of them
 whose labels don't overlap on the axis (`box`: the observable box of the axis area, which Makie updates before it
-recomputes the ticks of a resized axis) and that has at most `count` ticks (`0`: up to 10).
+recomputes the ticks of a resized axis) and that has at most `count` ticks (`0`: up to 10). An axis over a swept
+parameter (`values`: its swept values) gets its ticks at the swept values instead: all of them, or every k-th, the
+densest that fits.
 """
 struct _Log10Ticks
     box::Any
     horizontal::Bool
     count::Int
     labelsize::Float64
+    values::Union{Nothing, Vector{Float64}}
 end
+_Log10Ticks(box, horizontal, count, labelsize) = _Log10Ticks(box, horizontal, count, labelsize, nothing)
+
+# (an axis's ticks are set again only if they change: every assignment redraws them)
+_same_ticks(a, b) = a === b
+_same_ticks(a::_Log10Ticks, b::_Log10Ticks) =
+    a.box === b.box && a.horizontal == b.horizontal && a.count == b.count && a.labelsize == b.labelsize && isequal(a.values, b.values)
+
 
 function Makie.get_tickvalues(t::_Log10Ticks, vmin, vmax)
     length_px = Float64(Makie.widths(t.box[])[t.horizontal ? 1 : 2])
-    return _log10_ticks(vmin, vmax; max_ticks = t.count > 0 ? t.count : 10,
-                        fits = ticks -> _log_labels_fit(ticks, vmin, vmax, length_px, t.horizontal, t.labelsize))
+    fits = ticks -> _log_labels_fit(ticks, vmin, vmax, length_px, t.horizontal, t.labelsize)
+    max_ticks = t.count > 0 ? t.count : 10
+    if !isnothing(t.values)
+        swept = _swept_ticks(t.values, vmin, vmax; max_ticks = max_ticks, fits = fits)
+        isnothing(swept) || return swept
+    end
+    return _log10_ticks(vmin, vmax; max_ticks = max_ticks, fits = fits)
+end
+
+# Ticks at swept values in `[vmin, vmax]`: all of them, or every k-th (from the first), the densest with at most
+# `max_ticks` ticks whose labels fit; `nothing` with fewer than two in range
+function _swept_ticks(values, vmin, vmax; max_ticks::Int = 10, fits = Returns(true))
+    tol = 1e-9 * (log10(vmax) - log10(vmin))   # (values at the limits, which come back from the log scale with round-off)
+    in_range = filter(v -> log10(vmin) - tol <= log10(v) <= log10(vmax) + tol, values)
+    length(in_range) >= 2 || return nothing
+    for k in 1:length(in_range) - 1
+        ticks = in_range[1:k:end]
+        length(ticks) >= 2 || break
+        length(ticks) <= max_ticks && fits(ticks) && return ticks
+    end
+    return in_range[[1, length(in_range)]]
 end
 
 function _log10_ticks(vmin, vmax; max_ticks::Int = 10, fits = Returns(true))

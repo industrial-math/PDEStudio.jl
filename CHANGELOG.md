@@ -6,6 +6,8 @@ What has changed since the last release. Released versions are described in the
 ## Unreleased
 
 ### New
+- **Log axes over a swept parameter** (a convergence plot over `N`) have their ticks at the swept values (all of them,
+  or every k-th that fits), instead of at decades.
 - `studio_export(...; rasterize = true)` (or a resolution factor, `rasterize = 3`) draws the plots as images inside
   PDF/SVG for one export (Files → Settings → Rasterization): a heatmap of a fine grid becomes a small file.
 - **Zoom insets:** `studio_inset!(xlims, ylims; plot, position, size)` shows a region of a 1D subplot in a corner
@@ -66,6 +68,14 @@ What has changed since the last release. Released versions are described in the
   statistics (`statistics`), and loading it warns about those the session doesn't register.
 
 ### Fixed
+- **Runs that can't be shown are reported:** a display resolution above the limit (x × y × t points over 5 × 10⁷)
+  left the plots empty while the status line said "finished"; now the status line shows the error with its reason,
+  and an export is refused instead of writing a blank figure.
+- **Lines over the variable of a plot axis** (`:line_target` equal to the x axis, e.g. kept from another
+  configuration) are off with a status message, instead of drawing the same curve once per value.
+- **The file that defines a bound builder is the last source** (`set_sim_config!(f)`, `launch_plotter(f)`), as for
+  a loaded configuration file: runs include it after the helpers, and its blueprint folder is named after it (before:
+  after whichever source was listed last).
 - **Stat presets in a blueprint:** `set_stat_preset!` in a source included a file of PDEStudioCore, which an export
   recorded (the blueprint folder got machine paths) and a load refused. Files a package includes into itself are
   no longer recorded nor refused (PDEStudioCore).
