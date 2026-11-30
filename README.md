@@ -34,7 +34,7 @@ Pkg.add("PDEStudio")
 
 ## Documentation
 
-For comprehensive guides on the reactive UI architecture, layout synchronization, parameter sweeping, and advanced server deployment macros, please refer to the **[Official Documentation](https://industrial-math.github.io/PDEStudio.jl/dev/)**.
+For comprehensive guides on the reactive UI architecture, layout synchronization, parameter sweeping, and advanced server deployment macros, please refer to the **[Official Documentation](https://www.industrial-mathematics.org/PDEStudio.jl/dev/)**.
 
 ## Quick Start
 
@@ -77,7 +77,7 @@ studio_snapshot("heat.png")                 # an image of the plots
 studio_data(1)                              # the plotted numbers
 ```
 
-See *Scripting & AI Agents* in the [documentation](https://industrial-math.github.io/PDEStudio.jl/dev/).
+See *Scripting & AI Agents* in the [documentation](https://www.industrial-mathematics.org/PDEStudio.jl/dev/).
 
 ## Your Own Simulation
 
