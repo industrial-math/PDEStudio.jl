@@ -4,18 +4,18 @@
 <img alt="PDEStudio.jl" src="logos/svg/logo-dark.svg#gh-dark-mode-only" width="480">
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22962032.svg)](https://doi.org/10.5281/zenodo.22962032)
-[![Build Status](https://github.com/industrial-mathematics-group/PDEStudio.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/industrial-mathematics-group/PDEStudio.jl/actions/workflows/CI.yml)
-[![Coverage](https://codecov.io/gh/industrial-mathematics-group/PDEStudio.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/industrial-mathematics-group/PDEStudio.jl)
-[![Dev Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://industrial-mathematics-group.github.io/PDEStudio.jl/dev/)
-[![Stable Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://industrial-mathematics-group.github.io/PDEStudio.jl/stable/)
+[![Build Status](https://github.com/industrial-math/PDEStudio.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/industrial-math/PDEStudio.jl/actions/workflows/CI.yml)
+[![Coverage](https://codecov.io/gh/industrial-math/PDEStudio.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/industrial-math/PDEStudio.jl)
+[![Dev Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://www.industrial-mathematics.org/PDEStudio.jl/dev/)
+[![Stable Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://www.industrial-mathematics.org/PDEStudio.jl/stable/)
 
-[![AI generation](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-mathematics-group/PDEStudio.jl/badges/aisignoff-generation.json)](https://industrial-mathematics-group.github.io/PDEStudio.jl/dev/aisignoff/)
-[![Human review](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-mathematics-group/PDEStudio.jl/badges/aisignoff-human-review.json)](https://industrial-mathematics-group.github.io/PDEStudio.jl/dev/aisignoff/)
-[![AI review](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-mathematics-group/PDEStudio.jl/badges/aisignoff-ai-review.json)](https://industrial-mathematics-group.github.io/PDEStudio.jl/dev/aisignoff/)
-[![AI review findings](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-mathematics-group/PDEStudio.jl/badges/aisignoff-findings.json)](https://industrial-mathematics-group.github.io/PDEStudio.jl/dev/aisignoff/)
+[![AI generation](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/PDEStudio.jl/badges/aisignoff-generation.json)](https://www.industrial-mathematics.org/PDEStudio.jl/dev/aisignoff/)
+[![Human review](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/PDEStudio.jl/badges/aisignoff-human-review.json)](https://www.industrial-mathematics.org/PDEStudio.jl/dev/aisignoff/)
+[![AI review](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/PDEStudio.jl/badges/aisignoff-ai-review.json)](https://www.industrial-mathematics.org/PDEStudio.jl/dev/aisignoff/)
+[![AI review findings](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/industrial-math/PDEStudio.jl/badges/aisignoff-findings.json)](https://www.industrial-mathematics.org/PDEStudio.jl/dev/aisignoff/)
 </div>
 
-**PDEStudio.jl** is a highly interactive, Makie-driven graphical frontend engineered for the real-time visualization and exploration of Partial Differential Equation (PDE) simulations. It serves as the visual counterpart to the autonomous numerical backend, [PDEStudioCore.jl](https://github.com/industrial-mathematics-group/PDEStudioCore.jl).
+**PDEStudio.jl** is a highly interactive, Makie-driven graphical frontend engineered for the real-time visualization and exploration of Partial Differential Equation (PDE) simulations. It serves as the visual counterpart to the autonomous numerical backend, [PDEStudioCore.jl](https://github.com/industrial-math/PDEStudioCore.jl).
 
 The studio seamlessly handles both Eulerian grids and Lagrangian particle systems, dynamically adapting its primitives to support 1D, 2D, and 3D visualization. It features a tabbed control panel (plot and layout options, methods, shared parameters, the look, files and presets, and an advanced editor for the raw configuration), robust CSV serialization for state preservation, and an independent export pipeline for publication-quality static frames and animations.
 
@@ -34,7 +34,7 @@ Pkg.add("PDEStudio")
 
 ## Documentation
 
-For comprehensive guides on the reactive UI architecture, layout synchronization, parameter sweeping, and advanced server deployment macros, please refer to the **[Official Documentation](https://industrial-mathematics-group.github.io/PDEStudio.jl/dev/)**.
+For comprehensive guides on the reactive UI architecture, layout synchronization, parameter sweeping, and advanced server deployment macros, please refer to the **[Official Documentation](https://industrial-math.github.io/PDEStudio.jl/dev/)**.
 
 ## Quick Start
 
@@ -57,9 +57,9 @@ schemes. Other built-in examples:
 | `test_poisson_2d()` | Poisson equation: Jacobi, Gauss–Seidel, SOR; time = iterations | `@launch heatmap test_poisson_2d()` |
 | `test_particles_2d()` | particles in a rotating flow: Euler, RK2, RK4 | opens as particles (Lagrangian) |
 
-They come from [PDEStudioCore](https://github.com/industrial-mathematics-group/PDEStudioCore.jl): each is a function returning a
+They come from [PDEStudioCore](https://github.com/industrial-math/PDEStudioCore.jl): each is a function returning a
 `SimulationConfig`, with its solver in PDEStudioCore's
-[`src/Examples/`](https://github.com/industrial-mathematics-group/PDEStudioCore.jl/tree/main/src/Examples).
+[`src/Examples/`](https://github.com/industrial-math/PDEStudioCore.jl/tree/main/src/Examples).
 
 ## Scripting & AI Agents
 
@@ -77,12 +77,12 @@ studio_snapshot("heat.png")                 # an image of the plots
 studio_data(1)                              # the plotted numbers
 ```
 
-See *Scripting & AI Agents* in the [documentation](https://industrial-mathematics-group.github.io/PDEStudio.jl/dev/).
+See *Scripting & AI Agents* in the [documentation](https://industrial-math.github.io/PDEStudio.jl/dev/).
 
 ## Your Own Simulation
 
 A solver is a function from the parameters of one run to a dataset; a `SimulationConfig` adds the methods, the sweep
-and an optional exact solution (see the [PDEStudioCore README](https://github.com/industrial-mathematics-group/PDEStudioCore.jl), or
+and an optional exact solution (see the [PDEStudioCore README](https://github.com/industrial-math/PDEStudioCore.jl), or
 copy one of the example solvers). Bind it like an example:
 
 ```julia
