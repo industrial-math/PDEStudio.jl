@@ -9,7 +9,7 @@ makedocs(
     warnonly = [:missing_docs, :cross_references],
     format = Documenter.HTML(
         prettyurls = get(ENV, "CI", "false") == "true",
-        canonical = "https://industrial-math.github.io/PDEStudio.jl/",
+        canonical = "https://www.industrial-mathematics.org/PDEStudio.jl/",
         # The sidebar logo needs no entry here: Documenter shows docs/src/assets/logo.svg (and logo-dark.svg for the
         # dark themes) automatically. `assets` only takes CSS/JS files and favicons.
         assets = [asset("assets/favicon.png", class = :ico, islocal = true)],
