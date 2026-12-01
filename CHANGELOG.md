@@ -68,6 +68,10 @@ What has changed since the last release. Released versions are described in the
   statistics (`statistics`), and loading it warns about those the session doesn't register.
 
 ### Fixed
+- **Exports copy files that are included only in some sessions:** a source that includes a helper only if it isn't
+  loaded yet (`isdefined(@__MODULE__, :f) || include("helpers.jl")`) didn't include it at the export, so the blueprint
+  missed it and a new session couldn't load the export. Besides the includes that ran, the export now finds the
+  includes with a literal path in the source files' text (recursively, without running code) and copies those files.
 - **Runs that can't be shown are reported:** a display resolution above the limit (x × y × t points over 5 × 10⁷)
   left the plots empty while the status line said "finished"; now the status line shows the error with its reason,
   and an export is refused instead of writing a blank figure.

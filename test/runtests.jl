@@ -979,6 +979,38 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         reset_manager!()
     end
 
+    @testset "Blueprints: files included only in some sessions are copied" begin
+        set_save_path!(mktempdir())
+        reset_manager!()
+        srcdir, out = mktempdir(), mktempdir()
+        cfg() = PDEStudio.manager.active_config
+        # a configuration file that includes its helper only if it isn't loaded yet (as a study writes it to include
+        # several configuration files into one session); the helper is loaded already, so the include doesn't run here
+        write(joinpath(srcdir, "cond_helper.jl"), "cond_helper_N() = 13\n")
+        write(joinpath(srcdir, "cond.jl"), """
+            isdefined(@__MODULE__, :cond_helper_N) || Base.include(@__MODULE__, joinpath(@__DIR__, "cond_helper.jl"))
+            cond_cfg() = SimulationConfig(create_param_dict(:N => cond_helper_N(), :sim_func_name => :advection_solver_1d),
+                                          create_method_dict(:m => create_param_dict()), [:m]; sources = [@__FILE__])
+            """)
+        include(joinpath(srcdir, "cond_helper.jl"))
+        include(joinpath(srcdir, "cond.jl"))
+        set_sim_config!(Main.cond_cfg)
+        @test PDEStudio.save_params_to_csv("cond", out, Dict("Save Type" => "test"))
+        folder = joinpath(out, PDEStudio._read_csv(joinpath(out, "cond.csv"))[2]["Metadata"]["General"]["blueprint"])
+        # the helper is in the blueprint (found in the file's text), so a new session, where the include runs, finds it
+        @test isfile(joinpath(folder, "cond_helper.jl"))
+        @test PDEStudio.parse_csv_to_dict(joinpath(folder, "blueprint.csv"))["Blueprint"]["General"]["files"] == ["cond_helper.jl"]
+        rm(srcdir; recursive = true)
+        reset_manager!()
+        PDEStudio.load_and_apply_csv!(joinpath(out, "cond.csv"))
+        @test cfg().shared[:N] == 13
+        # (the include runs from the blueprint, as in a new session: the copy is one of the files it lists)
+        @test include_sources(joinpath.(folder, ["cond_helper.jl", "cond.jl"]); within = PDEStudio._blueprint_within(cfg())) ==
+              joinpath.(folder, ["cond_helper.jl", "cond.jl"])
+        @test PDEStudio._literal_includes([joinpath(folder, "cond.jl")]) == [joinpath(folder, "cond_helper.jl")]
+        reset_manager!()
+    end
+
     @testset "Exports name the code they can't run again and the statistics they used" begin
         set_save_path!(mktempdir())
         reset_manager!()
