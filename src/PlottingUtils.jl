@@ -679,6 +679,18 @@ function delete_plots_by_label!(ax::Axis, label_to_delete::String)
     return false
 end
 
+# Makie's `limits!` sets the direction of an axis from the order of the limits (`xlims!(ax, lo, hi)` sets
+# `xreversed = lo > hi`), so increasing limits switch a reversed axis back. These set the limits in the order of the
+# direction the axis has (or the one given: `xrev`, `yrev`, `zrev`), whatever order they come in.
+_ordered(lo, hi, rev::Bool) = rev ? (max(lo, hi), min(lo, hi)) : (min(lo, hi), max(lo, hi))
+function _limits!(ax::Axis, x0, x1, y0, y1; xrev::Bool = ax.xreversed[], yrev::Bool = ax.yreversed[])
+    return limits!(ax, _ordered(x0, x1, xrev)..., _ordered(y0, y1, yrev)...)
+end
+function _limits!(ax::Axis3, x0, x1, y0, y1, z0, z1; xrev::Bool = ax.xreversed[], yrev::Bool = ax.yreversed[],
+                  zrev::Bool = ax.zreversed[])
+    return limits!(ax, _ordered(x0, x1, xrev)..., _ordered(y0, y1, yrev)..., _ordered(z0, z1, zrev)...)
+end
+
 """
     set_axis_limits_manager!(ax::Axis, xs, us; precision = Float64)
 
@@ -717,7 +729,8 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
     if !is_locked
         final_xlims = calculate_padded_axis_range(raw_xlims, ui_x[:padding], use_log_x; precision, fine_labels = _fine_labels(ui_x))
         final_ylims = calculate_padded_axis_range(raw_ylims, ui_y[:padding], use_log_y; precision, fine_labels = _fine_labels(ui_y))
-        try limits!(ax, final_xlims..., final_ylims...) catch; end
+        try _limits!(ax, final_xlims..., final_ylims...; xrev = get(ui_x, :reversed, false) === true,
+                     yrev = get(ui_y, :reversed, false) === true) catch; end
     else
         # Safety net: If camera is locked but the current limits are invalid for a log scale, 
         # force an override to prevent a hard Makie crash.
@@ -725,7 +738,8 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
         if (use_log_x && curr_lims.origin[1] <= 0) || (use_log_y && curr_lims.origin[2] <= 0)
             final_xlims = calculate_padded_axis_range(raw_xlims, ui_x[:padding], use_log_x; precision, fine_labels = _fine_labels(ui_x))
             final_ylims = calculate_padded_axis_range(raw_ylims, ui_y[:padding], use_log_y; precision, fine_labels = _fine_labels(ui_y))
-            try limits!(ax, final_xlims..., final_ylims...) catch; end
+            try _limits!(ax, final_xlims..., final_ylims...; xrev = get(ui_x, :reversed, false) === true,
+                         yrev = get(ui_y, :reversed, false) === true) catch; end
         end
     end
 
@@ -1528,6 +1542,19 @@ end
 # The colour / marker index of the `j`-th series: after the methods (or the lines) in the lists of `plot_style`
 _series_style_index(j::Int) = (isempty(manager.series) ? length(manager.methods[]) : length(manager.series)) + j
 
+# The colour of the series `label` (its style index `k`): its own (`series_colors`: a colour, or the name of an active
+# method, whose colour it takes), else the `k`-th of the methods' colours
+function _series_color(label::AbstractString, k::Int)
+    colors = manager.ui[:plot_style][:colors]
+    own = get(get(get(manager.ui, :series, Dict{Symbol, Any}()), :series_colors, Dict{String, Any}()), label, nothing)
+    if own isa Symbol && own in manager.methods[]
+        i = _style_index(own)
+        isnothing(i) || return Makie.to_color(colors[mod1(i, end)])
+    end
+    !isnothing(own) && _valid_color(own) && return Makie.to_color(own)
+    return Makie.to_color(colors[mod1(k, end)])
+end
+
 """
     plot_series!(ax::Axis, u_field)
 
@@ -1541,7 +1568,7 @@ function plot_series!(ax::Axis, u_field)
     isnothing(ui) && return nothing
     for (j, (label, x, u)) in enumerate(_shown_series(u_field))
         k = _series_style_index(j)
-        color = Makie.to_color(ui_app[:colors][mod1(k, end)])
+        color = _series_color(label, k)
         mrk, ms = _marker_and_size(ui_app, k)
         lw, ls = Float32(ui[:line_width]), ui[:line_style]
         p = if ms > 0 && !_no_marker(mrk)
@@ -1667,7 +1694,7 @@ function _collect_legend_elements(ui_app::Dict)
     ui = get(manager.ui, :series, nothing)
     for (j, (label, _, _)) in enumerate(_shown_series())
         k = _series_style_index(j)
-        c = Makie.to_color(get_color(k))
+        c = _series_color(label, k)
         group = Any[Makie.LineElement(color = c, linewidth = Float32(ui[:line_width]), linestyle = ui[:line_style])]
         mrk, ms = _marker_and_size(ui_app, k)
         (ms > 0 && !_no_marker(mrk)) && push!(group, Makie.MarkerElement(color = c, marker = mrk, markersize = Float32(ui[:marker_size])))
@@ -1719,12 +1746,12 @@ function _enforce_camera_lock!(axes::Vector)
         for (i, ax) in enumerate(axes)
             if ax isa Axis && haskey(cam_opts, Symbol("Axis_$(i)_Limits"))
                 l = cam_opts[Symbol("Axis_$(i)_Limits")]
-                try limits!(ax, l[1], l[2], l[3], l[4]) catch; end
+                try _limits!(ax, l[1], l[2], l[3], l[4]) catch; end
             elseif ax isa Axis3
                 try
                     if haskey(cam_opts, Symbol("Axis_$(i)_Limits3D"))
                         l = cam_opts[Symbol("Axis_$(i)_Limits3D")]
-                        limits!(ax, l[1], l[2], l[3], l[4], l[5], l[6])
+                        _limits!(ax, l[1], l[2], l[3], l[4], l[5], l[6])
                     end
                     if haskey(cam_opts, Symbol("Axis_$(i)_Azimuth"))
                         ax.azimuth[] = Float32(cam_opts[Symbol("Axis_$(i)_Azimuth")])
