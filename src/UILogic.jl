@@ -1153,6 +1153,8 @@ function _invalid_ui_reason(key::Symbol, val)
     key === :more_insets && !_valid_insets(val) &&
         return "list of insets: (x_lo, x_hi, y_lo, y_hi), optionally followed by the corner, size and subplot, e.g. [(0.1, 0.3, 2.0, 3.0, :lt)]"
     key === :data && !_valid_series_data(val) && return "series: Dict(\"label\" => [(x, u), …]) with numbers"
+    key === :series_colors && !(val isa AbstractDict && all(v -> v isa Symbol || _valid_color(v), values(val))) &&
+        return "colours of series: Dict(\"label\" => colour or method name), e.g. Dict(\"Euler\" => :upwind, \"paper\" => :black)"
     key in (:animation_FPS, :animation_time, :dpi) && !(val isa Real && isfinite(val) && val > 0) &&
         return "$(key === :animation_FPS ? "frame rate" : key === :dpi ? "resolution" : "duration") (a positive number)"
     return nothing
@@ -2602,13 +2604,15 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                 e_ax.perspectiveness[] = c_ax.perspectiveness[]
                 
                 lims = c_ax.finallimits[]
-                limits!(e_ax, lims.origin[1], lims.origin[1] + lims.widths[1],
-                              lims.origin[2], lims.origin[2] + lims.widths[2],
-                              lims.origin[3], lims.origin[3] + lims.widths[3])
+                _limits!(e_ax, lims.origin[1], lims.origin[1] + lims.widths[1],
+                               lims.origin[2], lims.origin[2] + lims.widths[2],
+                               lims.origin[3], lims.origin[3] + lims.widths[3];
+                         xrev = c_ax.xreversed[], yrev = c_ax.yreversed[], zrev = c_ax.zreversed[])
             elseif c_ax isa Axis
                 lims = c_ax.finallimits[]
-                limits!(e_ax, lims.origin[1], lims.origin[1] + lims.widths[1], 
-                              lims.origin[2], lims.origin[2] + lims.widths[2])
+                _limits!(e_ax, lims.origin[1], lims.origin[1] + lims.widths[1],
+                               lims.origin[2], lims.origin[2] + lims.widths[2];
+                         xrev = c_ax.xreversed[], yrev = c_ax.yreversed[])
             end
         end
         

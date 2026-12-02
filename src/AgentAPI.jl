@@ -82,7 +82,7 @@ function _apply_view!(plan)
         _check_view_limits(ax, lims)
     end
     for (ax, lims) in plan
-        limits!(ax, Float64[v for l in lims for v in l]...)
+        _limits!(ax, Float64[v for l in lims for v in l]...)
     end
     return nothing
 end
@@ -1293,7 +1293,7 @@ function studio_export_data(path::AbstractString; plot = :all)
 end
 
 """
-    studio_add_series!(label, x, y) -> Int
+    studio_add_series!(label, x, y; color = nothing) -> Int
     studio_clear_series!()
 
 Draws data from outside the studio (the errors a paper reports, a measurement, a curve `y(x)` separating regions
@@ -1303,20 +1303,28 @@ plotted x variable and the vertical one, the dependent field of a 1D plot (`stud
 then a front `t(x)` over the heatmap). The series belong to the axes shown when they are added and are drawn (with
 a legend entry where the style has one, counting for the limits of 1D plots, also in exports) while the plot shows
 those; they are hidden when the axes change and shown again when they are back. Colours and markers
-continue the methods' lists (`plot_style`); line style, width and marker size are the options of *UI → External
+continue the methods' lists (`plot_style`), after the methods. `color` gives the series its own colour: a colour
+(`:black`, `"#1f77b4"`, `(:red, 0.5)`), or the name of an active method, whose colour it takes (e.g. the Euler limit
+in the colour of the kinetic method it belongs to: `color = :mood_u2`); it is kept in `series_colors` (`label =>
+colour or method`), which the same label keeps when it is added again without one. Line style, width and marker
+size are the options of *UI → External
 Series* (`studio_option!(:series, …)`), where the points can be edited too (`data`: `Dict("label" => [(x, u), …])`),
 and which presets and exports save. The same label again replaces the series; adding a series under other axes
 replaces all of them. In the window, a plain CSV file with two numeric columns loads the same way, named after the
 file (*Load*, or drop it): one point per line, its first two numbers, separated by a comma, a semicolon, a tab or
 spaces (a decimal comma with a semicolon or tab); quotes and a header line are skipped. Returns the number of series.
 """
-function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y::AbstractVector{<:Real})
+function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y::AbstractVector{<:Real}; color = nothing)
     length(x) == length(y) || throw(ArgumentError("studio_add_series!: x has $(length(x)) values, y $(length(y))"))
     isempty(x) && throw(ArgumentError("studio_add_series!: no points"))
     all(v -> isfinite(v), x) && all(v -> isfinite(v), y) || throw(ArgumentError("studio_add_series!: the points must be finite numbers"))
     isempty(strip(label)) && throw(ArgumentError("studio_add_series!: give a label"))
+    isnothing(color) || color isa Symbol || _valid_color(color) ||
+        throw(ArgumentError("studio_add_series!: color = $(repr(color)) is no colour (e.g. :black, \"#1f77b4\", (:red, 0.5)) " *
+                            "nor the name of a method"))
     haskey(manager.ui, :series) || (manager.ui[:series] = deepcopy(MASTER_UI_DICT[:series]))
     ui = manager.ui[:series]
+    haskey(ui, :series_colors) || (ui[:series_colors] = Dict{String, Any}())   # (a look saved before the option)
     x_sel = haskey(manager.widgets, :x_axis) ? something(_menu_value(:x_axis), :none) : :none
     vertical = something(_series_vertical(), :none)   # (the dependent field of a 1D plot, the y variable of a 2D one)
     vertical === :none && haskey(manager.widgets, :plot_style) &&
@@ -1328,6 +1336,7 @@ function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y:
     end
     ui[:x_axis], ui[:y_axis] = x_sel, vertical
     ui[:data][String(strip(label))] = [(Float64(xi), Float64(yi)) for (xi, yi) in zip(x, y)]
+    isnothing(color) || (ui[:series_colors][String(strip(label))] = color)
     ui[:visible] = true
     _redraw_series!()
     return length(ui[:data])
@@ -1335,6 +1344,7 @@ end
 
 function studio_clear_series!()
     haskey(manager.ui, :series) && empty!(manager.ui[:series][:data])
+    haskey(manager.ui, :series) && haskey(manager.ui[:series], :series_colors) && empty!(manager.ui[:series][:series_colors])
     _redraw_series!()
     return nothing
 end
@@ -1419,7 +1429,7 @@ function _draw_insets!(plot_layout, axes)
                     scatterlines!(ia, cache.obs_x, cache.obs_u; kw..., marker = prim.marker[], markersize = prim.markersize[])
             end
         end
-        try limits!(ia, x0, x1, y0, y1) catch end
+        try _limits!(ia, x0, x1, y0, y1) catch end
         translate!(ia.blockscene, 0, 0, 100)   # (above the subplot's curves: CairoMakie draws the plots sorted by z)
         translate!(ia.scene, 0, 0, 100)
         push!(drawn, ia)
