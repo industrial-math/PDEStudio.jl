@@ -285,10 +285,12 @@ function create_master_ui_dict()
     # like the HUD, in the plot's coordinates: `data` maps a label to its points `[(x, y), …]` in the plotted x
     # variable (`x_axis`) and the vertical one (`y_axis`: the dependent field of a 1D plot, the y variable of a 2D
     # plot), set when the data is added: the series show while the plot shows those (`:none`: any). Their colours and
-    # markers continue the methods' lists of `plot_style`, after the methods.
+    # markers continue the methods' lists of `plot_style`, after the methods; `series_colors` gives a series its own
+    # colour (label => a colour, or the name of a method, whose colour it takes).
     master[:series] = Dict{Symbol, Any}(
         :visible     => true,
         :data        => Dict{String, Any}(),
+        :series_colors => Dict{String, Any}(),
         :x_axis      => :none,
         :y_axis      => :none,
         :line_style  => :dash,

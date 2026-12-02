@@ -6,6 +6,10 @@ What has changed since the last release. Released versions are described in the
 ## Unreleased
 
 ### New
+- **Colours of External Series:** `studio_add_series!(label, x, y; color = …)` and the option `series_colors` of *UI →
+  External Series* (`label => colour or method name`) give a series its own colour, or the colour of a method (e.g.
+  the Euler limit in the colour of the kinetic method it belongs to). Series without one continue the methods' colours
+  as before.
 - **Log axes over a swept parameter** (a convergence plot over `N`) have their ticks at the swept values (all of them,
   or every k-th that fits), instead of at decades.
 - `studio_export(...; rasterize = true)` (or a resolution factor, `rasterize = 3`) draws the plots as images inside
@@ -75,6 +79,13 @@ What has changed since the last release. Released versions are described in the
   `label_offset` (40) for the 2D axes; set it to 15 (or reapply a preset) for the compact gap.
 - A **label of spaces** (`" "`, to hide a label but keep its room) keeps its spaces when a CSV is loaded; it was
   read back as the empty label.
+- **Exports copy files that are included only in some sessions:** a source that includes a helper only if it isn't
+  loaded yet (`isdefined(@__MODULE__, :f) || include("helpers.jl")`) didn't include it at the export, so the blueprint
+  missed it and a new session couldn't load the export. Besides the includes that ran, the export now finds the
+  includes with a literal path in the source files' text (recursively, without running code) and copies those files.
+- **Reversed axes stay reversed:** Makie's `limits!` takes the direction from the order of the limits, so every time
+  the studio set the limits (always on a log axis) a reversed axis was drawn unreversed again, although the option
+  was set and saved. The studio now sets limits in the axis's direction.
 - **Runs that can't be shown are reported:** a display resolution above the limit (x × y × t points over 5 × 10⁷)
   left the plots empty while the status line said "finished"; now the status line shows the error with its reason,
   and an export is refused instead of writing a blank figure.

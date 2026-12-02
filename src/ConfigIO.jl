@@ -307,7 +307,67 @@ const _BLUEPRINT_FILE = "blueprint.csv"
 # runs can't be seen: include unconditionally what the code needs.)
 function _source_extras(config::SimulationConfig)
     manager.extras_of == config.sources || _record_extras!(config, include_sources(config.sources; within = _blueprint_within(config)))
-    return filter(isfile, manager.source_extras)
+    # (and the files the sources include by a literal path, also where the include didn't run this time, e.g.
+    # `isdefined(@__MODULE__, :f) || include("helpers.jl")`: in a new session it runs)
+    sources = Set(normpath.(abspath.(config.sources)))
+    found = filter(f -> !(f in sources), _literal_includes(config.sources))
+    return filter(isfile, unique!(String[manager.source_extras; found]))
+end
+
+# The files that `files` include by a literal path, and the ones those include (recursively), read from their text: no
+# code runs. `include("x.jl")`, `include(joinpath(@__DIR__, "lib", "x.jl"))`, `Base.include(mod, …)` and
+# `include(mapexpr, …)`, relative to the including file, wherever they are in the file (also in a condition or a
+# function). Paths that are computed are not seen (only the includes that ran are recorded for them). Files that don't
+# exist, or can't be parsed, are left out.
+function _literal_includes(files::AbstractVector{<:AbstractString})
+    found = String[]
+    seen = Set{String}()
+    todo = String[normpath(abspath(f)) for f in files]
+    while !isempty(todo)
+        file = popfirst!(todo)
+        (file in seen || !isfile(file)) && continue
+        push!(seen, file)
+        ex = try
+            Meta.parseall(read(file, String); filename = file)
+        catch
+            continue
+        end
+        for path in _include_paths(ex, dirname(file))
+            isfile(path) || continue
+            path in found || push!(found, path)
+            push!(todo, path)
+        end
+    end
+    return setdiff(found, normpath.(abspath.(files)))
+end
+
+# The literal paths that `include`s in the expression `ex` name (relative to `dir`)
+function _include_paths(ex, dir::AbstractString, out::Vector{String} = String[])
+    ex isa Expr || return out
+    if ex.head === :call && !isempty(ex.args) && _is_include_name(ex.args[1]) && length(ex.args) >= 2
+        path = _literal_path(ex.args[end], dir)
+        isnothing(path) || push!(out, path)
+    end
+    foreach(a -> _include_paths(a, dir, out), ex.args)
+    return out
+end
+_is_include_name(f) = f === :include || f == Expr(:., :Base, QuoteNode(:include))
+
+# A path written as a string literal or `joinpath(@__DIR__, "a", "b.jl")` (also with `@__DIR__` alone first), relative
+# to `dir`, or `nothing`
+function _literal_path(arg, dir::AbstractString)
+    arg isa AbstractString && return normpath(isabspath(arg) ? arg : joinpath(dir, arg))
+    if arg isa Expr && arg.head === :call && !isempty(arg.args) && arg.args[1] === :joinpath
+        parts = arg.args[2:end]
+        isempty(parts) && return nothing
+        at_dir = parts[1] isa Expr && parts[1].head === :macrocall && parts[1].args[1] === Symbol("@__DIR__")
+        rest = at_dir ? parts[2:end] : parts
+        all(p -> p isa AbstractString, rest) || return nothing
+        isempty(rest) && return nothing
+        joined = joinpath(String.(rest)...)
+        return normpath(at_dir || !isabspath(joined) ? joinpath(dir, joined) : joined)
+    end
+    return nothing
 end
 
 function _record_extras!(config::SimulationConfig, files::AbstractVector{<:AbstractString})
