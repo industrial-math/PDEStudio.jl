@@ -3969,13 +3969,15 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         @test manager.ui[:plot_style][:line_width] == 2.5
         # publication sets every axis variant, compact3d those of the 3D styles (whatever style is shown)
         @test all(s -> manager.ui[s][:label_offset] == 5.0, PDEStudio.UI_AXIS_SCOPES)
+        @test manager.ui[:x_axis_nd][:label_offset_3d] == 5.0 && manager.ui[:y_axis_nd][:label_offset_3d] == 5.0
         @test manager.ui[:x_axis_1d][:padding] == 0.0 && manager.ui[:x_axis_nd][:padding] == 0.0
         set_plot_preset!()
         yield()
         x1d_offset = manager.ui[:x_axis_1d][:label_offset]
         set_plot_preset!(:compact3d)
         yield()
-        @test manager.ui[:x_axis_nd][:label_offset] == 5.0 && manager.ui[:y_axis_nd][:label_offset] == 5.0
+        @test manager.ui[:x_axis_nd][:label_offset_3d] == 5.0 && manager.ui[:y_axis_nd][:label_offset_3d] == 5.0
+        @test manager.ui[:x_axis_nd][:label_offset] == 15.0   # (the 2D axes of heatmaps keep theirs)
         @test manager.ui[:x_axis_1d][:label_offset] == x1d_offset
         
         y1d_padding = manager.ui[:y_axis_1d][:padding]
@@ -4562,6 +4564,40 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
             end
             set_mode!(:eulerian)
         end
+    end
+
+    ingroup("plots-1") && @testset "Label offsets of 2D and 3D axes; blank labels from a CSV" begin
+        reset_plotter!()
+        fig = launch_plotter()
+        display(fig)
+        set_sim_config!(test_heat_2d())
+        force_simulation()
+        # a heatmap's axes are 2D axes: the compact label gap of the 1D lines, not the distance of the 3D axes
+        studio_set!(:plot_style => :heatmap_flat, :x_axis => :x, :y_axis => :y)
+        ax = only(PDEStudio._plot_axes())
+        @test ax isa Makie.Axis && ax.xlabelpadding[] == 15.0 && ax.ylabelpadding[] == 15.0
+        studio_option!(:x_axis_nd, :label_offset, 7.0)
+        @test only(PDEStudio._plot_axes()).xlabelpadding[] == 7.0
+        studio_set!(:plot_style => :heatmap_surface)
+        ax3 = only(PDEStudio._plot_axes())
+        @test ax3 isa Makie.Axis3 && ax3.xlabeloffset[] == 40.0 && ax3.ylabeloffset[] == 40.0 && ax3.zlabeloffset[] == 50.0
+        studio_option!(:y_axis_nd, :label_offset_3d, 30.0)
+        @test only(PDEStudio._plot_axes()).ylabeloffset[] == 30.0
+        studio_option!(:x_axis_nd, :label_offset, 15.0)
+        studio_option!(:y_axis_nd, :label_offset_3d, 40.0)
+
+        # a quoted label of spaces (to hide a label but keep its room) keeps them; unquoted cells are stripped
+        path = joinpath(mktempdir(), "blank.csv")
+        write(path, "Category,Scope,Parameter,Value\nUI,labels,y_label,\" \"\nUI,labels,x_label, padded \n")
+        PDEStudio.load_and_apply_csv!(path)
+        @test manager.ui[:labels][:y_label] == " " && manager.ui[:labels][:x_label] == "padded"
+        # ... and the studio's own files write it quoted
+        rows = PDEStudio._CSVRows(); PDEStudio._add_ui_rows!(rows)
+        path2 = joinpath(mktempdir(), "ui.csv"); PDEStudio._write_rows(path2, rows)
+        PDEStudio.set_ui_opt!(:labels, :y_label, "default")
+        PDEStudio.load_and_apply_csv!(path2)
+        @test manager.ui[:labels][:y_label] == " "
+        PDEStudio.set_ui_opt!(:labels, :y_label, "default"); PDEStudio.set_ui_opt!(:labels, :x_label, "default")
     end
     reset_plotter!()
 end

@@ -1423,8 +1423,9 @@ function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String
         getproperty(ax, attr)[] == r || setproperty!(ax, attr, r)
     end
 
-    haskey(x_ui, :label_offset) && (ax.xlabeloffset = x_ui[:label_offset]) 
-    haskey(y_ui, :label_offset) && (ax.ylabeloffset = y_ui[:label_offset]) 
+    # (the 2D/3D scopes: the 3D offset, `label_offset` is the padding of their 2D axes)
+    ax.xlabeloffset = get(x_ui, :label_offset_3d, get(x_ui, :label_offset, 40.0))
+    ax.ylabeloffset = get(y_ui, :label_offset_3d, get(y_ui, :label_offset, 40.0))
     haskey(z_ui, :label_offset) && (ax.zlabeloffset = z_ui[:label_offset]) 
 
     ax.perspectiveness = 0.5
