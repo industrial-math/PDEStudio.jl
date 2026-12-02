@@ -72,6 +72,10 @@ What has changed since the last release. Released versions are described in the
   statistics (`statistics`), and loading it warns about those the session doesn't register.
 
 ### Fixed
+- **Exports copy files that are included only in some sessions:** a source that includes a helper only if it isn't
+  loaded yet (`isdefined(@__MODULE__, :f) || include("helpers.jl")`) didn't include it at the export, so the blueprint
+  missed it and a new session couldn't load the export. Besides the includes that ran, the export now finds the
+  includes with a literal path in the source files' text (recursively, without running code) and copies those files.
 - **Reversed axes stay reversed:** Makie's `limits!` takes the direction from the order of the limits, so every time
   the studio set the limits (always on a log axis) a reversed axis was drawn unreversed again, although the option
   was set and saved. The studio now sets limits in the axis's direction.

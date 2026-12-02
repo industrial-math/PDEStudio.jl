@@ -44,7 +44,8 @@ the same blueprint: one general configuration, and a file per resolution, method
 file and the content of the code, e.g. `dmr-3fa9c2e1/`:
 
 *   the files of `sources`, and **the files they include themselves** (helpers such as `include("lib/solvers.jl")`,
-    recorded when the configuration file is loaded and at every *Run Simulation*; no need to list them), each with
+    recorded when the configuration file is loaded and at every *Run Simulation*, and the ones with a literal path,
+    found in the files' text; no need to list them), each with
     its path relative to the folder they all lie in, so relative `include`s find the copies;
 *   `blueprint.csv`, which says what the folder holds: the sources in their order, the other files, what builds the
     configuration (`file`: the last source; `code`: nothing in the folder, the CSV or a function it names) and the
@@ -125,8 +126,10 @@ What a blueprint folder doesn't hold, and so can't use:
     in code;
 *   **code that is loaded in other ways** than `include` (`Base.include_string` on a text that is read, an `include`
     in another task such as `@async` or `Threads.@spawn`): it is neither recorded nor checked;
-*   **files that are only included in some runs** (`isfile(p) && include(p)`): only the files that were included when
-    the configuration was loaded or run are copied, and a loaded blueprint runs exactly the files it lists.
+*   **files whose path is computed** and whose `include` didn't run when the configuration was loaded or run
+    (`include(joinpath(@__DIR__, name))` in a branch that wasn't taken): a loaded blueprint runs exactly the files it
+    lists. Includes with a literal path are found in the files' text, also where they didn't run
+    (`isdefined(@__MODULE__, :f) || include("helpers.jl")`), and copied.
 
 A configuration that was bound as a value but lists source files (`SimulationConfig(…; sources = ["solvers.jl"])`
 in a script) gets a blueprint of code only: the folder runs when the export loads, and the CSV is the whole
