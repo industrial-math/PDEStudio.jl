@@ -263,11 +263,13 @@ function _ui_template_value(scope::Symbol, key::Symbol)
     return nothing
 end
 
-# Text-valued options stay text, even if the text looks like a number, symbol or type ("1e3", "Float64", ...).
+# Text-valued options stay text, even if the text looks like a number, symbol or type ("1e3", "Float64", ...), and
+# keep the spaces of a quoted cell (a label " " to hide one, which the parsed value has stripped).
 function _coerce_ui_value(scope::Symbol, key::Symbol, value, raw_value)
     template = _ui_template_value(scope, key)
-    if template isa AbstractString && !(value isa AbstractString)
-        return isnothing(raw_value) ? val2str(value) : raw_value
+    if template isa AbstractString
+        isnothing(raw_value) || return raw_value
+        return value isa AbstractString ? value : val2str(value)
     end
     return value
 end

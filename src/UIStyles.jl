@@ -331,8 +331,10 @@ function create_master_ui_dict()
     master[:x_axis_1d] = axis_dict(0.0, 15.0)
     master[:y_axis_1d] = axis_dict(0.05, 15.0)
     
-    master[:x_axis_nd] = axis_dict(0.0, 40.0)
-    master[:y_axis_nd] = axis_dict(0.0, 40.0)
+    # 2D and 3D plots share these: `label_offset` is the gap between tick labels and axis label of the 2D axes
+    # (heatmaps, contours, as in 1D), `label_offset_3d` the distance of the label from the axis line in 3D (Axis3)
+    master[:x_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => 40.0))
+    master[:y_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => 40.0))
     master[:z_axis_3d] = axis_dict(0.05, 50.0)
     
     master[:plot_style] = Dict{Symbol, Any}(
@@ -458,6 +460,8 @@ function apply_plot_preset!(::Val{:publication})
     for scope in UI_AXIS_SCOPES
         set_ui_opt!(scope, :label_offset, 5.0)
     end
+    set_ui_opt!(:x_axis_nd, :label_offset_3d, 5.0)
+    set_ui_opt!(:y_axis_nd, :label_offset_3d, 5.0)
 
     set_ui_opt!(:plot_style, :line_width, 2.5)
     set_ui_opt!(:plot_style, :dashed_lines, false)
@@ -498,8 +502,8 @@ end
 
 function apply_plot_preset!(::Val{:compact3d})
     # the axes of the 3D styles, whatever style is shown
-    set_ui_opt!(:x_axis_nd, :label_offset, 5.0)
-    set_ui_opt!(:y_axis_nd, :label_offset, 5.0)
+    set_ui_opt!(:x_axis_nd, :label_offset_3d, 5.0)
+    set_ui_opt!(:y_axis_nd, :label_offset_3d, 5.0)
     set_ui_opt!(:z_axis_3d, :label_offset, 15.0)
     set_ui_opt!(:axis_general, :legend_pos, :td)
 end

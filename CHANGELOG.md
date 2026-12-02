@@ -68,6 +68,13 @@ What has changed since the last release. Released versions are described in the
   statistics (`statistics`), and loading it warns about those the session doesn't register.
 
 ### Fixed
+- **Axis labels of 2D heatmaps and contours** sit as close to the tick labels as those of the 1D plots (a gap of 15
+  instead of 40): the 2D/3D axis pages (`x_axis_nd`, `y_axis_nd`) used the distance of the 3D axes for both. Their
+  `label_offset` is now the gap of the 2D axes, the new `label_offset_3d` (default 40) the distance of the labels from
+  the axes in 3D plots; `compact3d` and `publication` set the latter. Looks saved before keep their stored
+  `label_offset` (40) for the 2D axes; set it to 15 (or reapply a preset) for the compact gap.
+- A **label of spaces** (`" "`, to hide a label but keep its room) keeps its spaces when a CSV is loaded; it was
+  read back as the empty label.
 - **Runs that can't be shown are reported:** a display resolution above the limit (x × y × t points over 5 × 10⁷)
   left the plots empty while the status line said "finished"; now the status line shows the error with its reason,
   and an export is refused instead of writing a blank figure.

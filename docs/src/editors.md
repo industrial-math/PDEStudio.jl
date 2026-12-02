@@ -43,7 +43,7 @@ The look of the renderer and the display names. The overview is fixed and lists 
     solver names a swept parameter `:rho`, the UI shows "Rho"; open *Variables* and type `Density` into the `rho`
     row: every dropdown, legend and slider label now says "Density". Display names are text; `default` restores the
     built-in name. They are stored in exports and look presets.
-*   **Axes:** one page per axis variant: *X/Y Axis (1D)* for 1D plots, *X/Y Axis (2D/3D)* for 2D and 3D plots, *Z Axis (3D)*. Each variant keeps its own settings, so switching between a 1D and a 2D plot doesn't lose them.
+*   **Axes:** one page per axis variant: *X/Y Axis (1D)* for 1D plots, *X/Y Axis (2D/3D)* for 2D and 3D plots, *Z Axis (3D)*. Each variant keeps its own settings, so switching between a 1D and a 2D plot doesn't lose them. *Label Offset* is the gap between the tick labels and the axis label of a 1D or 2D axis (heatmaps, contours); the 3D plots use *Label Offset 3D* of the 2D/3D pages (the distance of the label from the axis line) and *Label Offset* of the Z axis.
 *   **Plot styles:** one page per plot type with the options that type uses (colours, colormap, line width, markers, levels, …). The options are shared between the plot types that use them (e.g. one colormap for all colormap plots).
 *   The pages of the active plot (its plot type and axis variants) are highlighted. The look presets, the export settings and the resolution are in the **Files** tab.
 *   **Trigger Behavior:** changes trigger a visual update; options that change the drawn data (e.g. the method index of a comparison) redraw the plot.
