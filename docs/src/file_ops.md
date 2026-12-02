@@ -220,5 +220,6 @@ Presets are listed under **Presets ›** in the Files tab, with **Apply** and **
     comma, a semicolon, a tab or spaces (a decimal comma is read with a semicolon or tab, `0,25;2e-3`); quotes and a
     header line are skipped. A file that is neither this nor a studio CSV is reported in the status line. The series are an option page, *UI →
     External Series* (points per label, line style, width, marker size; colours and markers continue the methods'
-    lists), get legend entries and are saved with the look (presets, exports). Loading the same file again replaces
+    lists; `series_colors` gives a series its own colour, or a method's: `Dict("Euler" => :mood_u2)`, also
+    `studio_add_series!(label, x, y; color = :mood_u2)`), get legend entries and are saved with the look (presets, exports). Loading the same file again replaces
     it; `studio_clear_series!()` removes them.

@@ -2215,6 +2215,57 @@ ingroup("agent") && @testset "Review fixes 2026-11-12 (headless)" begin
     @test_throws ArgumentError PDEStudio.load_and_apply_csv!(csv)
 end
 
+ingroup("agent") && @testset "Reversed log axes, colours of External Series (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    set_stat_preset!("hyperbolic")
+    config = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                              create_method_dict(:upwind => create_param_dict(:scheme => "upwind"),
+                                                 :lax_friedrichs => create_param_dict(:scheme => "lax_friedrichs")),
+                              [:upwind, :lax_friedrichs]; varied = create_varied_dict(:N => [20, 40, 80, 160]),
+                              reference = :exact_advection_factory)
+    launch_plotter(config; style = :lines)
+    studio_set!(:x_axis => :N, :u_axis => :l1error)
+    studio_set!(:t => 1.0)
+    # 1. A reversed axis stays reversed when the limits are set again, also on a log scale (Makie's `limits!` takes the
+    #    direction from the order of the limits)
+    for log in (false, true)
+        studio_option!(:x_axis_1d, :log_scale, log)
+        studio_option!(:x_axis_1d, :reversed, true)
+        studio_set!(:t => 0.5); studio_set!(:t => 1.0)   # (the limits are set again)
+        ax = only(PDEStudio._plot_axes())
+        @test ax.xreversed[] && ax.limits[][1] isa Tuple   # (explicit limits, set in the axis's direction)
+        studio_option!(:x_axis_1d, :reversed, false)
+        studio_set!(:t => 0.5); studio_set!(:t => 1.0)
+        ax = only(PDEStudio._plot_axes())
+        @test !ax.xreversed[]
+    end
+    @test PDEStudio._ordered(1, 2, true) == (2, 1) && PDEStudio._ordered(2, 1, false) == (1, 2)
+    studio_option!(:x_axis_1d, :log_scale, false)
+
+    # 2. External Series: a colour of their own, or the colour of a method; the others continue the methods' list
+    colors = manager.ui[:plot_style][:colors]
+    studio_add_series!("paper", [20.0, 160.0], [0.3, 0.05]; color = :upwind)
+    studio_add_series!("black", [20.0, 160.0], [0.2, 0.01]; color = :black)
+    studio_add_series!("plain", [20.0, 160.0], [0.1, 0.02])
+    i_upwind = PDEStudio._style_index(:upwind)
+    @test PDEStudio._series_color("paper", 99) == Makie.to_color(colors[mod1(i_upwind, end)])
+    @test PDEStudio._series_color("black", 99) == Makie.to_color(:black)
+    @test PDEStudio._series_color("plain", 7) == Makie.to_color(colors[mod1(7, end)])
+    @test manager.ui[:series][:series_colors] == Dict("paper" => :upwind, "black" => :black)
+    studio_add_series!("paper", [20.0, 160.0], [0.4, 0.06])   # (added again without a colour: keeps its own)
+    @test manager.ui[:series][:series_colors]["paper"] === :upwind
+    @test_throws ArgumentError studio_add_series!("bad", [1.0, 2.0], [1.0, 2.0]; color = "not a colour")
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_colors, Dict("a" => "nope")))
+    @test isnothing(PDEStudio._invalid_ui_reason(:series_colors, Dict("a" => :upwind, "b" => (:red, 0.5))))
+    @test !isempty(studio_export("series"; formats = [:png]))
+    studio_clear_series!()
+    @test isempty(manager.ui[:series][:series_colors])
+    reset_plotter!()
+end
+
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin
     studio_headless!()
     set_save_path!(mktempdir())
