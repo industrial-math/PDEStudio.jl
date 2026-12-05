@@ -7,7 +7,6 @@ version = 4
 # whose commit declares nothing keep the file-level declarations of the annotations below.
 [history]
 default-branch = "main"
-merge-method = "merge"
 
 [[annotations]]
 path = "**"
@@ -15,8 +14,6 @@ AI-Generation = "G3"
 Human-Review = "H1"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
 
 [[annotations]]
 path = "src/**"
@@ -24,8 +21,6 @@ AI-Generation = "G2"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
 
 [[annotations]]
 path = "test/**"
@@ -33,8 +28,6 @@ AI-Generation = "G3"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H1"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
 
 [[annotations]]
 path = "docs/**"
@@ -42,8 +35,6 @@ AI-Generation = "G3"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5, claude-fable-5-1"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
 
 [[annotations]]
 path = "logos/**"
@@ -51,8 +42,6 @@ AI-Generation = "G2"
 Assisted-by = "Claude (Anthropic), claude-opus-5-5"
 Human-Review = "H2"
 Reviewed-by = "blhackslash <dev@blackslash.win>"
-AI-Review = "A1"
-AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"
 
 # The file list below declares the lines of these files whose commit declares nothing. It stays: since aisignoff
 # 0.17 there is no `aisignoff freeze` or SIGNOFF.snapshot.json, and every line is worked out from the history.
@@ -63,9 +52,7 @@ AI-Reviewed-by = "Claude Opus 5.5 (Anthropic), new sessions without the generati
 path = ["src/AgentAPI.jl", "src/PDEStudio.jl", "src/PlottingLogic.jl", "src/PlottingUtils.jl", "src/ConfigIO.jl", "src/Controls.jl", "src/Presets.jl", "src/UILogic.jl"]
 AI-Generation = "G3"
 Human-Review = "H1"
-AI-Review = "A1"
 Assisted-by = ["Claude (Anthropic), claude-opus-5-5"]
-AI-Reviewed-by = ["Claude Opus 5.5 (Anthropic), new sessions without the generating conversation"]
 Reviewed-by = ["blhackslash <dev@blackslash.win>"]
 
 # Pull requests merged before version 4 whose ticked boxes are on the old AI review scale: these
@@ -77,8 +64,6 @@ AI-Generation = "G3"
 Assisted-by = ["Claude Opus (Anthropic)"]
 Human-Review = "H0"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
-AI-Review = "A1"
-AI-Reviewed-by = ["Claude Opus (Anthropic), new session without the generating conversation"]
 
 [[commits]]
 commit = "f05460d"
@@ -86,8 +71,6 @@ AI-Generation = "G3"
 Assisted-by = ["Claude Opus (Anthropic)"]
 Human-Review = "H0"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
-AI-Review = "A1"
-AI-Reviewed-by = ["Claude Opus (Anthropic), new session without the generating conversation"]
 
 [[commits]]
 commit = "7548f01"
@@ -95,7 +78,6 @@ AI-Generation = "G2"
 Assisted-by = ["Claude Opus (Anthropic)"]
 Human-Review = "H1"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
-AI-Review = "A0"
 
 [[commits]]
 commit = "54cabfe"
@@ -103,8 +85,6 @@ AI-Generation = "G3"
 Assisted-by = ["Claude Opus (Anthropic)"]
 Human-Review = "H0"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
-AI-Review = "A1"
-AI-Reviewed-by = ["Claude Opus (Anthropic), new session without the generating conversation"]
 
 [[commits]]
 commit = "5596a5d"
@@ -112,5 +92,3 @@ AI-Generation = "G3"
 Assisted-by = ["Claude Opus (Anthropic)"]
 Human-Review = "H1"
 Reviewed-by = ["Pascal Jung <dev@blackslash.win>"]
-AI-Review = "A1"
-AI-Reviewed-by = ["Claude Opus (Anthropic), new session without the generating conversation"]
