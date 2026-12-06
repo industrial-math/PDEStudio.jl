@@ -7,6 +7,7 @@ version = 4
 # whose commit declares nothing keep the file-level declarations of the annotations below.
 [history]
 default-branch = "main"
+ai-reviews-since = "238eea97a4afd592338e2dcd660af3741cd57e08"
 
 [[annotations]]
 path = "**"
