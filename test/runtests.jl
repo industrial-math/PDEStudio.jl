@@ -1410,6 +1410,25 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
         @test hunt_lims(hunt_ax()) == auto
         studio_snapshot(joinpath(snapdir_hunt, "lims.png")); @test isfile(joinpath(snapdir_hunt, "lims.png"))
     end
+
+    @testset "unknown line styles and non-numeric widths are refused, snapshots keep working" begin
+        for (scope, key, bad) in ((:plot_style, :line_styles, Any[:wavy, :dash]), (:plot_style, :line_styles, Any[(:dash, :wavy)]),
+                                  (:plot_style, :line_width, :thick), (:plot_style, :line_width, -1.0),
+                                  (:plot_style, :marker_size, NaN), (:hud, :line_style, :wavy), (:hud, :line_width, "3"),
+                                  (:series, :line_style, :wavy), (:series, :marker_size, -2))
+            old = deepcopy(PDEStudio.manager.ui[scope][key])
+            @test_throws ArgumentError studio_option!(scope, key, bad)
+            PDEStudio._apply_editor_input!(:ui, scope, key, PDEStudio.manager.ui[scope], repr(bad), nothing)
+            @test PDEStudio.manager.ui[scope][key] == old
+        end
+        studio_option!(:plot_style, :line_styles, Any[:dashdot, (:dash, :dense)])
+        studio_option!(:plot_style, :line_width, 0)
+        studio_option!(:hud, :line_style, :dashdot)
+        studio_snapshot(joinpath(snapdir_hunt, "styles.png")); @test isfile(joinpath(snapdir_hunt, "styles.png"))
+        for (scope, key) in ((:plot_style, :line_styles), (:plot_style, :line_width), (:hud, :line_style))
+            studio_option!(scope, key, deepcopy(PDEStudio.MASTER_UI_DICT[scope][key]))
+        end
+    end
 end
 
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin

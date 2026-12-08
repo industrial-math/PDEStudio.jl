@@ -1187,6 +1187,12 @@ function _invalid_ui_reason(key::Symbol, val)
     key === :color_map && !_valid_colormap(val) && return "colormap (e.g. :viridis)"
     key in (:markers, :line_styles) && !(val isa AbstractVector && !isempty(val)) &&
         return "list of $(key === :markers ? "markers" : "line styles") (at least one, e.g. [:circle, :rect])"
+    key === :line_styles && val isa AbstractVector && !all(_valid_line_style, val) &&
+        return "list of line styles (:solid, :dash, :dot, :dashdot, :dashdotdot, optionally with :dense or :loose as (:dash, :dense))"
+    key === :line_style && !_valid_line_style(val) &&
+        return "line style (:solid, :dash, :dot, :dashdot, :dashdotdot, optionally with :dense or :loose as (:dash, :dense))"
+    key in (:line_width, :marker_size) && !(val isa Real && isfinite(val) && val >= 0) &&
+        return "$(key === :line_width ? "line width" : "marker size") (a number ≥ 0)"
     key === :color_range && !(val isa Union{AbstractVector, Tuple} && (isempty(val) || (length(val) == 2 &&
                                all(v -> v isa Real && isfinite(v), val) && val[1] < val[2]))) &&
         return "colour range: [] (automatic) or [lo, hi] with lo < hi"
@@ -1207,6 +1213,16 @@ function _invalid_ui_reason(key::Symbol, val)
     key in (:animation_FPS, :animation_time, :dpi) && !(val isa Real && isfinite(val) && val > 0) &&
         return "$(key === :animation_FPS ? "frame rate" : key === :dpi ? "resolution" : "duration") (a positive number)"
     return nothing
+end
+# Whether Makie draws `x` as a line style (an unknown name, e.g. `:wavy`, makes every snapshot and export fail)
+function _valid_line_style(x)
+    x isa AbstractVector && isempty(x) && return false
+    try
+        Base.CoreLogging.with_logger(() -> Makie.convert_attribute(x, Makie.key"linestyle"()), Base.CoreLogging.NullLogger())
+        return true
+    catch
+        return false
+    end
 end
 _valid_ui_value(key::Symbol, val) = isnothing(_invalid_ui_reason(key, val))
 
