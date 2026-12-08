@@ -1370,6 +1370,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
     set_figure_path!(mktempdir())
     reset_plotter!()
     launch_plotter(test_advection_1d())
+    snapdir_hunt = mktempdir()
     hunt_ax() = first(PDEStudio._plot_axes())
     hunt_lims(ax) = (ax.finallimits[].origin[1], ax.finallimits[].origin[1] + ax.finallimits[].widths[1],
                      ax.finallimits[].origin[2], ax.finallimits[].origin[2] + ax.finallimits[].widths[2])
@@ -1389,6 +1390,25 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
             studio_option!(scope, key, deepcopy(PDEStudio.MASTER_UI_DICT[scope][key]))
         end
         @test !hunt_ax().xreversed[] && !hunt_ax().yreversed[]
+    end
+
+    @testset "axis limits: only [] or two different finite numbers; a reset goes back to automatic" begin
+        auto = hunt_lims(hunt_ax())
+        for bad in ([0.0, Inf], [0.0, NaN], [-Inf, 1.0], [1.0, 1.0], [1.0], [1.0, 2.0, 3.0], [:a, :b])
+            @test_throws ArgumentError studio_option!(:y_axis_1d, :lims, bad)
+            PDEStudio._apply_editor_input!(:ui, :y_axis_1d, :lims, PDEStudio.manager.ui[:y_axis_1d], repr(bad), nothing)
+            @test isempty(PDEStudio.manager.ui[:y_axis_1d][:lims]) && hunt_lims(hunt_ax()) == auto
+        end
+        studio_option!(:y_axis_1d, :lims, [0.2, 0.4])
+        @test hunt_lims(hunt_ax())[3:4] == (0.2, 0.4)
+        PDEStudio._apply_editor_input!(:ui, :y_axis_1d, :lims, PDEStudio.manager.ui[:y_axis_1d], "default", nothing)
+        @test hunt_lims(hunt_ax()) == auto                              # at once, without Update Plot
+        studio_option!(:x_axis_1d, :lims, [0.1, 0.5]); studio_option!(:y_axis_1d, :lims, [0.2, 0.4])
+        studio_option!(:x_axis_1d, :lims, Any[])                         # only x is reset: y keeps its limits
+        @test hunt_lims(hunt_ax())[1:2] == auto[1:2] && hunt_lims(hunt_ax())[3:4] == (0.2, 0.4)
+        studio_option!(:y_axis_1d, :lims, Any[])
+        @test hunt_lims(hunt_ax()) == auto
+        studio_snapshot(joinpath(snapdir_hunt, "lims.png")); @test isfile(joinpath(snapdir_hunt, "lims.png"))
     end
 end
 

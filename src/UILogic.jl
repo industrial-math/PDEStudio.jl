@@ -1194,6 +1194,8 @@ function _invalid_ui_reason(key::Symbol, val)
     key in (:x_lims, :y_lims) && !(val isa Union{AbstractVector, Tuple} && (isempty(val) || (length(val) == 2 &&
                                    all(v -> v isa Real && isfinite(v), val) && val[1] < val[2]))) &&
         return "range of the inset: [] (none) or [lo, hi] with lo < hi"
+    key === :lims && !(val isa Union{AbstractVector, Tuple} && (isempty(val) || _valid_lims(val))) &&
+        return "range of the axis: [] (automatic) or [lo, hi] with two different finite numbers"
     key === :position && !(val in keys(_INSET_ALIGN)) && return "corner of the inset: :rt, :lt, :rb or :lb"
     key === :size && !(val isa Real && 0.1 <= val <= 0.9) && return "size of the inset: a fraction of the subplot from 0.1 to 0.9"
     key === :plot && !(val isa Integer && val >= 1) && return "subplot number (1, 2, …)"
