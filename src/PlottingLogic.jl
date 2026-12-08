@@ -428,9 +428,9 @@ function _handle_ui_trigger!(::Val{T}, master_fig, plot_layout, axes, has_colorb
         dyn_compare_labels = String[frontend_key(Symbol("component_$j")) for j in picks]
     end
 
-    # Calculate Global Colorrange for Linked Colorbars
+    # Calculate Global Colorrange for Linked Colorbars (compared fields are other quantities: each keeps its own range)
     link_mode = manager.widgets[:compare_link].selection[]
-    is_linked_cb = link_mode in (:fully_coupled, :colorbar_only)
+    is_linked_cb = link_mode in (:fully_coupled, :colorbar_only) && target !== :fields
     
     global_u = Float64[]
     if is_linked_cb
@@ -636,7 +636,10 @@ function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
     has_legend = T in LEGEND_SUPPORTED_PLOTS && (target != :methods || !isnothing(manager.line_state[2]))
     has_colorbar = T in COLORBAR_SUPPORTED_PLOTS
 
-    layout_dict = calculate_layout_dictionary(num_plots, cols, link_mode, has_legend, is_det, halign, valign, has_colorbar)
+    # (compared fields: a colorbar per subplot, as decoupled, whatever the coupling; the layout uses the mode only for
+    # the colorbars)
+    cb_link_mode = target === :fields ? :decoupled : link_mode
+    layout_dict = calculate_layout_dictionary(num_plots, cols, cb_link_mode, has_legend, is_det, halign, valign, has_colorbar)
     manager.layout_dict[] = layout_dict
     
     axes = []

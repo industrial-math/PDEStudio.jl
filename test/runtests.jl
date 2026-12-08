@@ -2473,6 +2473,35 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot data (headless)" begin
         @test d.u[j, :] == [own(j, i, kt) for i in eachindex(xs)]
     end
     reset_plotter!()
+
+    # 2. Compare: fields with a colour-mapped style: every field its own colour range and its own labelled colorbar,
+    #    whatever the coupling; other comparisons share one under the default coupling
+    set_error_field!(true)
+    config = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                              create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                              varied = create_varied_dict(:cfl => [0.5, 0.9]), reference = :exact_advection_factory)
+    launch_plotter(config; style = :heatmap)
+    studio_set!(:x_axis => :x, :y_axis => :t)
+    colorbars() = [c.content for c in PDEStudio._plot_layout().content if c.content isa PDEStudio.Makie.Colorbar]
+    data_range(i) = extrema(filter(isfinite, studio_data(i).methods[:upwind].u))
+    colorrange(i) = Tuple(first(values(manager.caches[i])).primitives[:heatmap_flat].colorrange[])
+    for link in (:fully_coupled, :colorbar_only)
+        studio_set!(:compare_link => link)
+        studio_set!(:compare_target => :fields, :compare_values => [:Solution, :reference_error])
+        @test studio_state().compare.plots == ["Solution", "u − u_ref"]
+        for i in 1:2
+            @test all(isapprox.(colorrange(i), data_range(i); rtol = 1e-5))
+        end
+        @test last(data_range(2)) < first(data_range(1))   # (the two ranges are apart: a shared one would hide one)
+        @test sort([cb.label[] for cb in colorbars()]) == sort(["Solution", "u − u_ref"])
+        studio_set!(:compare_target => :none)
+    end
+    studio_set!(:compare_link => :fully_coupled)
+    studio_set!(:compare_target => :cfl, :compare_values => :all)
+    @test length(colorbars()) == 1 && colorrange(1) == colorrange(2)
+    studio_set!(:compare_target => :none)
+    set_error_field!(false)
+    reset_plotter!()
 end
 
 any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" begin
