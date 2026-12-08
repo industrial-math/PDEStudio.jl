@@ -146,7 +146,9 @@ For lines with markers (a convergence plot), use the style `:scatter_lines` (*Sc
 
 Over a swept parameter, each run is taken at its stored time nearest to the `:t` slider; runs with other time steps can
 differ there (the title shows one of them), so for convergence studies use a common output time or a statistic of the
-final state.
+final state. A 2D plot over a swept parameter and a data axis (a heatmap over the final time `T` and `t`) is drawn
+over the axis of the run with the largest extent along it: each run shows its values at its own nearest points, and
+is blank where its own axis ends.
 
 The `:u_axis` entry of `studio_controls` (and `describe_studio`) names the statistics the current axes don't offer and
 how to get them. An x-axis entry `:l1error|t` is something else: it puts the statistic on the x axis, against the

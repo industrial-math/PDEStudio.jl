@@ -524,21 +524,76 @@ function _component_value(v, c)
     return Float64(v)
 end
 
+# The runs a plot draws along the swept parameters on its axes (the others at the sliders' values; `nothing` for runs
+# that aren't loaded); empty without a swept parameter on a plot axis (then only the selected run is drawn).
+function _runs_along_axes(pd::PlotSweepData, param_indices, active_loop_dims)
+    p_dims = unique!(Int[p for p in (findfirst(==(l), pd.active_param_keys) for l in active_loop_dims) if !isnothing(p)])
+    runs = Any[]
+    isempty(p_dims) && return runs
+    for J in CartesianIndices(Tuple(length(pd.active_param_values[p]) for p in p_dims))
+        idx = Any[param_indices...]
+        for (k, p) in enumerate(p_dims)
+            idx[p] = J[k]
+        end
+        push!(runs, pd.data[idx...])
+    end
+    return runs
+end
+
+# The axis a data dimension is drawn over for the runs `runs`: the axis of the run with the largest extent along it (the
+# most points on a tie, the first run on a full tie); `nothing` if no run has the dimension.
+function _shown_data_axis(runs, dim::Symbol)
+    best, best_key = nothing, (-Inf, 0)
+    for sim in runs
+        isnothing(sim) && continue
+        d_idx = findfirst(==(dim), sim.domain.dim_keys)
+        (isnothing(d_idx) || d_idx > length(sim.axes) || isempty(sim.axes[d_idx])) && continue
+        a = sim.axes[d_idx]
+        key = (Float64(maximum(a) - minimum(a)), length(a))
+        key > best_key && ((best, best_key) = (a, key))
+    end
+    return best
+end
+
+# The points of a run's own axis `a` at the points of the drawn axis `shown`: for each its nearest point on `a`, or
+# `nothing` beyond the extent of `a` (more than half a spacing past its first or last point; with a single point, more
+# than half a spacing of `shown`). `nothing` for the same axis (the indices are the same).
+function _coordinate_map(a::AbstractVector, shown::AbstractVector)
+    a == shown && return nothing
+    isempty(a) && return fill(nothing, length(shown))
+    lo, hi = extrema(a)
+    if length(a) > 1
+        s = sort(a)
+        tol_lo, tol_hi = (s[2] - s[1]) / 2, (s[end] - s[end-1]) / 2
+    else
+        tol_lo = tol_hi = length(shown) > 1 ? (maximum(shown) - minimum(shown)) / (2 * (length(shown) - 1)) : Inf
+    end
+    return Union{Nothing, Int}[lo - tol_lo <= v <= hi + tol_hi ? findmin(x -> abs(x - v), a)[2] : nothing for v in shown]
+end
+
 """
     extract_eulerian_data(...)
 
 The core slicing engine for Eulerian grids.
 Dynamically resolves axis substitutes (e.g., plotting runtime over a varied spatial resolution parameter), performs point-by-point bounds-checking, and collapses high-dimensional data into flat arrays suitable for Makie primitives.
+
+A data axis (space, time) drawn together with a swept parameter is the axis of the drawn run with the largest extent
+along it; every run is looked up by coordinate on its own axis (its nearest point), and cells beyond a run's own extent
+are `NaN` (gaps), so a sweep that changes the domain or the grid (the final time, the grid size, a time step) draws
+every run at its own coordinates.
 """
 function extract_eulerian_data(pd::PlotSweepData, param_indices, sel_vals, plot_vars, active_plot_axes::Vector{Symbol}, u_key::Symbol, target_c)
     first_sim = _get_first_valid(pd)
     isnothing(first_sim) && return nothing
-    # Coordinates of physical axes: the dataset selected by the sliders (sweeps may change the domain).
+    # Coordinates of physical axes: the dataset selected by the sliders (sweeps may change the domain), or with swept
+    # parameters on plot axes the widest of the drawn runs (see `_shown_data_axis`).
     ref_sim = something(pd.data[param_indices...], first_sim)
+    along = _runs_along_axes(pd, param_indices, Symbol[Symbol(last(_split_axis_symbol(a))) for a in active_plot_axes])
 
     active_loop_dims = Symbol[]
     plot_axes_data = Any[]
     ax_lengths = Int[]
+    coord_axes = Dict{Int, AbstractVector}()   # (plot axis => data axis drawn for runs looked up by coordinate)
 
     # 1. Parse Substitutes and Build Target Axes
     for ax_sym in active_plot_axes
@@ -556,7 +611,12 @@ function extract_eulerian_data(pd::PlotSweepData, param_indices, sel_vals, plot_
                 push!(ax_lengths, length(vals))
             else
                 d_idx = findfirst(==(loop_dim), ref_sim.domain.dim_keys)
-                if !isnothing(d_idx)
+                shown = isempty(along) ? nothing : _shown_data_axis(along, loop_dim)
+                if !isnothing(shown)
+                    push!(plot_axes_data, shown)
+                    push!(ax_lengths, length(shown))
+                    coord_axes[length(plot_axes_data)] = shown
+                elseif !isnothing(d_idx)
                     push!(plot_axes_data, ref_sim.axes[d_idx])
                     push!(ax_lengths, length(ref_sim.axes[d_idx]))
                 else
@@ -590,6 +650,7 @@ function extract_eulerian_data(pd::PlotSweepData, param_indices, sel_vals, plot_
     end
 
     u_out = fill(NaN, Tuple(ax_lengths)...)
+    coord_maps = Dict{Tuple{UInt, Int}, Any}()   # (a run's own axis, plot axis) => `_coordinate_map`
 
     # 2. Populate Point-by-Point mapping against `active_loop_dims`
     for I in CartesianIndices(u_out)
@@ -624,6 +685,13 @@ function extract_eulerian_data(pd::PlotSweepData, param_indices, sel_vals, plot_
 
                 if !isnothing(out_idx)
                     idx = I[out_idx]
+                    if haskey(coord_axes, out_idx)
+                        # (by coordinate on the run's own axis)
+                        own = sim_data.axes[findfirst(==(dim_sym), domain.dim_keys)]
+                        cmap = get!(() -> _coordinate_map(own, coord_axes[out_idx]), coord_maps, (objectid(own), out_idx))
+                        isnothing(cmap) || (idx = cmap[idx])
+                        if isnothing(idx); in_bounds = false; return 1; end
+                    end
                 else
                     var_idx = findfirst(isequal(dim_sym), plot_vars)
                     if isnothing(var_idx); in_bounds = false; return 1; end

@@ -2431,6 +2431,50 @@ ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin
     reset_plotter!()
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: plot data (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    set_stat_preset!("hyperbolic")
+    nearest_idx(a, v) = argmin(abs.(a .- v))
+
+    # 1. A plot over a swept parameter and a data axis looks every run up by coordinate on its own axis: the final time
+    #    changes the time axis (T_end = 1: t ∈ [0, 1.1], T_end = 4: t ∈ [0, 4.0])
+    tcfg = SimulationConfig(create_param_dict(:cfl => 0.5, :N => 40, :T_end => 1.0, :sim_func_name => :exact_transport_1d),
+                            create_method_dict(:transport => create_param_dict()), [:transport];
+                            varied = create_varied_dict(:T_end => [1.0, 4.0]))
+    launch_plotter(tcfg; style = :lines)
+    studio_set!(:T_end => 1.0)          # (the slider position the axis leaves behind: the shorter run)
+    studio_set!(:plot_style => :heatmap_flat)
+    studio_set!(:x_axis => :T_end, :y_axis => :t, :u_axis => :Solution)
+    studio_set!(:x => 0.0)
+    pd = manager.plot_data[][:transport]
+    t1, t4 = pd.data[1].axes[2], pd.data[2].axes[2]
+    own(j, i, k) = pd.data[j].u[i, k][1]                   # (run j's value at its own points i, k)
+    ix = nearest_idx(pd.data[1].axes[1], 0.0)
+    d = studio_data(1).methods[:transport]
+    @test d.x == [1.0, 4.0]
+    @test d.y == t4                                        # (the axis of the run with the largest extent)
+    # each cell holds the value of its own run at that run's nearest time
+    @test all(k -> d.u[2, k] == own(2, ix, nearest_idx(t4, d.y[k])), eachindex(d.y))
+    inside = [d.y[k] <= last(t1) + (t1[end] - t1[end-1]) / 2 for k in eachindex(d.y)]
+    @test all(k -> d.u[1, k] == own(1, ix, nearest_idx(t1, d.y[k])), findall(inside))
+    @test all(isnan, d.u[1, .!inside]) && count(inside) < length(d.y) ÷ 2   # (beyond the run's own times: gaps)
+    k = nearest_idx(d.y, 0.5)
+    @test d.u[2, k] ≈ sin(-t4[k]) + 2 atol = 1e-6         # (the cell (T_end = 4, t ≈ 0.5): the exact solution there)
+    # runs with the same axis (space): every cell the run's own value at its own point, as before
+    studio_set!(:x_axis => :T_end, :y_axis => :x, :t => 0.5)
+    d = studio_data(1).methods[:transport]
+    xs = pd.data[1].axes[1]
+    @test d.y == xs && pd.data[2].axes[1] == xs
+    for (j, tj) in enumerate((t1, t4))
+        kt = nearest_idx(tj, 0.5)
+        @test d.u[j, :] == [own(j, i, kt) for i in eachindex(xs)]
+    end
+    reset_plotter!()
+end
+
 any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" begin
     # 0. Setup Temporary Environment & 3D Simulation Sweep
     set_stat_preset!("hyperbolic")
