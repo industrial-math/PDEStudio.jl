@@ -636,29 +636,28 @@ function apply_axis_limits_overrides!(ax)
     end
     ui_x = _axis_ui(:x_axis)
     ui_y = _axis_ui(:y_axis)
+    ui_z = ax isa Axis3 && haskey(manager.ui, :z_axis) ? _axis_ui(:z_axis) : nothing
+    manual = (_manual_lims(ui_x), _manual_lims(ui_y), isnothing(ui_z) ? nothing : _manual_lims(ui_z))
     
     try
-        if haskey(ui_x, :lims) && length(ui_x[:lims]) == 2 
-            lx = Float64.(ui_x[:lims])
-            if lx[1] < lx[2]; xlims!(ax, lx[1], lx[2]); end
-        end
-        
-        if haskey(ui_y, :lims) && length(ui_y[:lims]) == 2 
-            ly = Float64.(ui_y[:lims])
-            if ly[1] < ly[2]; ylims!(ax, ly[1], ly[2]); end
-        end
-        
-        if ax isa Axis3 && haskey(manager.ui, :z_axis)
-            ui_z = _axis_ui(:z_axis)
-            if haskey(ui_z, :lims) && length(ui_z[:lims]) == 2 
-                lz = Float64.(ui_z[:lims])
-                if lz[1] < lz[2]; zlims!(ax, lz[1], lz[2]); end
-            end
-        end
+        # (in the direction the axis has: Makie's `xlims!(ax, lo, hi)` sets `xreversed = lo > hi`)
+        rev(ui) = !isnothing(ui) && get(ui, :reversed, false) === true
+        isnothing(manual[1]) || xlims!(ax, _ordered(manual[1]..., rev(ui_x))...)
+        isnothing(manual[2]) || ylims!(ax, _ordered(manual[2]..., rev(ui_y))...)
+        isnothing(manual[3]) || zlims!(ax, _ordered(manual[3]..., rev(ui_z))...)
     catch
         @warn "Failed to apply manual axis limits. Please ensure the input is a 2-element vector like [-5.0, 5.0]."
     end
+    return
 end
+
+# `lims` of an axis page as `(lo, hi)` if it holds two finite numbers that differ (in either order), otherwise `nothing`
+function _manual_lims(ui)
+    l = get(ui, :lims, nothing)
+    _valid_lims(l) || return nothing
+    return (Float64(l[1]), Float64(l[2]))
+end
+_valid_lims(l) = l isa Union{AbstractVector, Tuple} && length(l) == 2 && all(v -> v isa Real && isfinite(v), l) && l[1] != l[2]
 
 """
     delete_plots_by_label!(ax::Axis, label_to_delete::String)

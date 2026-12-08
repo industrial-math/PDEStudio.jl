@@ -1364,6 +1364,34 @@ end
 # ==============================================================================
 # --- SCRIPTING AND AGENT API (no display: the group runs without DISPLAY, CairoMakie only) ---
 # ==============================================================================
+ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    launch_plotter(test_advection_1d())
+    hunt_ax() = first(PDEStudio._plot_axes())
+    hunt_lims(ax) = (ax.finallimits[].origin[1], ax.finallimits[].origin[1] + ax.finallimits[].widths[1],
+                     ax.finallimits[].origin[2], ax.finallimits[].origin[2] + ax.finallimits[].widths[2])
+
+    @testset "manual axis limits keep a reversed axis reversed" begin
+        studio_option!(:x_axis_1d, :reversed, true)
+        studio_option!(:x_axis_1d, :lims, [0.2, 0.4])
+        @test hunt_ax().xreversed[] && hunt_lims(hunt_ax())[1:2] == (0.2, 0.4)
+        studio_set!(:cfl => 0.75)                                  # a slider move redraws the data
+        @test hunt_ax().xreversed[] && hunt_lims(hunt_ax())[1:2] == (0.2, 0.4)
+        studio_option!(:x_axis_1d, :lims, [0.4, 0.2])               # either order of the two numbers
+        @test hunt_ax().xreversed[] && hunt_lims(hunt_ax())[1:2] == (0.2, 0.4)
+        studio_option!(:y_axis_1d, :reversed, true)
+        studio_option!(:y_axis_1d, :lims, [0.0, 3.0])
+        @test hunt_ax().xreversed[] && hunt_ax().yreversed[] && hunt_lims(hunt_ax())[3:4] == (0.0, 3.0)
+        for (scope, key) in ((:x_axis_1d, :reversed), (:y_axis_1d, :reversed), (:x_axis_1d, :lims), (:y_axis_1d, :lims))
+            studio_option!(scope, key, deepcopy(PDEStudio.MASTER_UI_DICT[scope][key]))
+        end
+        @test !hunt_ax().xreversed[] && !hunt_ax().yreversed[]
+    end
+end
+
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
