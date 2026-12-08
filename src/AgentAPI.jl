@@ -435,6 +435,7 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
         for (k, v) in saved; settings[k] = v; end
     end
     isempty(manager.last_export) && throw(ErrorException("studio_export: nothing was exported: " * _status_text()))
+    isempty(manager.export_error) || throw(ErrorException("studio_export: " * manager.export_error))
     return copy(manager.last_export)
 end
 

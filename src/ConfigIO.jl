@@ -1423,9 +1423,13 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
         return true
     catch e
         @error "CSV Save Failed" exception=(e, catch_backtrace())
+        _LAST_CSV_ERROR[] = sprint(showerror, e)
         return false
     end
 end
+
+# Why the last `save_params_to_csv` failed (for the status line of an export).
+const _LAST_CSV_ERROR = Ref("")
 
 """
     save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString)

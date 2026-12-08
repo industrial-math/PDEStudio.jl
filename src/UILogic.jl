@@ -865,6 +865,18 @@ function _report(level::Symbol, msg::AbstractString)
     return nothing
 end
 
+# Writes the CSV that belongs to an export (its state and provenance). If that fails, the export is incomplete: the
+# files written so far stay, the status line is an error that names them and the reason (`manager.export_error` holds
+# it for `studio_export`). Returns whether the CSV was written.
+function _export_csv!(base_name::AbstractString, dir::AbstractString, metadata::Dict)
+    save_params_to_csv(base_name, dir, metadata) && (push!(manager.last_export, joinpath(dir, base_name * ".csv")); return true)
+    written = join(basename.(manager.last_export), ", ")
+    manager.export_error = "Export incomplete: $written written, but its CSV (the configuration) was not: " *
+                           _LAST_CSV_ERROR[]
+    _report(:error, manager.export_error)
+    return false
+end
+
 # Shortens a value for a status message.
 _short(s::AbstractString, n::Int = 40) = length(s) > n ? first(s, n - 1) * "…" : s
 
@@ -2623,6 +2635,7 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
         # (`studio_export` passes its name and formats instead of the name box and the export settings)
         request, manager.export_request = manager.export_request, nothing
         empty!(manager.last_export)
+        manager.export_error = ""
         # (stored runs that can't be shown would be missing from the figure: an export without them isn't written)
         if !isempty(manager.load_failures)
             _status!("Not exported: some stored runs can't be shown (" * _short(join(manager.load_failures, "; "), 120) *
@@ -2726,10 +2739,11 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                 
                 metadata = Dict("Save Type" => "Animation", "Timestamp" => string(Dates.now()), "Project Root" => pwd())
                 push!(manager.last_export, fname)
-                save_params_to_csv(base_name, save_path, metadata) && push!(manager.last_export, joinpath(save_path, base_name * ".csv"))
-                @info "Animation saved: $fname"
-                note = _export_code_note()
-                _status!("Animation saved: $fname" * (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                if _export_csv!(base_name, save_path, metadata)
+                    @info "Animation saved: $fname"
+                    note = _export_code_note()
+                    _status!("Animation saved: $fname" * (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                end
                 
             # --- STATIC FRAME EXPORT ---
             elseif !isempty(formats)
@@ -2758,11 +2772,12 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                 end
                 
                 metadata = Dict("Save Type" => "Static Frame", "Timestamp" => string(Dates.now()), "Project Root" => pwd())
-                save_params_to_csv(base_name, save_dir, metadata) && push!(manager.last_export, joinpath(save_dir, base_name * ".csv"))
-                # an absolute path in the name box replaces the save folder (joinpath)
-                note = _export_code_note()
-                _status!("Exported $(basename(base_name)) ($(join(formats, ", "))) to $(dirname(joinpath(save_dir, base_name)))" *
-                         (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                if _export_csv!(base_name, save_dir, metadata)
+                    # an absolute path in the name box replaces the save folder (joinpath)
+                    note = _export_code_note()
+                    _status!("Exported $(basename(base_name)) ($(join(formats, ", "))) to $(dirname(joinpath(save_dir, base_name)))" *
+                             (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                end
                 
             else
                 _report(:warn, "No valid export formats selected (Files → Settings ›: $(join(STATIC_EXPORT_FORMATS, ", ")), " *

@@ -211,6 +211,7 @@ Base.@kwdef mutable struct PlotManager
     load_failures::Vector{String} = String[]                         # why stored runs couldn't be loaded for display (status line)
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button
     last_export::Vector{String} = String[]                           # the files the last export wrote
+    export_error::String = ""                                        # why the last export is incomplete (its CSV failed)
     skip_next_camera_extract::Bool = false
     bypass_locks::Bool = false
 end

@@ -1496,7 +1496,7 @@ ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" beg
     studio_reset_view!()                                                  # … also through a reset of the view
     @test studio_state().status.level === :error
     studio_option!(:x_axis_1d, :tick_format, "default"); studio_option!(:x_axis_1d, :grid_visibility, true)
-    @test studio_state().status.level === :ok
+    @test studio_state().status.level !== :error   # (a warning notes code outside the sources)
     PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_format, manager.ui[:x_axis_1d], "\"{:nope\"", nothing)
     @test studio_state().status.level === :error                           # (the UI tab keeps it too)
     studio_option!(:x_axis_1d, :tick_format, "default")
@@ -2264,6 +2264,28 @@ ingroup("agent") && @testset "Reversed log axes, colours of External Series (hea
     studio_clear_series!()
     @test isempty(manager.ui[:series][:series_colors])
     reset_plotter!()
+end
+
+ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    figs = mktempdir()
+    set_figure_path!(figs)
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    config = SimulationConfig(create_param_dict(:N => 24, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                              create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                              reference = :exact_advection_factory)
+    launch_plotter(config)
+
+    # 1. An export whose CSV can't be written is reported as failed (the figure stays, the status line is an error)
+    manager.active_config.sources = [joinpath(mktempdir(), "gone.jl")]
+    err = try quiet(() -> studio_export("nocsv")); nothing catch e; e end
+    @test err isa ErrorException && occursin("nocsv.png", err.msg) && occursin("CSV", err.msg)
+    @test isfile(joinpath(figs, "figures", "nocsv.png")) && !isfile(joinpath(figs, "figures", "nocsv.csv"))
+    @test studio_state().status.level === :error && occursin("nocsv", studio_state().status.text)
+    manager.active_config.sources = String[]
+    @test length(studio_export("withcsv")) == 2 && studio_state().status.level !== :error   # (a warning notes code outside the sources)
 end
 
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin
