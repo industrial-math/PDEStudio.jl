@@ -2286,6 +2286,19 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
     @test studio_state().status.level === :error && occursin("nocsv", studio_state().status.text)
     manager.active_config.sources = String[]
     @test length(studio_export("withcsv")) == 2 && studio_state().status.level !== :error   # (a warning notes code outside the sources)
+
+    # 2. A configuration PDEStudioCore refuses doesn't make the layout rebuild throw out of the observable
+    #    (a function as a parameter; an empty data cache makes the layout look at the stored runs)
+    manager.active_config.shared[:bad] = x -> x
+    empty!(manager.plot_data[])
+    failures = manager.render_failures
+    quiet(() -> (manager.triggers[:Layout][] += 1))
+    @test manager.render_failures > failures
+    @test studio_state().status.level === :error && occursin("Layout failed", studio_state().status.text)
+    empty!(manager.plot_data[])
+    files = quiet(() -> studio_export("refused"))   # (written, no raw ArgumentError after them)
+    @test isfile(joinpath(figs, "figures", "refused.png"))
+    delete!(manager.active_config.shared, :bad)
 end
 
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin

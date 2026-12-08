@@ -648,7 +648,14 @@ function setup_plot_window!(master_fig::Figure, plot_layout::GridLayout)
 
     manager.listeners[:Layout] = on(manager.triggers[:Layout]) do _
         @with_lock :Layout begin
-            _handle_layout_trigger!(rebuild_plot_layout!)
+            try
+                _handle_layout_trigger!(rebuild_plot_layout!)
+            catch e
+                # (like the plot step: e.g. a configuration PDEStudioCore refuses; the studio stays usable)
+                @error "Rebuilding the layout failed." exception = (e, catch_backtrace())
+                manager.render_failures += 1
+                _status!("Layout failed: $(_short(rstrip(first(split(sprint(showerror, e), '\n')), '.'), 90))", :error)
+            end
         end
         manager.flags[:Plot][] = false
         manager.triggers[:Plot][] += 1
@@ -769,7 +776,14 @@ function setup_render_lift!(master_fig::Figure, plot_layout::GridLayout, ::Val{T
     manager.listeners[:PlotData] = on(manager.triggers[:PlotData]) do _
         local success = false
         @with_lock :PlotData begin
-            success = _handle_data_trigger!(Val(T), axes, num_plots, compare_labels, x_sel, y_sel, z_sel, u_sel, c_sel, selector_obs, _build_param_indices, _mutate_compare_vals)
+            try
+                success = _handle_data_trigger!(Val(T), axes, num_plots, compare_labels, x_sel, y_sel, z_sel, u_sel, c_sel, selector_obs, _build_param_indices, _mutate_compare_vals)
+            catch e
+                @error "Updating the plot data failed." exception = (e, catch_backtrace())
+                manager.render_failures += 1
+                _status!("Updating the data failed: $(_short(rstrip(first(split(sprint(showerror, e), '\n')), '.'), 90))", :error)
+                success = false
+            end
         end
         if success
             manager.triggers[:UI][] += 1
