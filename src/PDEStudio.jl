@@ -185,6 +185,8 @@ Base.@kwdef mutable struct PlotManager
     slider_cache::Dict{Symbol, Float64} = Dict{Symbol, Float64}()
     pending_sliders::Dict{Symbol, Tuple{Float64, Int}} =               # loaded slider positions not yet in range
         Dict{Symbol, Tuple{Float64, Int}}()                              #   (value, data_generation when loaded)
+    pending_menus::Dict{Symbol, Tuple{Any, Int}} =                     # loaded menu choices the shown data doesn't offer
+        Dict{Symbol, Tuple{Any, Int}}()                                  #   (value, data_generation when loaded)
     data_generation::Int = 0                                             # counts the data loads of "Run Simulation"
     stored_time_counts::Dict{String, Int} = Dict{String, Int}()       # data file#mtime => stored snapshots (0: not a grid)
     layout_cache::Dict{Symbol, Any} = Dict{Symbol, Any}()
@@ -485,6 +487,7 @@ function simulation_trigger()
             update_plot_data_collection!(manager.plot_data[], curr_config, manager.methods[]; force_reload = true)
             manager.data_generation += 1
             notify(manager.plot_data)
+            _drop_stale_menu_choices!()   # (the menus of the new data took the loaded choices they offer)
         finally
             manager.locks[:Layout] = false
             manager.flags[:Simulation][] = false

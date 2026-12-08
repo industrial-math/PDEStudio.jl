@@ -526,6 +526,7 @@ function _reset_config_view!()
     empty!(manager.plot_cache)
     empty!(manager.slider_cache)
     empty!(manager.pending_sliders)
+    empty!(manager.pending_menus)
     manager.exploration_cache = Dict{Symbol, Any}(:anim_target => :none, :component => 1)
     manager.layout_cache[:compare_target] = :none
     manager.compare_state = (:none, nothing, String[], Any[])

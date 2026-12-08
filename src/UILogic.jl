@@ -71,9 +71,13 @@ function update_menu_safe!(menu_widget, new_options; fallbacks=Any[], force_noti
     # 3. Extract purely the values (2nd element of every tuple)
     opt_values = [opt[2] for opt in new_arr]
 
-    # 4. Resolve the target selection index
+    # 4. Resolve the target selection index: a choice of a loaded file the menu didn't offer then (`apply_options!`)
+    #    first, then the current selection, then the fallbacks
     target_idx = 1
-    if curr === :none || isnothing(curr) || curr ∉ opt_values
+    pending_idx = _pending_menu_index(menu_widget, opt_values)
+    if !isnothing(pending_idx)
+        target_idx = pending_idx
+    elseif curr === :none || isnothing(curr) || curr ∉ opt_values
         for f in fallbacks
             idx = findfirst(isequal(f), opt_values)
             if !isnothing(idx)
@@ -96,6 +100,28 @@ function update_menu_safe!(menu_widget, new_options; fallbacks=Any[], force_noti
     end
 end
 
+# Menus whose options come from the shown data (the menu chains build them): a loaded choice they don't offer waits
+# in `manager.pending_menus` for the data of the loaded configuration
+const _DATA_MENUS = (:x_axis, :y_axis, :z_axis, :u_axis, :component, :anim_target, :compare_target, :line_target)
+
+# The index of the pending loaded choice of `menu_widget` in `opt_values` (the choice is taken: no longer pending), or
+# `nothing`
+function _pending_menu_index(menu_widget, opt_values)
+    isempty(manager.pending_menus) && return nothing
+    key = findfirst(w -> w === menu_widget, manager.widgets)
+    pending = isnothing(key) ? nothing : get(manager.pending_menus, key, nothing)
+    isnothing(pending) && return nothing
+    idx = findfirst(v -> string(v) == string(first(pending)), opt_values)
+    isnothing(idx) || delete!(manager.pending_menus, key)
+    return idx
+end
+
+# Drops the loaded menu choices that the data of a newer run doesn't offer (called after its menus were built)
+function _drop_stale_menu_choices!()
+    filter!(p -> last(last(p)) >= manager.data_generation, manager.pending_menus)
+    return nothing
+end
+
 """
     apply_options!(cache::AbstractDict, option_keys::Tuple, new_options::Dict)
 
@@ -103,6 +129,9 @@ Orchestrates the massive state synchronization that occurs when a CSV preset is 
 
 1. **Persistent Update:** Unconditionally overwrites the persistent `cache` (`manager.layout_cache`, `manager.plot_cache` or `manager.exploration_cache`) with the loaded values.
 2. **Widget Synchronization:** If the corresponding Makie widget currently exists in the layout, it safely updates its observable. It uses a three-tier matching system to resolve loaded UI strings (e.g., `"Contour Filled"`) back to their functional backend `Symbol`s (e.g., `:contour_f`).
+   A choice a menu doesn't offer is added to it, except in the menus built from the shown data (axes, field,
+   component, animation, compare and line targets) of an open window that shows data: there it is kept in
+   `manager.pending_menus` until the data of the next run builds the menus, which take it if they offer it.
 """
 function apply_options!(cache::AbstractDict, option_keys::Tuple, new_options::Dict)
     isempty(new_options) && return
@@ -136,7 +165,13 @@ function apply_options!(cache::AbstractDict, option_keys::Tuple, new_options::Di
             
             # Setting `i_selected` notifies `selection` by itself (an extra notify ran every listener twice).
             if !isnothing(idx)
+                delete!(manager.pending_menus, k)
                 widget.i_selected[] = idx
+            elseif k in _DATA_MENUS && manager.is_open && !isempty(manager.plot_data[])
+                # A choice the shown data doesn't offer (a file of another configuration loaded into the window): the
+                # menu chains would build the menu from the shown data again and fall back to another entry. It waits
+                # for the data of the next run, whose menus take it if they offer it (`update_menu_safe!`).
+                manager.pending_menus[k] = (val, manager.data_generation)
             else
                 # Fallback for dynamic menus (like Axis targets) pushing new options
                 new_opts = copy(opts)

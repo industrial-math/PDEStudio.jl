@@ -2234,6 +2234,56 @@ ingroup("agent") && @testset "Review fixes 2026-11-12 (headless)" begin
     @test_throws ArgumentError PDEStudio.load_and_apply_csv!(csv)
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configurations (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    set_stat_preset!("hyperbolic")
+    # what an export shows: style, axes, comparison, lines, sliders and the plotted values
+    view(s = studio_state()) = (style = s.style, axes = s.axes, compare = s.compare, lines = manager.line_state[[1, 3]],
+                                sliders = [(sl.name, round(sl.value; digits = 6)) for sl in s.sliders],
+                                values = [p.value_ranges for p in s.plots])
+
+    # 1. An export loaded into a studio that shows another configuration comes back as exported (the axis menus of the
+    #    shown data don't offer its choices: they wait for the data of the loaded configuration)
+    exports = Pair{Any, Any}[]
+    launch_plotter(test_heat_2d(); style = :heatmap)                   # a heatmap over x and y (1D data shows x, t)
+    studio_set!(:r => 0.25, :t => 0.01)
+    push!(exports, view() => studio_export("hm"; formats = [:png])[end])
+    advN = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                            create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                            varied = create_varied_dict(:N => [20, 40, 80]), reference = :exact_advection_factory)
+    launch_plotter(advN; style = :lines)
+    studio_set!(:x_axis => :N, :u_axis => :l1error)                      # a statistic over a swept parameter
+    push!(exports, view() => studio_export("over_N"; formats = [:png])[end])
+    launch_plotter(test_advection_1d(); style = :lines)
+    studio_set!(:x_axis => :cfl, :t => 0.5)                               # over a swept parameter
+    push!(exports, view() => studio_export("over_cfl"; formats = [:png])[end])
+    studio_set!(:x_axis => :x)
+    studio_set!(:line_target => :cfl); studio_set!(:line_values => "0.25, 0.75")   # lines over a swept parameter
+    push!(exports, view() => studio_export("lines_cfl"; formats = [:png])[end])
+    studio_set!(:line_target => :methods)
+    studio_set!(:compare_target => :cfl); studio_set!(:compare_values => "0.5, 1.0")
+    push!(exports, view() => studio_export("compare_cfl"; formats = [:png])[end])
+    for (exported, csv) in exports, shown in (test_heat_1d, test_burgers_1d)
+        reset_plotter!()
+        launch_plotter(shown(); style = :lines)
+        set_sim_config!(csv)
+        studio_press!(:run)
+        @test view() == exported
+        @test isempty(manager.pending_menus)
+    end
+    # (the empty studio and a second load of the same file stay right)
+    reset_plotter!(); reset_manager!(); set_stat_preset!("hyperbolic")
+    launch_plotter()
+    PDEStudio._handle_load(exports[1][2]); studio_press!(:run)
+    @test view() == exports[1][1]
+    PDEStudio._handle_load(exports[1][2]); studio_press!(:run)
+    @test view() == exports[1][1]
+    reset_plotter!()
+end
+
 ingroup("agent") && @testset "Reversed log axes, colours of External Series (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())

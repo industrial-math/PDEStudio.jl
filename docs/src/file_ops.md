@@ -25,7 +25,10 @@ Two kinds of files can be loaded:
 
 > **⚠️ Code execution:** loading a Julia file, or a CSV that names a blueprint (see below), **runs that code with your rights**. Only load files you trust. In the studio, such a file needs a second click on **Load**: the first one only shows the warning in the status line. The second click confirms that file as it was at the first one: the file itself and, for a CSV, its blueprint (the digest of its files, which is all the code it runs, or its function); another file under the same name (a new upload) or a change in between asks again. A blueprint that ran in this session doesn't ask again: other CSV files with the same blueprint load with one click. For a Julia file, the files its code includes (`include("helper.jl")`) are **not** covered: a change of those between the two clicks runs without a new warning.
 
-The load button turns **green** when the file was read; press *Run Simulation* to compute and show it.
+The load button turns **green** when the file was read; press *Run Simulation* to compute and show it. A file of
+another configuration loaded into a window that shows data keeps its view (plotted axes, field, component, animation,
+compare and line targets) until then: the menus offer the choices of the shown data, and the data of that run takes
+the file's choices.
 
 **File dialog:** *Browse…* uses the tools the operating system brings: AppleScript on macOS, PowerShell on Windows, `zenity` or `kdialog` on Linux (GNOME, KDE and most desktops install one of them; otherwise install `zenity`, or type the path or drop the file). `PDEStudio.FILE_DIALOG[]` can be replaced by any function returning a path.
 
