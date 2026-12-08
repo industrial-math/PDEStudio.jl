@@ -909,8 +909,24 @@ function studio_set!(changes::Pair...; apply::Bool = true)
         manager.widgets[:status][], manager.widgets[:status_color][] = reported
         isempty(note) || (manager.widgets[:status][] = rstrip(manager.widgets[:status][], '.') * note * ".")
     end
-    now = Dict{Symbol, Any}(c.name => c.value for c in studio_controls() if c.name in names)
-    return (values = now, status = _status_text())
+    return (values = _control_values(names), status = _status_text())
+end
+
+# The value of each control in `names`, under the name given (a slider also by its widget key, `:param_1`, or a joint
+# sweep by its first parameter; also a slider that is disabled now, which `studio_controls` doesn't list)
+function _control_values(names)
+    controls = studio_controls()
+    now = Dict{Symbol, Any}()
+    for n in names
+        key = _control_rank(n) == _SLIDER_RANK ? _slider_key(n) : nothing
+        if isnothing(key)
+            i = findfirst(c -> c.name === n, controls)
+            isnothing(i) || (now[n] = controls[i].value)
+        else
+            now[n] = _slider_state(key).drawn
+        end
+    end
+    return now
 end
 
 # Throws the error `studio_set!` gives for a name that is no control (before anything is set)

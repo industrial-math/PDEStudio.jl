@@ -2731,6 +2731,16 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
     @test occursin("t [slider] = 0.5 ", String(take!(io)))
     sl = only(s for s in studio_state().sliders if s.name === :N)   # (a swept parameter: the value drawn is its value)
     @test sl.drawn == sl.value == 11
+
+    # 5. studio_set! returns the value of every slider it was given, also one named by its widget key or (a joint
+    #    sweep) by its first parameter
+    @test studio_set!(:param_1 => 21).values == Dict{Symbol, Any}(:param_1 => 21)
+    reset_plotter!()
+    launch_plotter(SimulationConfig(config.shared, config.methods, [:a];
+                                    varied = create_varied_dict(PDEStudioCore.joint_sweep(:N => [11, 21], :M => [1, 2])));
+                   style = :lines)
+    v = studio_set!(:N => 21).values
+    @test haskey(v, :N) && v[:N] == only(c.value for c in studio_controls() if c.name === Symbol("N&M"))
     reset_plotter!()
 end
 
