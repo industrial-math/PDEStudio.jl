@@ -2502,6 +2502,23 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot data (headless)" begin
     studio_set!(:compare_target => :none)
     set_error_field!(false)
     reset_plotter!()
+
+    # 3. Lines over a parameter: the title names the time of the drawn runs (series keys `transport##1`), not that of
+    #    the first run of the sweep (T_end = 1, whose times end at 1.1)
+    tcfg = SimulationConfig(create_param_dict(:cfl => 0.5, :N => 40, :T_end => 1.0, :sim_func_name => :exact_transport_1d),
+                            create_method_dict(:transport => create_param_dict()), [:transport];
+                            varied = create_varied_dict(:T_end => [1.0, 4.0], :cfl => [0.5, 0.9]))
+    launch_plotter(tcfg; style = :lines)
+    studio_set!(:T_end => 4.0, :line_target => :cfl)
+    studio_set!(:t => 3.0)
+    pd = manager.plot_data[][:transport]
+    run = pd.data[PDEStudio._build_param_indices(pd, Any[4.0, 0.5])...]   # (T_end = 4, cfl = 0.5: the first line)
+    @test pd.active_param_keys == [:T_end, :cfl] && last(run.axes[2]) > 3.0
+    kt = nearest_idx(run.axes[2], manager.widgets[:t].value[])   # (the slider's position nearest to 3)
+    @test studio_data(1).methods[Symbol("transport##1")].u == [v[1] for v in run.u[:, kt]]
+    title = studio_state().plots[1].title
+    @test occursin("= $(PDEStudio._fmt_value(run.axes[2][kt]))", title) && !occursin("cfl", lowercase(title))
+    reset_plotter!()
 end
 
 any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" begin
