@@ -2710,6 +2710,30 @@ ingroup("agent") && @testset "Studio features: window access, lines with compare
     studio_clear_series!()
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+
+    # 1. A dimension slider reports the time of the snapshot drawn (the one the title prints), not its grid position:
+    #    stored at t = 0 and 0.5, the slider at 0.2 draws t = 0 (u[2] = 2 + t)
+    config = SimulationConfig(create_param_dict(:N => 11, :sim_func_name => :vector_solver_1d),
+                              create_method_dict(:a => create_param_dict()), [:a]; varied = create_varied_dict(:N => [11, 21]))
+    launch_plotter(config; style = :lines)
+    r = studio_set!(:component => 2, :t => 0.2)
+    sl = only(s for s in studio_state().sliders if s.name === :t)
+    @test abs(sl.value - 0.2) < 0.01 && sl.drawn == 0.0 && sl.shown == "0.000"
+    @test r.values[:t] == 0.0 && only(c for c in studio_controls() if c.name === :t).value == 0.0
+    @test occursin("Time (T) = $(sl.shown)", studio_state().plots[1].title) && all(≈(2.0), studio_data(1).methods[:a].u)
+    @test studio_set!(:t => 0.3).values[:t] == 0.5 && all(≈(2.5), studio_data(1).methods[:a].u)
+    io = IOBuffer(); describe_studio(io)
+    @test occursin("t [slider] = 0.5 ", String(take!(io)))
+    sl = only(s for s in studio_state().sliders if s.name === :N)   # (a swept parameter: the value drawn is its value)
+    @test sl.drawn == sl.value == 11
+    reset_plotter!()
+end
+
 ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())

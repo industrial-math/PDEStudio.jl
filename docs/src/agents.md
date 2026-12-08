@@ -53,6 +53,11 @@ Controls (studio_set! / studio_press!):
 - [`studio_state`](@ref) returns the same as data: status line, configuration, plot style, the variables on the axes,
   comparison, sliders, and per subplot its title, labels, the shown limits (and the camera angles of 3D plots) and the
   range of the plotted values per method.
+- A dimension slider (`:t`, …) has 100 evenly spaced positions, and the plots draw the stored snapshot (or grid line)
+  nearest to it. The value reported for it is the time (or coordinate) of the data drawn, the one the title prints:
+  with snapshots at t = 0, 0.5, 1, `studio_set!(:t => 0.3)` returns `t = 0.5`, and `describe_studio`,
+  `studio_controls` and `studio_state` (`drawn`, `shown`) say 0.5; the slider position is the `value` of the slider in
+  `studio_state().sliders` (here 0.303). Compare `studio_data` with an exact solution at the drawn time.
 - Styles that show one method (heatmaps, surfaces, filled contours, volumes, …) show the method chosen by
   `studio_option!(:plot_style, :method_index, i)`; `describe_studio` names it. Compare the methods side by side with
   `studio_set!(:compare_target => :methods)`.
@@ -117,7 +122,7 @@ stay gaps in the plots and are listed in the status line, in `studio_state().mis
 [`studio_set!`](@ref) and [`studio_press!`](@ref) take:
 
 ```julia
-studio_set!(:t => 0.02)                                    # a dimension slider (the nearest value is taken)
+studio_set!(:t => 0.02)                                    # a dimension slider (returns the time of the snapshot drawn)
 studio_set!(:r => 0.25)                                    # a swept parameter, by its name
 studio_set!(:plot_style => :contour, :y_axis => :t)        # style and axes (a group name gives its first style)
 studio_set!(:compare_target => :methods, :compare_columns => 3)

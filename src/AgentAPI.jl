@@ -570,6 +570,12 @@ the sliders, and per subplot its title, axis labels, shown limits (and 3D camera
 the plotted values per method; with `set_compute!(false)` the runs that are missing (`missing_runs`). Use it to check
 the result of an action; [`studio_data`](@ref) gives the plotted
 numbers themselves.
+
+Each slider is `(name, value, drawn, shown, range)`: `value` is the slider position, `drawn` the value of the data
+drawn there and `shown` its text. A dimension slider (e.g. `:t`) has 100 evenly spaced positions, and the plots draw
+the stored snapshot (or grid line) nearest to it, so `drawn` is the time (or coordinate) of that snapshot, the value the
+title prints: with data stored at t = 0, 0.5, 1 the slider at 0.303 draws t = 0.5. For a swept parameter `drawn` is
+`value`.
 """
 function studio_state()
     fig = _studio_window()
@@ -612,9 +618,24 @@ function _slider_state(key)
     vals = _param_values(key)
     # (a non-numeric sweep runs over the indices of its values: report the value, as `studio_set!` takes it)
     value = !isnothing(vals) && !_is_numeric_sweep(vals) ? vals[clamp(round(Int, raw), 1, length(vals))] : raw
-    shown = startswith(String(key), "param_") ? _slider_value_text(key, raw) : _fmt_value(raw)
+    is_param = startswith(String(key), "param_")
+    drawn = is_param ? value : _slider_drawn(key, raw)
+    shown = is_param ? _slider_value_text(key, raw) : _fmt_value(drawn)
     choices = _slider_choices(key)
-    return (name = name, value = value, shown = shown, range = (first(choices), last(choices), length(choices)))
+    return (name = name, value = value, drawn = drawn, shown = shown, range = (first(choices), last(choices), length(choices)))
+end
+
+# The coordinate of the data drawn at the position `v` of the slider of the dimension `key` (e.g. the time of the
+# snapshot drawn: each dataset shows its snapshot / grid line nearest to the slider), the value the title prints (see
+# `_drawn_value`, `_drawn_dataset`); `v` itself without data
+function _slider_drawn(key, v)
+    data = manager.plot_data[]
+    isempty(data) && return v
+    w, rev = manager.widgets, manager.reverse_map
+    sel_vals = Any[(k = get(rev, n, n); haskey(w, k) ? w[k].value[] : _fallback_selector_value(n)) for n in manager.plot_vars]
+    sim = _drawn_dataset(data, manager.methods[], sel_vals)
+    isnothing(sim) && (sim = _get_first_valid(_primary_sweep(data)))
+    return _drawn_value(sim, key, v)
 end
 
 function _plot_state(i, ax)
@@ -728,7 +749,9 @@ choices, label, applies)`, where `kind` is `:slider` (choices: the slider values
 the active ones, in drawing order), `:values` (`compare_values`, `line_values`: the values a comparison or the lines
 show, `"all"` or a list) or
 `:button`, and `applies` the button that applies a change (`studio_set!`
-presses it for you). Sliders are named by their parameter or dimension (e.g. `:N`, `:t`).
+presses it for you). Sliders are named by their parameter or dimension (e.g. `:N`, `:t`); the value of a dimension
+slider is the time or coordinate of the data drawn (the stored snapshot nearest to the slider position, as the title
+prints it; see [`studio_state`](@ref) for the slider position).
 """
 function studio_controls()
     _studio_window()
@@ -762,8 +785,11 @@ function studio_controls()
                                      label = "active methods, in drawing order", applies = :run))
     for key in _shown_sliders()
         st = _slider_state(key)
-        push!(out, (name = st.name, kind = :slider, value = st.value, choices = _slider_choices(key),
-                    label = startswith(String(key), "param_") ? "swept parameter (shown: $(st.shown))" : "dimension",
+        # (a dimension: the coordinate of the data drawn, nearest to the slider position, as the title prints it)
+        label = startswith(String(key), "param_") ? "swept parameter (shown: $(st.shown))" :
+                isequal(st.drawn, st.value) ? "dimension" :
+                "dimension (the data drawn, nearest to the slider at $(_fmt_value(st.value)))"
+        push!(out, (name = st.name, kind = :slider, value = st.drawn, choices = _slider_choices(key), label = label,
                     applies = :none))
     end
     for (name, (key, label)) in pairs(_STUDIO_BUTTONS)
@@ -813,7 +839,8 @@ sliders after the rest is applied: a slider that a change frees (e.g. the former
 same call (with `apply = false` it is still disabled then, and the call throws), and a slider the same call puts on a
 plot axis or into the comparison is left as it is (the status line names it). Every name is checked before anything
 is set; an invalid name or value throws an `ArgumentError` that lists the valid ones. Returns `(values, status)`: the
-value each control has now and the status line.
+value each control has now (for a dimension slider the time or coordinate of the data drawn, the stored snapshot
+nearest to the slider, as in [`studio_controls`](@ref)) and the status line.
 
 Statistics are dependent fields (`:u_axis`) over the dimensions they keep or over swept parameters, in a 1D grid style
 (particle data is converted): an error over time is `studio_set!(:plot_style => :lines, :x_axis => :t, :u_axis =>
