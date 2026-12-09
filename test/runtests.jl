@@ -2304,6 +2304,12 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
     @test_throws ArgumentError studio_export("r25"; formats = [:pdf], rasterize = 2.5)
     @test_throws ArgumentError studio_export("r0"; formats = [:pdf], rasterize = 0)
     @test length(studio_export("r2"; formats = [:pdf], rasterize = 2)) == 2
+
+    # 4. A name with folders and `create_savefolder`: the folder is the name, the files carry its last part
+    manager.ui[:export][:create_savefolder] = true
+    files = quiet(() -> studio_export("study/run1"))
+    manager.ui[:export][:create_savefolder] = false
+    @test relpath.(files, figs) == ["figures/study/run1/run1.png", "figures/study/run1/run1.csv"]
 end
 
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin

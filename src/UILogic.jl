@@ -2750,6 +2750,7 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                 save_dir = joinpath(get_figure_path(), "figures")
                 if get(manager.ui[:export], :create_savefolder, false) === true
                     save_dir = joinpath(save_dir, base_name)
+                    base_name = basename(base_name)   # (the folder holds the path of the name, the files its last part)
                 end
 
                 for fmt in formats
