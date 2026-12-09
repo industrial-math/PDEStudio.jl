@@ -1429,6 +1429,30 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
             studio_option!(scope, key, deepcopy(PDEStudio.MASTER_UI_DICT[scope][key]))
         end
     end
+
+    @testset "markers and contour labels apply at once" begin
+        prims(key) = [c.primitives[key] for c in values(PDEStudio.manager.caches[1]) if haskey(c.primitives, key)]
+        show_style(style, axes) = (studio_set!(:plot_style => style, axes...); studio_press!(:apply_layout); studio_press!(:update_plot))
+        ax1 = (:x_axis => :x, :y_axis => :none, :z_axis => :none)
+        ax2 = (:x_axis => :x, :y_axis => :t, :z_axis => :none)
+        for style in (:scatter_1d, :scatter_colors, :scatter_lines)
+            show_style(style, ax1)
+            before = [p.marker[] for p in prims(style)]
+            studio_option!(:plot_style, :markers, Any[:xcross, :star5, :diamond, :hexagon])
+            after = [p.marker[] for p in prims(style)]
+            @test !isempty(before) && after != before
+            studio_option!(:plot_style, :markers, deepcopy(PDEStudio.MASTER_UI_DICT[:plot_style][:markers]))
+        end
+        for style in (:contour_colors, :contour_cmap)
+            show_style(style, ax2)
+            @test !any(p -> p.labels[], prims(style))
+            studio_option!(:plot_style, :labels, true)
+            @test all(p -> p.labels[], prims(style))
+            studio_option!(:plot_style, :labels, false)
+            @test !any(p -> p.labels[], prims(style))
+        end
+        show_style(:lines_1d, ax1)
+    end
 end
 
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
