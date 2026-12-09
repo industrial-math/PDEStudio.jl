@@ -2379,10 +2379,11 @@ function _apply_editor_input!(cat, scope, key, target, s::AbstractString, tb)
                                "Use numbers, :symbols, [vectors], (tuples) or \"text\" in quotes.")
                 return false
             end
-            # (the type the option takes, as `studio_option!` checks it, then what the renderer can draw)
+            # (what the renderer can draw, e.g. a frame rate above 0, then the type the option takes, as `studio_option!`
+            # checks it)
             reason = cat !== :ui ? nothing :
-                     something(_option_type_reason(key, _option_default(_ui_template_scope(scope), key, target[key]), val),
-                               Some(_invalid_ui_reason(key, val)))
+                     something(_invalid_ui_reason(key, val),
+                               Some(_option_type_reason(key, _option_default(_ui_template_scope(scope), key, target[key]), val)))
             if !isnothing(reason)
                 _report(:warn, "'$key' was not changed: $(repr(val)) is not a valid $reason.")
                 return false
