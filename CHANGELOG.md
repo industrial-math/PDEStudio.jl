@@ -45,6 +45,27 @@ What has changed since the last release. Released versions are described in the
     contour `labels` take effect without *Update Plot*. The UI tab refuses values of the wrong type for an option, as
     `studio_option!` does. *Labels → Swept Values* of a joint sweep shows, names and removes the name under the
     sweep's tuple. Texts with surrounding quotes or spaces keep their value when their shown text is applied again.
+  - **Decided after the hunt:** *Compare: time* and *Lines over time* take their times from the run the sliders
+    select, not from the first run of the sweep; with a sweep that changes the time axis (e.g. over the end time) they
+    are rebuilt automatically when the slider moves to a run with other times, and each title or label names the time
+    it draws. The 3D Contour page lists what the style draws (colour map and range instead of colours and line
+    width), and a colormap change reaches the drawn contour at once; the Contour Surface page no longer lists the
+    labels it never drew, and the Contour Lines page lists the colour range that sets its levels.
+  - **`studio_export(...; rasterize = 3)`** draws its plots (an integer factor stored `true` as 1, and the export wrote
+    an almost empty figure); `studio_export` throws when drawing fails during an export.
+
+### Changed
+- **An export while *Run Simulation* is pending is refused** (nothing is written, the status line says so,
+  `studio_export` throws): the figure would show the data of the previous configuration next to the CSV of the new
+  one. Run (or *Reset Simulation*) first.
+- **Exporting a name ending in `.csv`** writes the plotted numbers to `<name>_data.csv`, as the format list does, no
+  longer over the state CSV `<name>.csv` of the export `<name>`.
+
+### Removed
+- **Options that did nothing:** `bottom_margin`, `show_lines`, `show_scatter` (plot style) and `sort_legend`
+  (general), and the `legend_pos` entry of the `compact3d` preset (no such option existed). CSV files and look presets
+  that still name them load as before, with the keys ignored; `studio_option!` on one is an `ArgumentError` that says
+  it was removed.
 
 ## 0.9.3
 
