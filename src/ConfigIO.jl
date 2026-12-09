@@ -1123,7 +1123,7 @@ end
 # ------------------------------------------------------------------------------
 
 function _find_git_repos!(out::Vector{String}, dir::String, depth::Int, max_depth::Int)
-    isdir(joinpath(dir, ".git")) && push!(out, dir)
+    ispath(joinpath(dir, ".git")) && push!(out, dir)   # (a folder, or a file in a worktree or submodule)
     depth >= max_depth && return out
     entries = try
         readdir(dir)
@@ -1142,12 +1142,20 @@ end
     get_all_git_infos(start_path::String = "."; max_depth = 3)
 
 Searches the filesystem below `start_path` (at most `max_depth` levels, skipping hidden, `build`, `node_modules` and
-`docs` folders) for local Git repositories. Returns the commit hash, summary, total commit count and whether the
+`docs` folders) and the repository around it, if any, for local Git repositories (a `.git` folder or file). Returns the commit hash, summary, total commit count and whether the
 working tree has uncommitted changes to tracked files (`git_dirty`; untracked files don't count) of each for research reproducibility tracking.
 """
 function get_all_git_infos(start_path::String = "."; max_depth::Int = 3)
     git_infos = Dict{String, Dict{String, Any}}()
-    for root in _find_git_repos!(String[], abspath(start_path), 0, max_depth)
+    start = abspath(start_path)
+    roots = _find_git_repos!(String[], start, 0, max_depth)
+    # the repository around the start folder (Julia runs in a subfolder of it)
+    dir = start
+    while !ispath(joinpath(dir, ".git")) && dirname(dir) != dir
+        dir = dirname(dir)
+    end
+    ispath(joinpath(dir, ".git")) && !(dir in roots) && pushfirst!(roots, dir)
+    for root in roots
         try
             repo = LibGit2.GitRepo(root)
             commit = LibGit2.peel(LibGit2.GitCommit, LibGit2.head(repo))

@@ -1270,6 +1270,25 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         @test PDEStudio.get_all_git_infos(root)["Demo.jl"]["git_dirty"] == true
     end
 
+    @testset "Bug hunt 2026-12-08: Git provenance from subfolders and worktrees" begin
+        root = mktempdir()
+        repo_dir = joinpath(root, "Outer.jl")
+        mkpath(joinpath(repo_dir, "scripts"))
+        write(joinpath(repo_dir, "scripts", "run.jl"), "# a script\n")
+        git(args...) = run(`git -C $repo_dir -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false $args`)
+        git("init", "-q"); git("add", "."); git("commit", "-q", "-m", "first")
+        worktree = joinpath(root, "wt")
+        git("worktree", "add", "-q", "-b", "other", worktree)
+        @test isfile(joinpath(worktree, ".git"))   # (a file, not a folder)
+        # below the start folder, as before
+        @test collect(keys(PDEStudio.get_all_git_infos(root))) |> Set == Set(["Outer.jl", "wt"])
+        # the repository around the start folder: Julia runs in a subfolder, or in a worktree
+        @test collect(keys(PDEStudio.get_all_git_infos(joinpath(repo_dir, "scripts")))) == ["Outer.jl"]
+        @test collect(keys(PDEStudio.get_all_git_infos(repo_dir))) == ["Outer.jl"]
+        @test collect(keys(PDEStudio.get_all_git_infos(worktree))) == ["wt"]
+        @test isempty(PDEStudio.get_all_git_infos(mktempdir()))   # (no repository above a temporary folder)
+    end
+
     @testset "Status line, raw values and menu order" begin
         n = PDEStudio.STATUS_LINE_CHARS
         @test length(first(split(PDEStudio._wrap_status(repeat("word ", 30)), '\n'))) <= n
