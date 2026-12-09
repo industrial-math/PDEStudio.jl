@@ -4777,5 +4777,33 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
     reset_plotter!()
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+
+    # 1. Colour, marker and line style of a drawn method come from its style index (as in the legend), also when an
+    #    earlier method has no data
+    cfg = test_advection_1d()
+    cfg.methods[:bogus] = create_param_dict(:scheme => "bogus")   # (its runs fail)
+    cfg.defaults = [:exact, :upwind, :bogus, :lax_wendroff]
+    as_mk(m) = Makie.scatter!(Makie.Axis(Makie.Figure()[1, 1]), [0.0], [0.0]; marker = m).marker[]   # (the converted marker)
+    as_ls(x) = x isa Makie.Linestyle ? x : Makie.to_linestyle(x)
+    for (style, prim) in ((:scatter_lines, :scatter_lines), (:scatter_colors, :scatter_colors), (:lines, :lines_1d))
+        launch_plotter(cfg; style)
+        studio_option!(:plot_style, :dashed_lines, true)
+        ui = manager.ui[:plot_style]
+        @test haskey(manager.caches[1], :lax_wendroff) && !haskey(manager.caches[1], :bogus)
+        for (m, cache) in manager.caches[1]
+            k = PDEStudio._style_index(m)
+            p = cache.primitives[prim]
+            @test Makie.to_value(p.color) == Makie.to_color(ui[:colors][k])
+            style === :lines || @test as_mk(p.marker[]) == as_mk(ui[:markers][k])
+            style === :scatter_colors || @test as_ls(p.linestyle[]) == as_ls(ui[:line_styles][k])
+        end
+    end
+end
+
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")
