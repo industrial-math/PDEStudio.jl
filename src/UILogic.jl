@@ -1183,7 +1183,14 @@ end
 _editor_display(v) = isnothing(v) ? "none" : val2str(v)
 
 # The text the editor shows for `target[key]`.
-_editor_text(target, key) = _editor_display(target[key])
+function _editor_text(target, key)
+    v = target[key]
+    # a text that applying its shown form would change (surrounding spaces or quotes) is shown in quotes, which the
+    # parser takes off again (`_parse_editor_input`); the labels pages take their text as typed
+    (v isa AbstractString && !(valtype(target) <: AbstractString) && !isempty(v) && (strip(v) != v || (startswith(v, '"') && endswith(v, '"')) ||
+                                                                                       strip(v) == "<empty>")) && return "\"" * v * "\""
+    return _editor_display(v)
+end
 
 # Shows `s` in the editor's text box as its current (stored) value. Makie draws a displayed string that differs
 # from the stored one in the placeholder colour, so values set only through `displayed_string` looked like

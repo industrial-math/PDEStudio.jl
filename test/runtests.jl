@@ -1490,6 +1490,16 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
         @test !haskey(PDEStudio.manager.value_labels, J)
         launch_plotter(test_advection_1d())
     end
+
+    @testset "a text with surrounding quotes or spaces is shown in a form that parses back" begin
+        for t in ("\"q\"", " pad ", "plain", "a \"b\" c", "\"")
+            target = Dict{Symbol, Any}(:t => t)
+            shown = PDEStudio._editor_text(target, :t)
+            @test PDEStudio._apply_editor_input!(:simulation, :shared, :t, target, shown, nothing) !== nothing
+            @test target[:t] == t
+            t == "plain" && @test shown == "plain"
+        end
+    end
 end
 
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
