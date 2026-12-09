@@ -139,7 +139,9 @@ depend on each other, whatever order they are given in (style, methods, layout a
 dependent field, then the sliders after the rest is applied), so `studio_set!(:compare_target => :none, :r => 0.25)`
 sets the slider the comparison held (a slider that the same call puts on an axis or into the comparison is left as it
 is). Every name is checked before anything is set. A name or value that doesn't exist throws an `ArgumentError` listing the valid
-ones, so an agent can correct itself.
+ones, so an agent can correct itself, and the studio stays as it was before the call (a value found invalid only after
+earlier controls of the call were set, e.g. a dependent field the new axes don't offer, returns those to their former
+values).
 
 **Statistics** (errors, mass, …) are dependent fields (`:u_axis`) over the dimensions they keep or over swept
 parameters, in a 1D grid style such as `lines` (particle data is converted). A run computes the statistics registered

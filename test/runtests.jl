@@ -2766,10 +2766,21 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
     registry = deepcopy(get_stat_registry())
     reset_stat_registry!()
     launch_plotter(test_heat_1d(); style = :lines)
+    s0 = studio_state()
     label = only(c for c in studio_controls() if c.name === :u_axis).label
     @test occursin("no statistics are registered", label) && occursin("set_stat_preset!(\"hyperbolic\")", label)
     err = try studio_set!(:x_axis => :t, :u_axis => :l1error); "" catch e; sprint(showerror, e) end
     @test occursin("u_axis has no option :l1error", err) && occursin("No statistics are registered", err)
+    # 2. A call that fails midway leaves the studio as it was: before anything is applied (the dependent field the new
+    #    axes don't offer) and after (a slider the call doesn't free, checked after the other changes are applied)
+    @test studio_state() == s0
+    @test_throws ArgumentError studio_set!(:plot_style => :scatter_lines, :x_axis => :t, :u_axis => :l1error)
+    @test studio_state() == s0
+    studio_set!(:plot_style => :lines, :x_axis => :x, :compare_target => :r)
+    s1 = studio_state()
+    @test_throws ArgumentError studio_set!(:x_axis => :t, :r => 0.25)
+    @test studio_state() == s1
+    studio_set!(:compare_target => :none)
     register_stat!(:mass, :time)   # (registered after the run: a new run computes it)
     @test occursin("computed by a new run", only(c for c in studio_controls() if c.name === :u_axis).label)
     set_stat_registry!(registry)

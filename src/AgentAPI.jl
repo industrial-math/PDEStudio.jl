@@ -845,7 +845,9 @@ layout and comparison, the axes (x, y, z, then the dependent field, whose statis
 sliders after the rest is applied: a slider that a change frees (e.g. the former compare target) can be set in the
 same call (with `apply = false` it is still disabled then, and the call throws), and a slider the same call puts on a
 plot axis or into the comparison is left as it is (the status line names it). Every name is checked before anything
-is set; an invalid name or value throws an `ArgumentError` that lists the valid ones. Returns `(values, status)`: the
+is set; an invalid name or value throws an `ArgumentError` that lists the valid ones, and leaves the studio as it was
+before the call (a value found invalid only after earlier controls were set, e.g. a dependent field the new axes don't
+offer, returns those controls to their former values). Returns `(values, status)`: the
 value each control has now (for a dimension slider the time or coordinate of the data drawn, the stored snapshot
 nearest to the slider, as in [`studio_controls`](@ref)) and the status line.
 
@@ -884,26 +886,34 @@ function studio_set!(changes::Pair...; apply::Bool = true)
     if !any(n -> n in (:methods, :plot_style), names)
         foreach(((n, v),) -> enabled[n] && _slider_target(n, _slider_key(n), v), sliders)
     end
-    for (n, value) in ordered
-        _control_rank(n) == _SLIDER_RANK && continue
-        push!(steps, _set_control!(n, value))
-    end
+    # (a value that turns out invalid on the way, e.g. a menu value or a slider freed by the call, throws after earlier
+    # controls were set and maybe applied: then the controls return to their state before the call)
+    saved = _controls_snapshot()
     pressed = nothing
-    if apply && !isempty(sliders)
-        pressed = _apply_steps!(steps)
-        empty!(steps)
-    end
     skipped = Symbol[]   # sliders this call put on a plot axis or into the comparison: left as they are
-    for (n, value) in sliders
-        if apply && enabled[n] && !_slider_enabled(n)
-            push!(skipped, n)
-            continue
+    try
+        for (n, value) in ordered
+            _control_rank(n) == _SLIDER_RANK && continue
+            push!(steps, _set_control!(n, value))
         end
-        push!(steps, _set_control!(n, value))
-    end
-    if apply
-        last_press = _apply_steps!(steps)
-        isnothing(last_press) || (pressed = last_press)
+        if apply && !isempty(sliders)
+            pressed = _apply_steps!(steps)
+            empty!(steps)
+        end
+        for (n, value) in sliders
+            if apply && enabled[n] && !_slider_enabled(n)
+                push!(skipped, n)
+                continue
+            end
+            push!(steps, _set_control!(n, value))
+        end
+        if apply
+            last_press = _apply_steps!(steps)
+            isnothing(last_press) || (pressed = last_press)
+        end
+    catch
+        _restore_controls!(saved, !isnothing(pressed))
+        rethrow()
     end
     note = isempty(skipped) ? "" : "; not set: $(join(repr.(skipped), ", ")) (disabled by this call: a plot axis, the " *
                                     "compare target, or not kept by the dependent field)"
@@ -937,6 +947,58 @@ function _control_values(names)
         end
     end
     return now
+end
+
+# The controls `studio_set!` changes, as they are now (see `_restore_controls!`)
+function _controls_snapshot()
+    w = manager.widgets
+    config = manager.active_config
+    return (style = _public_style(w[:plot_style].selection[]),
+            methods = isnothing(config) ? nothing : copy(config.defaults),
+            menus = [k => w[k].selection[] for k in sort!(collect(keys(_MENU_LABELS)), by = _control_rank) if haskey(w, k)],
+            boxes = [k => w[k].selection[] for k in [collect(keys(_NUMBER_LABELS)); collect(keys(_VALUES_CONTROLS))] if haskey(w, k)],
+            sliders = [k => w[k].value[] for k in _slider_keys() if haskey(w, k) && w[k] isa Makie.Slider],
+            flags = [k => manager.flags[k][] for k in (:Simulation, :Layout, :Plot)],
+            status = (w[:status][], w[:status_color][]))
+end
+
+# Returns the controls to the state `saved` (`_controls_snapshot`) after a `studio_set!` that failed midway: in the order
+# they depend on each other, and, if the call has pressed a button, applied again (drawn as before the call when
+# nothing was pending then), with the pending changes and the status line of before. Never throws (the call's own error
+# is the one to report).
+function _restore_controls!(saved, pressed::Bool)
+    w = manager.widgets
+    try
+        config = manager.active_config
+        if !isnothing(config) && !isnothing(saved.methods) && config.defaults != saved.methods
+            config.defaults = copy(saved.methods)
+            manager.flags[:Simulation][] = true
+        end
+        _public_style(w[:plot_style].selection[]) === saved.style || _set_public_style!(w[:plot_style], saved.style)
+        for (k, v) in saved.menus
+            i = findfirst(o -> isequal(o[2], v), w[k].options[])
+            isnothing(i) || w[k].i_selected[] == i || (w[k].i_selected[] = i)
+        end
+        for (k, v) in saved.boxes
+            w[k] isa NumberBox ? _set_number!(w[k], v) : _set_values_text!(w[k], v)
+        end
+        if pressed
+            f = manager.flags
+            button = f[:Simulation][] ? :run : f[:Layout][] ? :apply_layout : f[:Plot][] ? :update_plot : nothing
+            isnothing(button) || _press!(button)
+        end
+        for (k, v) in saved.sliders
+            isequal(w[k].value[], v) || set_close_to!(w[k], v)
+        end
+        for (k, v) in saved.flags
+            manager.flags[k][] == v || (manager.flags[k][] = v)
+        end
+        w[:status][], w[:status_color][] = saved.status
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "studio_set!: the controls could not be restored after the error" exception = e
+    end
+    return nothing
 end
 
 # Throws the error `studio_set!` gives for a name that is no control (before anything is set)
