@@ -180,6 +180,8 @@ SimulationConfig(create_param_dict(:N => 100, :cfl => 0.5, :sim_func_name => :ad
 
 The **Name / path** box is also the gateway for saving your work. Exports land in `<figure path>/figures` (static frames; with the export option `create_savefolder`, in a subfolder per name) and `<figure path>/animations`. A path in the name (`study/run_1`, or an absolute path) is honoured.
 
+**An export is refused while *Run Simulation* is pending** (the button is yellow after an edit, a loaded or bound configuration, toggled methods or *u − u_ref*): the plots would still show the data of the previous configuration while the CSV describes the new one. Nothing is written, the status line says so, and `studio_export` throws its status as an `ErrorException`; run the simulation (or *Reset Simulation*) first. This holds for figures, animations and number tables alike.
+
 The figure path is the save path of the data unless [`set_figure_path!`](@ref) sets another folder. When the data lies on a remote machine, e.g. a server drive mounted locally and given to `set_save_path!`, this keeps figures, animations and snapshots on your own computer while the cached runs stay on the server:
 
 ```julia

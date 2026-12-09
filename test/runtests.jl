@@ -2537,6 +2537,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configura
     save_plot_preset("quoted_look")
     set_texts!(("-", "-", "-")); PDEStudio.load_and_apply_csv!(quoted)
     @test texts_now() == texts
+    studio_press!(:run)   # (the load leaves Run Simulation pending, and an export is refused then)
     again = studio_export("quoted_again"; formats = [:png])[end]
     set_texts!(("-", "-", "-")); PDEStudio.load_and_apply_csv!(again)
     @test texts_now() == texts
@@ -2669,6 +2670,34 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
     reset_plotter!()
 end
 
+ingroup("agent") && @testset "Export decisions 2026-12-09: pending run, .csv name (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    figs = mktempdir()
+    set_figure_path!(figs)
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    mkconfig(N) = SimulationConfig(create_param_dict(:N => N, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                                   create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                                   reference = :exact_advection_factory)
+    launch_plotter(mkconfig(24))
+    studio_press!(:run)
+
+    # 1. An export while Run Simulation is pending is refused: nothing is written, the status line says why
+    set_sim_config!(mkconfig(10))
+    @test :Simulation in studio_state().pending
+    for name in ("pend", "pend.pdf", "pend.md", "pend.csv", "pend.txt")
+        err = try quiet(() -> studio_export(name)); nothing catch e; e end
+        @test err isa ErrorException && occursin("Run Simulation is pending", err.msg)
+    end
+    @test studio_state().status.level === :error
+    @test isempty(filter(f -> startswith(f, "pend"), isdir(joinpath(figs, "figures")) ? readdir(joinpath(figs, "figures")) : String[]))
+    studio_press!(:run)   # (the run comes first: then the export is written)
+    @test length(studio_export("pend")) == 2
+
+    reset_plotter!()
+end
+
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin
     studio_headless!()
     set_save_path!(mktempdir())
@@ -2724,6 +2753,7 @@ ingroup("agent") && @testset "Studio features: window access, lines with compare
     @test w[:error_field_button].label[] == "u − u_ref: off"
 
     # 4. The Export button writes the plotted numbers for a .md / .txt name or format
+    studio_press!(:run)   # (switching the error field leaves Run Simulation pending, and an export is refused then)
     studio_export("numbers.md")
     f = only(filter(p -> endswith(p, ".md"), manager.last_export))
     @test isfile(f) && occursin("| ", read(f, String))

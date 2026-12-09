@@ -2723,6 +2723,12 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                      "); fix that first, e.g. lower the display resolution.", :error)
             return
         end
+        # (the figure shows the data of the last run, the CSV the configuration: with a run pending they disagree)
+        if manager.flags[:Simulation][]
+            _status!("Not exported: Run Simulation is pending (the plots still show the data of the previous " *
+                     "configuration); run it first, or press Reset Simulation, then export.", :error)
+            return
+        end
         raw_filename = isnothing(request) ? _box_text(saveBox) : request.name
         isempty(raw_filename) && (raw_filename = "plot_export")
         
