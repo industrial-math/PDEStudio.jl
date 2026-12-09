@@ -2815,8 +2815,11 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
     manager.listeners[:Save_Defs] = on(_ -> _save_preset_from_ui!(:visual), manager.widgets[:save_presets_button].clicks)
     manager.listeners[:Reset_Sim] = on(manager.widgets[:reset_sim_button].clicks) do _
         manager.locks[:Simulation] && return
-        reset_sim_config!()
-        _status!("Simulation reset to the bound configuration. Run Simulation to apply.", :ok)
+        if isnothing(reset_sim_config!())
+            _status!("Nothing reset: no configuration is bound (open or launch one first).", :warn)
+        else
+            _status!("Simulation reset to the bound configuration. Run Simulation to apply.", :ok)
+        end
     end
     manager.listeners[:Clear_Defs_Click] = on(manager.widgets[:clear_presets_button].clicks) do _
         set_plot_preset!()

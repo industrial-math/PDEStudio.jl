@@ -2341,6 +2341,14 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
     set_error_field!(true)
     @test occursin("u − u_ref is added", studio_state().status.text)
     set_error_field!(false)
+
+    # 8. Reset Simulation without a bound configuration says so (a warning), it doesn't report a reset
+    reset_plotter!(); reset_manager!()
+    launch_plotter()
+    @test isnothing(manager.active_config)
+    quiet(() -> (manager.widgets[:reset_sim_button].clicks[] += 1))
+    @test studio_state().status.level === :warn && occursin("no configuration", lowercase(studio_state().status.text))
+    reset_plotter!()
 end
 
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin
