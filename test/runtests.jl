@@ -2309,6 +2309,23 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configura
     @test manager.source_note == note                                # (once, not once per load)
     @test_throws Exception set_sim_config!(broken)
     @test manager.source_note == note
+
+    # 4. Labels and text options the writer quotes ("<empty>", a text with ", name => ") come back as the text that was
+    #    set, from an export and from a look preset (and don't gain a layer of quotes per round trip)
+    reset_plotter!(); launch_plotter(test_advection_1d(); style = :lines)
+    texts = ("Upwind, order => 1", "Mixture, rho => 1", "<empty>")
+    set_texts!(t) = (PDEStudio.set_label!(:upwind, t[1]); studio_option!(:labels, :title, t[2]); PDEStudio.set_label!(:x, t[3]))
+    texts_now() = (manager.labels[:upwind], manager.ui[:labels][:title], manager.labels[:x])
+    set_texts!(texts)
+    quoted = studio_export("quoted"; formats = [:png])[end]
+    save_plot_preset("quoted_look")
+    set_texts!(("-", "-", "-")); PDEStudio.load_and_apply_csv!(quoted)
+    @test texts_now() == texts
+    again = studio_export("quoted_again"; formats = [:png])[end]
+    set_texts!(("-", "-", "-")); PDEStudio.load_and_apply_csv!(again)
+    @test texts_now() == texts
+    set_texts!(("-", "-", "-")); set_plot_preset!(:quoted_look)
+    @test texts_now() == texts
     reset_plotter!()
 end
 

@@ -233,12 +233,25 @@ safe literal parser `str2val` (vectors, tuples, symbols, numbers, …). No code 
 """
 parse_csv_to_dict(filepath::AbstractString) = first(_read_csv(filepath))
 
-# The raw cell text of an entry ("<empty>" is the empty string), or `nothing`.
+# The raw cell text of an entry ("<empty>" is the empty string; a text the writer quoted is the text it was given, see
+# `_unquoted_text`), or `nothing`.
 function _raw_value(raw, cat, scope, key)
     isnothing(raw) && return nothing
     r = get(get(get(raw, string(cat), Dict()), string(scope), Dict()), string(key), nothing)
     isnothing(r) && return nothing
-    return r == "<empty>" ? "" : String(r)
+    return r == "<empty>" ? "" : _unquoted_text(String(r))
+end
+
+# A cell `val2str` wrote as a quoted literal (a text that wouldn't read back as itself: `"<empty>"`, a text with
+# `, name => `) is the text inside the quotes; any other cell, also a quoted text written by hand, stays as it is.
+function _unquoted_text(text::String)
+    startswith(text, '"') || return text
+    value = try
+        _parse_csv_value(text)
+    catch
+        return text
+    end
+    return value isa AbstractString && val2str(value) == text ? String(value) : text
 end
 
 # The `manager.ui` / MASTER_UI_DICT scope behind a UI scope name: `x_axis`, `y_axis` and `z_axis` stand for the axis
