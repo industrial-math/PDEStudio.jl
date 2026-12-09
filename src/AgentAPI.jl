@@ -388,7 +388,7 @@ An absolute path or one with folders (`"mixture/profiles"`) places the files the
 [`studio_snapshot`](@ref) (a PNG of what the window shows), the export draws the figure anew at the export
 resolution. `dpi` (PNG/JPEG and animations), `fps` and `duration` (animations, in seconds) replace the export
 settings for this export, and so does `rasterize`: `true` draws the plots (heatmaps, lines, contours, …) as images
-inside vector formats (PDF/SVG: much smaller files for fine grids; the text and axes stay vectors), a number sets the
+inside vector formats (PDF/SVG: much smaller files for fine grids; the text and axes stay vectors), an integer sets the
 resolution factor of those images (`rasterize = 3`), `false` draws everything as vectors (Files → Settings →
 Rasterization). A failed export throws an `ErrorException` with the status line.
 
@@ -400,7 +400,7 @@ studio_set!(:anim_target => :t); studio_export("evolution.mp4"; fps = 24, durati
 ```
 """
 function studio_export(name::AbstractString = "plot_export"; formats = nothing, dpi = nothing, fps = nothing,
-                       duration = nothing, rasterize::Union{Nothing, Bool, Integer} = nothing)
+                       duration = nothing, rasterize = nothing)
     _studio_window()
     isempty(_plot_axes()) && throw(ArgumentError("nothing is plotted yet: run a simulation first (`studio_press!(:run)`)"))
     ext = lowercase(lstrip(splitext(name)[2], '.'))
@@ -419,6 +419,8 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
                                             join("." .* ANIMATION_EXPORT_FORMATS, ", ") * ")"))
     end
     settings = manager.ui[:export]
+    (isnothing(rasterize) || rasterize isa Bool || rasterize isa Integer) ||
+        throw(ArgumentError("studio_export: rasterize = $(repr(rasterize)): true, false or an integer resolution factor ≥ 1"))
     raster = rasterize isa Integer && !(rasterize isa Bool) ?
              (rasterize >= 1 || throw(ArgumentError("studio_export: rasterize = $rasterize: a resolution factor ≥ 1, or true/false"));
               [:rasterization_enabled => true, :rasterization_quality => Int(rasterize)]) :

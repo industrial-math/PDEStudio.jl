@@ -2299,6 +2299,11 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
     files = quiet(() -> studio_export("refused"))   # (written, no raw ArgumentError after them)
     @test isfile(joinpath(figs, "figures", "refused.png"))
     delete!(manager.active_config.shared, :bad)
+
+    # 3. `rasterize` takes true/false or an integer factor (the drawing takes no other); anything else is an ArgumentError
+    @test_throws ArgumentError studio_export("r25"; formats = [:pdf], rasterize = 2.5)
+    @test_throws ArgumentError studio_export("r0"; formats = [:pdf], rasterize = 0)
+    @test length(studio_export("r2"; formats = [:pdf], rasterize = 2)) == 2
 end
 
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin
