@@ -436,7 +436,6 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
     saved = [k => get(settings, k, nothing) for (k, _) in given]
     empty!(manager.last_export)
     manager.export_request = (name = String(name), formats = fmts)
-    failures = manager.render_failures
     try
         for (k, v) in given; settings[k] = v; end   # (checked by the export, which reports invalid ones)
         manager.widgets[:export_button].clicks[] += 1
@@ -445,10 +444,6 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
         for (k, v) in saved; settings[k] = v; end
     end
     isempty(manager.last_export) && throw(ErrorException("studio_export: nothing was exported: " * _status_text()))
-    # (a figure whose plots could not be drawn is not what was asked for, although its files exist)
-    manager.render_failures == failures ||
-        throw(ErrorException("studio_export: drawing failed during the export, the files written don't show the plot (" *
-                             join(basename.(manager.last_export), ", ") * "): " * _status_text()))
     isempty(manager.export_error) || throw(ErrorException("studio_export: " * manager.export_error))
     return copy(manager.last_export)
 end

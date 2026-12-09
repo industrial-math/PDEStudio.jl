@@ -2801,8 +2801,12 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             empty!(manager.main_render_observers)
             
             # 2. BUILD PRISTINE EXPORT FIGURE (Takes exclusive control of manager.caches)
+            failures = manager.render_failures
             export_fig, obs = build_pristine_export_figure()
             export_obs = obs
+            # (a figure whose plots could not be drawn is not written: the status line of the plot step says why)
+            manager.render_failures == failures ||
+                error("the plots could not be drawn for the export (" * _short(_status_text(), 120) * ")")
             dpi_val = get(manager.ui[:export], :dpi, 300)
 
             manager.is_exporting = true
