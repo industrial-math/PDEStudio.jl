@@ -393,7 +393,7 @@ resolution factor of those images (`rasterize = 3`), `false` draws everything as
 Rasterization). A failed export throws an `ErrorException` with the status line.
 
 ```julia
-studio_export("profiles")                          # profiles.png, profiles.pdf, profiles.csv
+studio_export("profiles")                          # profiles.png and profiles.csv (the default settings)
 studio_export("profiles"; formats = [:svg])
 studio_export("density"; formats = [:pdf], rasterize = true)   # a heatmap of a fine grid: a small PDF
 studio_set!(:anim_target => :t); studio_export("evolution.mp4"; fps = 24, duration = 5)
