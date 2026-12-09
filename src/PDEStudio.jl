@@ -215,6 +215,10 @@ Base.@kwdef mutable struct PlotManager
     last_export::Vector{String} = String[]                           # the files the last export wrote
     export_error::String = ""                                        # why the last export is incomplete (its CSV failed)
     skip_next_camera_extract::Bool = false
+    axis_manual_limits::WeakKeyDict{Any, NTuple{3, Bool}} =             # axis => which of its x, y, z limits `lims` set
+        WeakKeyDict{Any, NTuple{3, Bool}}()                              #   (`apply_axis_limits_overrides!`)
+    axis_data_extrema::WeakKeyDict{Any, NamedTuple} =                   # axis => the data extrema its automatic limits were
+        WeakKeyDict{Any, NamedTuple}()                                   #   last fitted to (to go back when `lims` is reset)
     bypass_locks::Bool = false
 end
 

@@ -638,12 +638,12 @@ function apply_axis_limits_overrides!(ax)
     ui_y = _axis_ui(:y_axis)
     ui_z = ax isa Axis3 && haskey(manager.ui, :z_axis) ? _axis_ui(:z_axis) : nothing
     manual = (_manual_lims(ui_x), _manual_lims(ui_y), isnothing(ui_z) ? nothing : _manual_lims(ui_z))
-    was = get(_MANUAL_LIMITS, ax, (false, false, false))
+    was = get(manager.axis_manual_limits, ax, (false, false, false))
     
     try
         # a limit that was reset (`[]`) goes back to automatic: the axis keeps what was set until the data sets it again
         if any(was .& isnothing.(manual))
-            data = get(_AXIS_DATA, ax, nothing)
+            data = get(manager.axis_data_extrema, ax, nothing)
             if ax isa Axis && !isnothing(data)
                 set_axis_limits_manager!(ax, data.xs, data.us; precision = data.precision)
             else
@@ -658,14 +658,9 @@ function apply_axis_limits_overrides!(ax)
     catch
         @warn "Failed to apply manual axis limits. Please ensure the input is a 2-element vector like [-5.0, 5.0]."
     end
-    _MANUAL_LIMITS[ax] = Tuple(!isnothing(m) for m in manual)
+    manager.axis_manual_limits[ax] = Tuple(!isnothing(m) for m in manual)
     return
 end
-
-# The axes whose limits `apply_axis_limits_overrides!` set (x, y, z), and the extrema of the data `set_axis_limits_manager!`
-# last fitted them to, to go back to automatic limits when a limit is reset
-const _MANUAL_LIMITS = WeakKeyDict{Any, NTuple{3, Bool}}()
-const _AXIS_DATA = WeakKeyDict{Any, NamedTuple}()
 
 # `lims` of an axis page as `(lo, hi)` if it holds two finite numbers that differ (in either order), otherwise `nothing`
 function _manual_lims(ui)
@@ -720,7 +715,7 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
     
     raw_xlims = _safe_extrema(xs)
     raw_ylims = _safe_extrema(us)
-    _AXIS_DATA[ax] = (xs = (collect(raw_xlims),), us = (collect(raw_ylims),), precision = precision)
+    manager.axis_data_extrema[ax] = (xs = (collect(raw_xlims),), us = (collect(raw_ylims),), precision = precision)
 
     use_log_x = ui_x[:log_scale] 
     use_log_y = ui_y[:log_scale] 
