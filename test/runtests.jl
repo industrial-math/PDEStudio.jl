@@ -293,7 +293,7 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         @test PDEStudio._valid_color(:red) && PDEStudio._valid_color("#1f77b4") && PDEStudio._valid_color([(:black, 0.8), :blue])
         @test !PDEStudio._valid_color("rde") && !PDEStudio._valid_color([:blue, :rde])
         @test PDEStudio._valid_colormap(:viridis) && !PDEStudio._valid_colormap(:viridiss)
-        @test PDEStudio._valid_ui_value(:line_width, "whatever") && !PDEStudio._valid_ui_value(:color, "rde")
+        @test PDEStudio._valid_ui_value(:line_width, 2.5) && !PDEStudio._valid_ui_value(:color, "rde")
         @test PDEStudio._valid_ui_value(:colors, [:cyan, :magenta]) && !PDEStudio._valid_ui_value(:color_map, :viridiss)
     end
 
@@ -1500,6 +1500,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
             t == "plain" && @test shown == "plain"
         end
     end
+    set_figure_path!()   # (back to the save path, as the following testsets expect)
 end
 
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
