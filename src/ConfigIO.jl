@@ -53,7 +53,9 @@ _sorted_pairs(d) = sort!(collect(d), by = p -> string(first(p)))
 function _add_scene_rows!(rows::_CSVRows)
     # The persistent caches hold the state even when no window is open; open widgets take precedence.
     plot_opts = merge(copy(manager.plot_cache), extract_plot_options())
+    vars = _bound_variables()   # (the cache also holds slider positions of configurations shown before)
     for (k, v) in _sorted_pairs(plot_opts)
+        k in PLOT_AXIS_OPTIONS || isnothing(vars) || k in vars || continue
         add_row!(rows, "Scene", "Plot", k, v)
     end
     layout_opts = merge(copy(manager.layout_cache), extract_layout_options())
@@ -74,6 +76,16 @@ function _add_scene_rows!(rows::_CSVRows)
         isempty(names) || add_row!(rows, "Scene", "Value_Labels", k, Dict{Any, String}(names))
     end
     return rows
+end
+
+# The slider variables of the bound configuration: its swept parameters and the dimensions of the shown data (without
+# data, the allowed dimensions); `nothing` without a bound configuration
+function _bound_variables()
+    config = manager.active_config
+    isnothing(config) && return nothing
+    _, data = _get_active_sim_data(manager.plot_data[])
+    dims = isnothing(data) ? get_base_variables() : collect(Symbol, data.domain.dim_keys)
+    return Set{Symbol}([Symbol.(collect(keys(config.varied))); dims])
 end
 
 function _add_ui_rows!(rows::_CSVRows)

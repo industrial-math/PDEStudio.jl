@@ -2326,6 +2326,13 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configura
     @test texts_now() == texts
     set_texts!(("-", "-", "-")); set_plot_preset!(:quoted_look)
     @test texts_now() == texts
+
+    # 5. An export writes slider rows only for the variables of the bound configuration (not those of one shown before)
+    reset_plotter!(); launch_plotter(test_heat_1d(); style = :lines)   # (sweeps r)
+    set_sim_config!(exports[3][2]); studio_press!(:run)                 # (advection: sweeps cfl)
+    rows = filter(startswith("Scene,Plot,"), readlines(studio_export("after_heat"; formats = [:png])[end]))
+    @test any(startswith("Scene,Plot,cfl,"), rows) && any(startswith("Scene,Plot,t,"), rows)
+    @test !any(startswith("Scene,Plot,r,"), rows)
     reset_plotter!()
 end
 
