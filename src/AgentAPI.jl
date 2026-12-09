@@ -567,7 +567,8 @@ _numbers(x) = ()
 What the studio shows, as data (the same as [`describe_studio`](@ref) prints): the status line, the bound
 configuration (solver, methods, swept parameters), the plot style and the variables on the axes, the comparison,
 the sliders, and per subplot its title, axis labels, shown limits (and 3D camera angles in degrees) and the range of
-the plotted values per method; with `set_compute!(false)` the runs that are missing (`missing_runs`). Use it to check
+the plotted values per method (`value_ranges`, by the keys of [`studio_data`](@ref); `labels`: the legend's name of
+each); with `set_compute!(false)` the runs that are missing (`missing_runs`). Use it to check
 the result of an action; [`studio_data`](@ref) gives the plotted
 numbers themselves.
 
@@ -641,9 +642,11 @@ end
 function _plot_state(i, ax)
     caches = get(manager.caches, i, Dict{Symbol, AbstractPlotCache}())
     ranges = Dict{Symbol, Any}(m => _finite_range(c.obs_u[]) for (m, c) in caches)
+    labels = Dict{Symbol, String}(m => frontend_key(m) for m in keys(caches))   # (what the legend calls them)
     return merge(_axis_view(i, ax),
                  (title = get(manager.title_texts, objectid(ax), replace(string(ax.title[]), "\n" => " ")), xlabel = string(ax.xlabel[]), ylabel = string(ax.ylabel[]),
-                  zlabel = ax isa Axis3 ? string(ax.zlabel[]) : nothing, is_3d = ax isa Axis3, value_ranges = ranges))
+                  zlabel = ax isa Axis3 ? string(ax.zlabel[]) : nothing, is_3d = ax isa Axis3, value_ranges = ranges,
+                  labels = labels))
 end
 
 """
@@ -682,12 +685,12 @@ function describe_studio(io::IO = stdout)
                          "x ∈ $(_fmt_lims(p.xlims)), y ∈ $(_fmt_lims(p.ylims))"
         println(io, "  plot $(p.plot): \"$(p.title)\" [$(p.xlabel) | $(p.ylabel)$(p.is_3d ? " | " * p.zlabel : "")] $lims")
         for (m, r) in sort!(collect(p.value_ranges), by = first)
-            println(io, "    $m: values ", isnothing(r) ? "none" : _fmt_lims(r))
+            println(io, "    ", _curve_name(m, p.labels), ": values ", isnothing(r) ? "none" : _fmt_lims(r))
         end
         # (over a swept parameter, e.g. errors over N: the local log-log slopes, i.e. the observed orders)
         if !isnothing(s.config) && (haskey(s.config.swept, a.x) || _is_joint_key(a.x))
             for (m, sl) in sort!(collect(studio_rates(p.plot)), by = first)
-                isempty(sl) || println(io, "    $m: log-log slopes ", join(_md_num.(sl), ", "))
+                isempty(sl) || println(io, "    ", _curve_name(m, p.labels), ": log-log slopes ", join(_md_num.(sl), ", "))
             end
         end
         if length(p.value_ranges) == 1 && length(s.drawn_methods) > 1 && :method_index in get(STYLE_DEPENDENCIES, _base_style(s.style), Symbol[])
@@ -703,6 +706,10 @@ function describe_studio(io::IO = stdout)
     end
     return nothing
 end
+
+# A curve in the text of `describe_studio`: its key, and the legend's label when that says something else (the lines
+# of *Lines*: `explicit##2 (explicit, R = 0.6)`)
+_curve_name(m, labels) = (l = get(labels, m, string(m)); l == string(m) ? string(m) : "$m ($l)")
 
 function _slider_choice_text(vals)
     length(vals) <= 12 && return join((v isa Real ? _fmt_value(v) : repr(v) for v in vals), ", ")
@@ -1235,7 +1242,11 @@ end
 The numbers subplot `plot` draws, per method: `(plot, variables, methods)` where `variables` names what the axes
 show (`x`, `y`, `z`, the dependent field `u` and its component) and `methods[m]` holds the drawn coordinates and
 values of method `m` (`x`, `y`, `z`, `u` for grid data, `points` and `u` for particles), as plotted (after the
-display resolution). Use it to compute with what is shown instead of reading it from an image.
+display resolution). Use it to compute with what is shown instead of reading it from an image. `labels[m]` is what
+the legend calls curve `m`: with *Lines* over time or a swept parameter (`:line_target`) the curves are keyed
+`Symbol("method##k")`, method `method` at the `k`-th value of the lines (e.g. `Symbol("explicit##2")`, labelled
+`"explicit, R = 0.6"`), and [`studio_rates`](@ref), [`studio_state`](@ref) and [`describe_studio`](@ref) use the same
+keys.
 """
 function studio_data(plot::Integer = 1)
     n = length(_plot_axes())
@@ -1248,7 +1259,7 @@ function studio_data(plot::Integer = 1)
             (points = deepcopy(c.obs_pts[]), u = deepcopy(c.obs_u[]))
     end
     a = studio_state().axes
-    return (plot = plot, variables = a, methods = data)
+    return (plot = plot, variables = a, methods = data, labels = Dict{Symbol, String}(m => frontend_key(m) for m in keys(data)))
 end
 
 """
@@ -1258,7 +1269,8 @@ The local slopes of the curves of 1D subplot `plot` on log-log axes, per method 
 `Δlog u / Δlog x` between the `k`-th and the `k+1`-th point in the order of `x`. For an error over a swept grid size
 `N` the observed order of convergence is `-slope`; over a step size `h` it is the slope. Pairs with a value or
 coordinate that isn't positive and finite give `NaN`. [`describe_studio`](@ref) lists them when the x axis is a swept
-parameter; [`studio_export_data`](@ref) writes them with the plotted numbers.
+parameter; [`studio_export_data`](@ref) writes them with the plotted numbers. The keys are those of
+[`studio_data`](@ref) (with *Lines*: `Symbol("method##k")`), whose `labels` give the legend's name of each.
 """
 function studio_rates(plot::Integer = 1)
     out = Dict{Symbol, Vector{Float64}}()

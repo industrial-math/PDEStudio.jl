@@ -2735,6 +2735,17 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
     # 5. studio_set! returns the value of every slider it was given, also one named by its widget key or (a joint
     #    sweep) by its first parameter
     @test studio_set!(:param_1 => 21).values == Dict{Symbol, Any}(:param_1 => 21)
+
+    # 3. With Lines, the curves keep their keys (`a##k`) and come with the legend's labels
+    studio_set!(:line_target => :N)
+    d = studio_data(1)
+    k1, k2 = Symbol("a##1"), Symbol("a##2")
+    @test Set(keys(d.methods)) == Set([k1, k2]) && d.labels == Dict(k1 => "N = 11", k2 => "N = 21")
+    @test studio_state().plots[1].labels == d.labels && Set(keys(studio_rates(1))) == Set(keys(d.labels))
+    io = IOBuffer(); describe_studio(io)
+    @test occursin("a##2 (N = 21): values", String(take!(io)))
+    studio_set!(:line_target => :methods)
+    @test studio_data(1).labels == Dict(:a => "a")
     reset_plotter!()
     launch_plotter(SimulationConfig(config.shared, config.methods, [:a];
                                     varied = create_varied_dict(PDEStudioCore.joint_sweep(:N => [11, 21], :M => [1, 2])));

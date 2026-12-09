@@ -64,7 +64,10 @@ Controls (studio_set! / studio_press!):
 - Swept parameters beyond the window's parameter sliders (`set_max_params!`) have no slider: the plots show their
   first value, and `describe_studio` marks them.
 - [`studio_data`](@ref) returns the plotted numbers themselves (coordinates and values per method), so a program can
-  compute with what is shown instead of reading it from an image.
+  compute with what is shown instead of reading it from an image. With *Lines* (`:line_target`) over time or a swept
+  parameter, the curves are keyed `Symbol("method##k")` (method `method` at the `k`-th value of the lines);
+  `studio_data(p).labels` and `studio_state().plots[p].labels` give the legend's name of each key (e.g.
+  `"explicit, R = 0.6"`), and `describe_studio` prints it next to the key.
 
 ## Looking at it
 
