@@ -510,7 +510,7 @@ function set_compute!(on::Bool = true)
     changed = _COMPUTE[] != on
     _COMPUTE[] = on
     _sync_data_buttons!()
-    changed && haskey(manager.widgets, :status_label) &&
+    changed && haskey(manager.widgets, :status) &&
         _status!(on ? "Computing is on: Run Simulation computes missing runs." :
                       "Computing is off: Run Simulation only shows stored runs (missing ones are listed).", :ok)
     return on

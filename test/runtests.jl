@@ -2329,6 +2329,18 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
     files = quiet(() -> studio_export("study/run1"))
     manager.ui[:export][:create_savefolder] = false
     @test relpath.(files, figs) == ["figures/study/run1/run1.png", "figures/study/run1/run1.csv"]
+
+    # 7. set_compute! / set_error_field! and their buttons show their message in the status line
+    set_compute!(false)
+    @test occursin("Computing is off", studio_state().status.text)
+    set_compute!(true)
+    @test occursin("Computing is on", studio_state().status.text)
+    manager.widgets[:compute_button].clicks[] += 1   # (Files tab)
+    @test occursin("Computing is off", studio_state().status.text)
+    manager.widgets[:compute_button].clicks[] += 1
+    set_error_field!(true)
+    @test occursin("u − u_ref is added", studio_state().status.text)
+    set_error_field!(false)
 end
 
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin

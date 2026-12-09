@@ -391,7 +391,7 @@ function set_error_field!(on::Bool = true)
     _sync_data_buttons!()
     if changed && haskey(manager.flags, :Simulation)   # (the field is added when data is loaded)
         manager.flags[:Simulation][] = true
-        haskey(manager.widgets, :status_label) &&
+        haskey(manager.widgets, :status) &&
             _status!(on ? "The field u − u_ref is added when the data is loaded: Run Simulation." :
                           "The field u − u_ref is dropped when the data is loaded: Run Simulation.", :ok)
     end
