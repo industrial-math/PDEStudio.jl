@@ -1453,6 +1453,22 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
         end
         show_style(:lines_1d, ax1)
     end
+
+    @testset "the UI tab checks the type of an option like studio_option!" begin
+        for (page, scope, key, txt) in ((:lines_1d, :plot_style, :dashed_lines, "1"), (:x_axis_1d, :x_axis_1d, :log_scale, "1"),
+                                        (:x_axis_1d, :x_axis_1d, :tick_count, "2.5"), (:x_axis_1d, :x_axis_1d, :padding, ":a"),
+                                        (:axis_general, :axis_general, :font_size, ":big"),
+                                        (:outliers_extrema, :outliers_extrema, :track_max, "1"))
+            target = PDEStudio.manager.ui[scope]
+            old = deepcopy(target[key])
+            @test PDEStudio._apply_editor_input!(:ui, page, key, target, txt, nothing) == false
+            @test target[key] == old && typeof(target[key]) == typeof(old)
+            @test occursin("not a valid", PDEStudio._status_text())
+        end
+        target = PDEStudio.manager.ui[:x_axis_1d]
+        @test PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_count, target, "5", nothing) && target[:tick_count] == 5
+        @test PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_count, target, "default", nothing) && target[:tick_count] == 0
+    end
 end
 
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
