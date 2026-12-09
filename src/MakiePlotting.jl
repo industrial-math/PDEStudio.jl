@@ -561,10 +561,18 @@ function _reset_open_view!()
     for k in [[Symbol("param_", i) for i in 1:manager.max_params]; get_base_variables()]
         haskey(w, k) && w[k].range[] != [0.0] && (w[k].range[] = [0.0])
     end
-    for k in (:x_axis, :y_axis, :z_axis, :u_axis, :anim_target)
-        haskey(w, k) || continue
-        w[k].options[] = Any[menu_opt(:none)]
-        w[k].i_selected[] = 1
+    # (under the lock of Chain A: it would refill the menus from the old data when their options change, and the
+    # first entry of the refilled menu, e.g. a swept parameter, would be chosen)
+    held = manager.locks[:Menu_A]
+    manager.locks[:Menu_A] = true
+    try
+        for k in (:x_axis, :y_axis, :z_axis, :u_axis, :anim_target)
+            haskey(w, k) || continue
+            w[k].options[] = Any[menu_opt(:none)]
+            w[k].i_selected[] = 1
+        end
+    finally
+        manager.locks[:Menu_A] = held
     end
     if haskey(w, :component)
         w[:component].options[] = Any[(frontend_key(:component_1), 1)]

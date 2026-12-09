@@ -2281,6 +2281,16 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configura
     @test view() == exports[1][1]
     PDEStudio._handle_load(exports[1][2]); studio_press!(:run)
     @test view() == exports[1][1]
+
+    # 2. Binding a configuration with another setup into an open window gives its default view, as launching it does
+    #    (the axis menus were refilled from the old data and their first entry, a swept parameter, chosen)
+    heatN = test_heat_1d(); heatN.varied = create_varied_dict(:N => [20, 40, 80])
+    reset_plotter!(); launch_plotter(test_burgers_1d(); style = :lines)   # (it sweeps N as well, with another solver)
+    set_sim_config!(heatN); studio_press!(:run)
+    bound = view()
+    reset_plotter!(); reset_manager!()
+    launch_plotter(heatN; style = :lines)
+    @test bound == view() && bound.axes.x === :x
     reset_plotter!()
 end
 
