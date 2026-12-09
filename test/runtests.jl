@@ -4822,6 +4822,20 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" be
     pm, um = PDEStudio.apply_log_mask(PDEStudio._plot_axes()[1], ([[SVector(1.0, -1.0), SVector(2.0, 3.0)]], [[-5.0, 2.0]]))
     @test all(isnan, pm[1][1]) && pm[1][2] == SVector(2.0, 3.0) && um == [[-5.0, 2.0]]   # (a particle off the log axis is left out)
     studio_option!(:y_axis_nd, :log_scale, false)
+
+    # 3. A series without a finite point (the reference method of an error statistic) has no legend entry and no
+    #    column in the exported data
+    set_stat_preset!("hyperbolic")
+    launch_plotter(test_advection_1d(); style = :lines)
+    studio_set!(:x_axis => :cfl, :u_axis => :l1error)
+    studio_set!(:t => 1.0)
+    @test !any(isfinite, studio_data(1).methods[:exact].u) && any(isfinite, studio_data(1).methods[:upwind].u)
+    labels = last(PDEStudio._collect_legend_elements(manager.ui[:plot_style]))
+    @test "upwind" in labels && !("Exact" in labels)
+    md = read(studio_export_data(joinpath(mktempdir(), "conv.md")), String)
+    @test occursin("upwind", md) && !occursin("Exact", md)
+    csv = read(studio_export_data(joinpath(mktempdir(), "conv.csv")), String)
+    @test occursin("upwind", csv) && !occursin("Exact", csv)
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)

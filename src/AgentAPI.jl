@@ -1264,7 +1264,7 @@ function studio_export_data(path::AbstractString; plot = :all)
     md || println(io, "plot,title,series,x,u,slope")
     for p in plots
         curves = [(m, _curve_points(c)) for (m, c) in studio_data(p).methods]
-        curves = sort!([(m, xu) for (m, xu) in curves if !isnothing(xu)], by = c -> something(_style_index(c[1]), typemax(Int)))
+        curves = sort!([(m, xu) for (m, xu) in curves if !isnothing(xu) && any(i -> isfinite(xu[1][i]) && isfinite(xu[2][i]), eachindex(xu[1]))], by = c -> something(_style_index(c[1]), typemax(Int)))
         title = states[p].title
         if !md
             for (m, (x, u)) in curves, (k, s) in enumerate([NaN; _loglog_slopes(x, u)])

@@ -1641,9 +1641,20 @@ Scans the active `PlotCache` and constructs the precise array of `Makie.LineElem
 # The plot cache of a method or series in the first subplot that draws it, or `nothing`
 function _legend_cache(key::Symbol)
     for i in sort!(collect(keys(manager.caches)))
-        haskey(manager.caches[i], key) && return manager.caches[i][key]
+        haskey(manager.caches[i], key) && _draws_something(manager.caches[i][key]) && return manager.caches[i][key]
     end
     return nothing
+end
+
+# Whether a cache has a finite value to draw: a series without one (the reference method of an error statistic, all NaN)
+# gets no legend entry
+function _draws_something(cache)
+    u = cache.obs_u[]
+    u isa AbstractArray{<:Real} || return true
+    x = cache isa EulerianPlotCache ? cache.obs_x[] : nothing
+    (x isa AbstractVector{<:Real} && x isa AbstractVector && length(x) == length(u) && u isa AbstractVector) ||
+        return any(isfinite, u)
+    return any(i -> isfinite(x[i]) && isfinite(u[i]), eachindex(u))
 end
 
 function _collect_legend_elements(ui_app::Dict)
