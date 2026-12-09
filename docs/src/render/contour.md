@@ -16,6 +16,7 @@ A classical 2D topological map using discrete un-filled lines. Because the lines
 
 **Supported Style Dependencies:**
 *   **Colors (`:colors`):** Assigns distinct categorical colors to differentiate each active numerical method.
+*   **Color Range (`:color_range`):** The `[min, max]` interval the levels are spread over (by default the range of the field).
 *   **Line Width (`:line_width`):** Controls the stroke thickness of the generated isolines.
 *   **Labels (`:labels`):** A boolean toggle that prints the exact numerical value of the contour directly onto the line.
 
@@ -30,7 +31,6 @@ A 2D contour line plot mapped to a continuous scalar colormap rather than catego
 *   **Line Width (`:line_width`):** The thickness of the isolines.
 *   **Labels (`:labels`):** Toggles numeric text labels on the contour lines.
 *   **Method Index (`:method_index`):** Isolates a specific method as the base layer, preventing unreadable overlapping colormaps.
-*   **Bottom Margin (`:bottom_margin`):** Adjusts the foundational layout padding.
 
 ---
 
@@ -41,7 +41,6 @@ A 2D topological map where the regions between isolines are filled with solid co
 *   **Color Map (`:color_map`):** The gradient palette used to fill the contour bands.
 *   **Color Range (`:color_range`):** The bounds used to scale the color assignments.
 *   **Method Index (`:method_index`):** Selects which numerical method is rendered.
-*   **Bottom Margin (`:bottom_margin`):** Customizes structural layout padding.
 
 ---
 
@@ -51,7 +50,8 @@ A 3D projection of 2D categorical contour lines. It elevates the isolines along 
 **Supported Style Dependencies:**
 *   **Colors (`:colors`):** Applies categorical coloring to distinguish overlaid methods.
 *   **Line Width (`:line_width`):** Adjusts the 3D stroke thickness.
-*   **Labels (`:labels`):** Toggles numeric value labels along the elevated lines.
+
+The elevated lines carry no labels.
 
 ---
 
@@ -59,6 +59,6 @@ A 3D projection of 2D categorical contour lines. It elevates the isolines along 
 A true 3D volumetric contour plot. Instead of drawing lines, it extracts entire 3D isosurfaces (shells) from a dense Eulerian volume. It automatically registers with the Colorbar layout system.
 
 **Supported Style Dependencies:**
-*   **Colors (`:colors`):** Dictates the coloring schema for the extracted isosurfaces.
-*   **Line Width (`:line_width`):** Adjusts edge and geometric thickness properties.
+*   **Color Map (`:color_map`):** The gradient palette the isosurfaces are colored with; a change applies at once.
+*   **Color Range (`:color_range`):** The `[min, max]` bounds mapping the field to the colormap and spreading the levels.
 *   **Method Index (`:method_index`):** Isolates a single numerical method to prevent the 3D viewport from becoming completely occluded.

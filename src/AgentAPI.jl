@@ -1265,6 +1265,8 @@ function studio_option!(scope::Symbol, key::Symbol, value)
     _studio_window()
     _check_ui_scope(scope)
     target = manager.ui[scope]
+    _is_removed_ui_option(scope, key) &&
+        throw(ArgumentError("the option :$key of scope :$scope was removed (it did nothing); see `REMOVED_UI_OPTIONS`"))
     haskey(target, key) || throw(ArgumentError("scope :$scope has no option :$key; options: " *
                                                join(repr.(sort!(collect(keys(target)))), ", ")))
     default = _option_default(scope, key, target[key])
@@ -1293,7 +1295,7 @@ function _option_default(scope, key, current)
 end
 
 # Options that count something: whole numbers only
-const _WHOLE_NUMBER_OPTIONS = (:levels, :tick_count, :method_index, :bottom_margin, :animation_FPS, :dpi,
+const _WHOLE_NUMBER_OPTIONS = (:levels, :tick_count, :method_index, :animation_FPS, :dpi,
                                :rasterization_quality, :mp4_compression)
 
 # Why `val` doesn't fit the option `key` whose default is `default` (the types the UI tab keeps), or `nothing`;

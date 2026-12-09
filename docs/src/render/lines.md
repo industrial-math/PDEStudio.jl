@@ -33,7 +33,6 @@ A highly specialized plot style that renders a 2D mesh as a series of dense, par
 *   **Color Range (`:color_range`):** The mathematical limits `[min, max]` mapping the field values to the colormap.
 *   **Line Direction (`:line_direction`):** Determines the slicing axis, allowing you to sweep the parallel lines either horizontally or vertically across the grid.
 *   **Method Index (`:method_index`):** Selects which specific numerical method acts as the base layer, since multiple dense 2D line grids cannot easily be overlaid.
-*   **Bottom Margin (`:bottom_margin`):** Adjusts padding at the base of the plot.
 
 ---
 
@@ -45,4 +44,3 @@ The three-dimensional extension of the parallel slicing technique. It projects t
 *   **Color Range (`:color_range`):** The strict bounds `[min, max]` for the color scaling.
 *   **Line Direction (`:line_direction`):** Controls the primary orientation of the 3D slicing projection.
 *   **Method Index (`:method_index`):** Isolates a single method to project into the 3D volume.
-*   **Bottom Margin (`:bottom_margin`):** Customizes structural padding.

@@ -1503,6 +1503,80 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
     set_figure_path!()   # (back to the save path, as the following testsets expect)
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: removed dead options and contour page lists (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    launch_plotter(test_advection_1d())
+    removed = [(:plot_style, :bottom_margin), (:plot_style, :show_lines), (:plot_style, :show_scatter),
+               (:axis_general, :sort_legend), (:axis_general, :legend_pos)]
+
+    @testset "the options are gone and a saved file that names them loads" begin
+        for (scope, key) in removed
+            @test !haskey(studio_options(scope), key) && !haskey(PDEStudio.MASTER_UI_DICT[scope], key)
+            @test PDEStudio._is_removed_ui_option(scope, key)
+        end
+        @test !any(deps -> :bottom_margin in deps, values(PDEStudio.STYLE_DEPENDENCIES))
+        err = try studio_option!(:plot_style, :bottom_margin, 60) catch e e end
+        @test err isa ArgumentError && occursin("removed", err.msg)
+        @test_throws ArgumentError studio_option!(:plot_style, :no_such_option, 1)    # a typo is still just unknown
+        # the built-in look presets don't set them any more
+        for name in (:heatmap, :compact3d)
+            PDEStudio.set_plot_preset!(name)
+            @test all(r -> !haskey(PDEStudio.manager.ui[r[1]], r[2]), removed)
+        end
+        # a CSV and a look preset of an older version
+        old = joinpath(mktempdir(), "old.csv")
+        write(old, "Category,Scope,Parameter,Value\nUI,plot_style,bottom_margin,60\nUI,plot_style,show_lines,true\n" *
+                   "UI,plot_style,show_scatter,false\nUI,axis_general,sort_legend,true\nUI,axis_general,legend_pos,:td\n" *
+                   "UI,plot_style,line_width,4.0\n")
+        logger = Test.TestLogger(min_level = Base.CoreLogging.Warn)
+        Base.CoreLogging.with_logger(logger) do
+            PDEStudio.load_and_apply_csv!(old)
+        end
+        @test isempty(logger.logs)                                       # no warning, no typo message
+        @test PDEStudio.manager.ui[:plot_style][:line_width] == 4.0
+        @test all(r -> !haskey(PDEStudio.manager.ui[r[1]], r[2]), removed)
+        mkpath(PDEStudio.preset_dir()); cp(old, joinpath(PDEStudio.preset_dir(), "oldlook.csv"); force = true)
+        PDEStudio.refresh_preset_registries!()
+        logger = Test.TestLogger(min_level = Base.CoreLogging.Warn)
+        Base.CoreLogging.with_logger(logger) do
+            @test PDEStudio.set_plot_preset!(:oldlook)
+        end
+        @test isempty(logger.logs) && all(r -> !haskey(PDEStudio.manager.ui[r[1]], r[2]), removed)
+        # ... and what is exported afterwards doesn't have them
+        PDEStudio.save_preset_to_csv(:newlook, PDEStudio.preset_dir())
+        text = read(PDEStudio._preset_file(PDEStudio.preset_dir(), :newlook), String)
+        @test occursin("line_width", text) && !any(k -> occursin(string(k), text), last.(removed))
+        studio_option!(:plot_style, :line_width, 3.0)
+    end
+
+    @testset "contour pages list what the styles draw" begin
+        deps = PDEStudio.STYLE_DEPENDENCIES
+        @test Set(deps[:contour_3d]) == Set([:color_map, :color_range, :levels, :method_index])
+        @test Set(deps[:contour_surface]) == Set([:colors, :levels, :line_width])
+        @test :color_range in deps[:contour_colors] && :color_range in deps[:contour_cmap]
+        for style in (:contour_colors, :contour_cmap, :contour_f, :contour_surface, :contour_3d)
+            @test Set(PDEStudio._editor_keys(:ui, style)) == Set(deps[style])
+        end
+    end
+
+    @testset "a colormap change reaches the 3D Contour at once" begin
+        prims(key) = [c.primitives[key] for c in values(PDEStudio.manager.caches[1]) if haskey(c.primitives, key)]
+        studio_set!(:plot_style => :contour_3d, :x_axis => :x, :y_axis => :t, :z_axis => :cfl)
+        studio_press!(:apply_layout); studio_press!(:update_plot)
+        before = only(prims(:contour_3d)).colormap[]
+        studio_option!(:plot_style, :color_map, :plasma)
+        @test only(prims(:contour_3d)).colormap[] == Makie.to_colormap(:plasma) != before
+        studio_option!(:plot_style, :color_map, :viridis)
+        studio_set!(:plot_style => :lines_1d, :x_axis => :x, :y_axis => :none, :z_axis => :none)
+        studio_press!(:apply_layout); studio_press!(:update_plot)
+    end
+    set_figure_path!()   # (back to the save path, as the following testsets expect)
+end
+
+
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
