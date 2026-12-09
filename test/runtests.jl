@@ -2742,6 +2742,14 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
     v = studio_set!(:N => 21).values
     @test haskey(v, :N) && v[:N] == only(c.value for c in studio_controls() if c.name === Symbol("N&M"))
     reset_plotter!()
+
+    # 4. External Series and insets need an open studio (they would never be drawn); clearing them works without one
+    for f in (() -> studio_add_series!("paper", [1.0, 2.0], [3.0, 4.0]), () -> studio_inset!((0.1, 0.2), (0.0, 1.0)))
+        err = try f(); "" catch e; e isa ArgumentError ? sprint(showerror, e) : "other error" end
+        @test occursin("no studio window is open", err)
+    end
+    @test isnothing(studio_clear_series!()) && isnothing(studio_clear_insets!())
+    @test (!haskey(manager.ui, :series) || isempty(manager.ui[:series][:data])) && isempty(PDEStudio._ui_insets())
 end
 
 ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin

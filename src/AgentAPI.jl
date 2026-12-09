@@ -1362,8 +1362,11 @@ and which presets and exports save. The same label again replaces the series; ad
 replaces all of them. In the window, a plain CSV file with two numeric columns loads the same way, named after the
 file (*Load*, or drop it): one point per line, its first two numbers, separated by a comma, a semicolon, a tab or
 spaces (a decimal comma with a semicolon or tab); quotes and a header line are skipped. Returns the number of series.
+Without an open studio `studio_add_series!` throws an `ArgumentError` (the series belong to the axes it shows);
+`studio_clear_series!` works without one.
 """
 function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y::AbstractVector{<:Real}; color = nothing)
+    _studio_window()   # (the series belong to the axes shown: without a studio they would never be drawn)
     length(x) == length(y) || throw(ArgumentError("studio_add_series!: x has $(length(x)) values, y $(length(y))"))
     isempty(x) && throw(ArgumentError("studio_add_series!: no points"))
     all(v -> isfinite(v), x) && all(v -> isfinite(v), y) || throw(ArgumentError("studio_add_series!: the points must be finite numbers"))
@@ -1410,6 +1413,7 @@ The insets stay until `studio_clear_insets!()`. Returns the number of insets. Th
 named options `x_lims`, `y_lims`, `position`, `size`, `plot`; `more_insets` lists further ones as
 `(x_lo, x_hi, y_lo, y_hi)`, optionally followed by the corner, size and subplot. `studio_inset!` appends to that list
 (and shows the page's insets, `visible`); `studio_clear_insets!()` empties it and the first inset's ranges.
+`studio_inset!` needs an open studio (it throws an `ArgumentError` otherwise); `studio_clear_insets!` works without one.
 
 ```julia
 studio_inset!((0.45, 0.6), (0.9, 1.6); position = :lt)
@@ -1417,6 +1421,7 @@ studio_export("riemann_with_contact")
 ```
 """
 function studio_inset!(xlims, ylims; plot::Integer = 1, position::Symbol = :rt, size::Real = 0.4)
+    _studio_window()
     ok(l) = length(l) == 2 && all(v -> v isa Real && isfinite(v), l) && l[1] < l[2]
     ok(xlims) && ok(ylims) || throw(ArgumentError("studio_inset!: xlims and ylims are (lo, hi) with lo < hi"))
     position in keys(_INSET_ALIGN) || throw(ArgumentError("position = $(repr(position)): one of :rt, :lt, :rb, :lb"))
