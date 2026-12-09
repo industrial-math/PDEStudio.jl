@@ -2695,6 +2695,15 @@ ingroup("agent") && @testset "Export decisions 2026-12-09: pending run, .csv nam
     studio_press!(:run)   # (the run comes first: then the export is written)
     @test length(studio_export("pend")) == 2
 
+    # 2. A name ending in .csv writes the numbers to <name>_data.csv, the state CSV <name>.csv stays
+    f1 = studio_export("foo")
+    @test PDEStudio._is_studio_csv(joinpath(figs, "figures", "foo.csv"))
+    f2 = studio_export("foo.csv")
+    @test f2 == [joinpath(figs, "figures", "foo_data.csv")]
+    @test PDEStudio._is_studio_csv(joinpath(figs, "figures", "foo.csv"))
+    @test startswith(readline(joinpath(figs, "figures", "foo_data.csv")), "plot,title,series,x,u,slope")
+    @test studio_export("tab.md") == [joinpath(figs, "figures", "tab.md")]
+    @test studio_export("tab.txt") == [joinpath(figs, "figures", "tab.txt")]
     reset_plotter!()
 end
 
@@ -2761,7 +2770,7 @@ ingroup("agent") && @testset "Studio features: window access, lines with compare
     @test any(endswith(".png"), manager.last_export) && any(endswith(".txt"), manager.last_export)
     @test occursin("plot,title,series,x,u,slope", read(only(filter(endswith(".txt"), manager.last_export)), String))
     studio_export("numbers.csv")                                     # a .csv name: the numbers, not a figure
-    @test occursin("plot,title,series", read(only(filter(endswith("numbers.csv"), manager.last_export)), String))
+    @test occursin("plot,title,series", read(only(filter(endswith("numbers_data.csv"), manager.last_export)), String))
     @test !any(endswith("numbers.csv.png"), manager.last_export)
     studio_export("both"; formats = ["png", "csv"])                   # next to the figure: <name>_data.csv (the state is <name>.csv)
     @test any(endswith("both_data.csv"), manager.last_export) && any(endswith("both.png"), manager.last_export)

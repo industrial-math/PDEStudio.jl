@@ -391,7 +391,9 @@ resolution. `dpi` (PNG/JPEG and animations), `fps` and `duration` (animations, i
 settings for this export, and so does `rasterize`: `true` draws the plots (heatmaps, lines, contours, …) as images
 inside vector formats (PDF/SVG: much smaller files for fine grids; the text and axes stay vectors), an integer sets the
 resolution factor of those images (`rasterize = 3`), `false` draws everything as vectors (Files → Settings →
-Rasterization). A failed export throws an `ErrorException` with the status line, also an export while *Run
+Rasterization). A name ending in `.md`, `.txt` or `.csv` writes the plotted numbers instead of a figure
+([`studio_export_data`](@ref)); `"table.csv"` writes `table_data.csv`, since `table.csv` is the state CSV of the
+export `table`. A failed export throws an `ErrorException` with the status line, also an export while *Run
 Simulation* is pending (the plots would show the previous data while the CSV holds the new configuration; nothing is
 written): press `:run` (or reset the simulation) first.
 

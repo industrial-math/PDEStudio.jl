@@ -2737,6 +2737,8 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
 
         if ext in DATA_EXPORT_FORMATS   # the plotted numbers (`studio_export_data`), no figure: the window stays as it is
             path = isabspath(raw_filename) ? raw_filename : joinpath(get_figure_path(), "figures", raw_filename)
+            # (`<name>.csv` is the state CSV of the export `<name>`: the numbers go to `<name>_data.csv`, as with the format list)
+            ext == "csv" && (path = splitext(path)[1] * "_data.csv")
             try
                 studio_export_data(path)
                 push!(manager.last_export, path)

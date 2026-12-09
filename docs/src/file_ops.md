@@ -215,9 +215,9 @@ Presets are listed under **Presets ›** in the Files tab, with **Apply** and **
     `set_compute!`: off, *Run Simulation* and loaded files only show what is stored and list the missing runs) and
     *u − u_ref: on/off* (`set_error_field!`: the pointwise difference to the reference as a field, added when data is
     loaded, so *Run Simulation* after switching).
-*   **Number tables:** a name ending in `.md` or `.txt` makes **Export** write the plotted numbers of the 1D subplots
+*   **Number tables:** a name ending in `.md`, `.txt` or `.csv` makes **Export** write the plotted numbers of the 1D subplots
     (`studio_export_data`: the points with the local log-log slopes, a Markdown table per subplot or CSV text) instead
-    of a figure; `md` or `txt` among the export formats (*Settings ›*) writes them next to the figure.
+    of a figure; `foo.csv` writes `foo_data.csv`, because `foo.csv` is the state CSV of the export `foo`; `md` or `txt` among the export formats (*Settings ›*) writes them next to the figure.
 *   **Data from outside:** **Load** (or a drop) of a plain CSV file with two numeric columns draws it in the 1D and 2D
     plots as an *External Series* named after the file (`studio_add_series!`), in the plotted x variable and the
     vertical one (the dependent field of a 1D plot, the y variable of a 2D plot, e.g. a curve separating regions of
