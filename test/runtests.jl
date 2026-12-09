@@ -4803,6 +4803,25 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" be
             style === :scatter_colors || @test as_ls(p.linestyle[]) == as_ls(ui[:line_styles][k])
         end
     end
+
+    # 2. A log axis on a 2D particle plot masks the particles by their position, not by their value (the colour)
+    @eval Main function particles_log_mask_sim(p)
+        g = range(0.1, 1.0, length = p[:K])
+        x0 = vec([SVector(a, b) for a in g, b in g])
+        return create_sim_data([x0, x0], [[SVector(sin(2π * q[1])) for q in x0] for _ in 1:2], [0.0, 1.0], p)
+    end
+    pcfg = SimulationConfig(create_param_dict(:K => 6, :sim_func_name => :particles_log_mask_sim),
+                            create_method_dict(:a => create_param_dict()), [:a])
+    launch_plotter(pcfg; style = :particles_2d)
+    d0 = studio_data(1).methods[:a]
+    @test any(<=(0), d0.u) && all(p -> p[2] > 0, d0.points)
+    studio_option!(:y_axis_nd, :log_scale, true)
+    d1 = studio_data(1).methods[:a]
+    @test count(isnan, d1.u) == 0 && length(d1.u) == length(d0.u)   # (the values, hence the colour range, are untouched)
+    @test PDEStudio._plot_axes()[1].yscale[] == log10
+    pm, um = PDEStudio.apply_log_mask(PDEStudio._plot_axes()[1], ([[SVector(1.0, -1.0), SVector(2.0, 3.0)]], [[-5.0, 2.0]]))
+    @test all(isnan, pm[1][1]) && pm[1][2] == SVector(2.0, 3.0) && um == [[-5.0, 2.0]]   # (a particle off the log axis is left out)
+    studio_option!(:y_axis_nd, :log_scale, false)
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)

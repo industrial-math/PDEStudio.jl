@@ -1301,7 +1301,8 @@ apply_outlier_mask(ax::Axis3, data_tuples, valid_methods, is_3d_axis) = data_tup
     apply_log_mask(ax, data_tuples)
 
 On a logarithmic axis, values that aren't positive can't be drawn: for line and scatter plots (positions and values)
-they are left out (`NaN`: a gap in a line, no marker), so the axis stays logarithmic and its limits come from the
+they are left out (`NaN`: a gap in a line, no marker; for particles of a 2D plot: a particle whose position on a log axis isn't positive,
+the values are left alone), so the axis stays logarithmic and its limits come from the
 positive values. Gridded plots (heatmaps, contours) aren't masked: their axes fall back to linear scales when the data
 leaves the positive range (see `set_axis_limits_manager!`).
 """
@@ -1311,6 +1312,13 @@ function apply_log_mask(ax::Axis, data_tuples)
     (log_x || log_y) || return data_tuples
     positive(v) = eltype(v) <: Real ? map(a -> a > 0 ? float(a) : oftype(float(a), NaN), v) : v
     xs, us = data_tuples
+    # (particles of a 2D plot: the series are `(points, u)`; a point is left out when its coordinate on a log axis isn't
+    # positive, and the values (the colour) are left alone)
+    is_points(v) = eltype(v) <: Union{AbstractVector, Tuple} && !(eltype(v) <: StaticVector{1} || eltype(v) <: Tuple{Any})
+    if all(is_points, xs)
+        mask_point(p) = (log_x && !(p[1] > 0)) || (log_y && !(p[2] > 0)) ? map(a -> oftype(float(a), NaN), p) : p
+        return (map(v -> map(mask_point, v), xs), us)
+    end
     return (log_x ? map(positive, xs) : xs, log_y ? map(positive, us) : us)
 end
 apply_log_mask(ax::Axis3, data_tuples) = data_tuples
