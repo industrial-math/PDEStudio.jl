@@ -1147,18 +1147,35 @@ end
 
 # The names of the swept values (`set_value_label!`) as an editor target: `(parameter => value) => name` for the named
 # ones; the page lists every swept value (see `_editor_keys`), unnamed ones show `<empty>`
-_value_label_target() = Dict{Pair{Symbol, Any}, String}((Pair{Symbol, Any}(p, v) => n) for (p, names) in manager.value_labels
-                                                                                        for (v, n) in names)
+function _value_label_target()
+    target = Dict{Pair{Symbol, Any}, String}((Pair{Symbol, Any}(p, v) => n) for (p, names) in manager.value_labels for (v, n) in names)
+    for row in _editor_keys(:labels, :values)   # (a joint sweep's row shows its first entry: the name is stored under the tuple)
+        name = _value_label(row.first, row.second)
+        isnothing(name) || (target[row] = name)
+    end
+    return target
+end
+
+# The key under which the name of the swept value `v` of `p` is stored: for a joint sweep its tuple (as
+# `set_value_label!` is documented to take it), also when the row shows its first entry
+function _value_name_key(p::Symbol, v)
+    _is_joint_key(p) || return v
+    raw = _joint_raw(p, v)
+    return isnothing(raw) ? v : raw
+end
 
 # Names the swept value `key` (`parameter => value`, a row of Labels → Swept Values) as `set_value_label!` does; an
 # empty `name` removes its name (`default` and `<empty>` in the editor)
 function _set_value_name!(key::Pair, name::AbstractString)
     p, v = key
+    k = _value_name_key(p, v)
     if isempty(name)
         names = get(manager.value_labels, p, nothing)
-        isnothing(names) || (delete!(names, v); isempty(names) && delete!(manager.value_labels, p))
+        isnothing(names) || (delete!(names, k); delete!(names, v); isempty(names) && delete!(manager.value_labels, p))
     else
-        set_value_label!(p, v => name)
+        names = get(manager.value_labels, p, nothing)
+        isnothing(names) || k == v || delete!(names, v)   # (a name once stored under the shown entry)
+        set_value_label!(p, k => name)
     end
     return nothing
 end

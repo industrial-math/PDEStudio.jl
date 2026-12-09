@@ -1469,6 +1469,27 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
         @test PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_count, target, "5", nothing) && target[:tick_count] == 5
         @test PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_count, target, "default", nothing) && target[:tick_count] == 0
     end
+
+    @testset "Swept Values rows of a joint sweep show, name and unname the tuple's value" begin
+        b = test_advection_1d()
+        joint = SimulationConfig(b.shared, b.methods, [:upwind, :lax_wendroff];
+                                 varied = create_varied_dict(PDEStudioCore.joint_sweep(:N => [32, 64, 128], :cfl => [0.8, 0.6, 0.4])),
+                                 reference = b.reference)
+        launch_plotter(joint)
+        J = Symbol("N&cfl")
+        set_value_label!(J, (128, 0.4) => "fine")
+        row = Pair{Symbol, Any}(J, 128)
+        target = PDEStudio._editor_target(:labels, :values)
+        @test PDEStudio._editor_text(target, row) == "fine"
+        PDEStudio._apply_editor_input!(:labels, :values, row, target, "coarse", nothing)
+        @test PDEStudio.manager.value_labels[J] == Dict{Any, String}((128, 0.4) => "coarse")   # one name per value
+        PDEStudio._apply_editor_input!(:labels, :values, row, PDEStudio._editor_target(:labels, :values), "default", nothing)
+        @test !haskey(PDEStudio.manager.value_labels, J)
+        set_value_label!(J, (128, 0.4) => "fine")
+        PDEStudio._apply_editor_input!(:labels, :values, row, PDEStudio._editor_target(:labels, :values), "<empty>", nothing)
+        @test !haskey(PDEStudio.manager.value_labels, J)
+        launch_plotter(test_advection_1d())
+    end
 end
 
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
