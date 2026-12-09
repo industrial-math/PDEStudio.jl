@@ -636,29 +636,39 @@ function apply_axis_limits_overrides!(ax)
     end
     ui_x = _axis_ui(:x_axis)
     ui_y = _axis_ui(:y_axis)
+    ui_z = ax isa Axis3 && haskey(manager.ui, :z_axis) ? _axis_ui(:z_axis) : nothing
+    manual = (_manual_lims(ui_x), _manual_lims(ui_y), isnothing(ui_z) ? nothing : _manual_lims(ui_z))
+    was = get(manager.axis_manual_limits, ax, (false, false, false))
     
     try
-        if haskey(ui_x, :lims) && length(ui_x[:lims]) == 2 
-            lx = Float64.(ui_x[:lims])
-            if lx[1] < lx[2]; xlims!(ax, lx[1], lx[2]); end
-        end
-        
-        if haskey(ui_y, :lims) && length(ui_y[:lims]) == 2 
-            ly = Float64.(ui_y[:lims])
-            if ly[1] < ly[2]; ylims!(ax, ly[1], ly[2]); end
-        end
-        
-        if ax isa Axis3 && haskey(manager.ui, :z_axis)
-            ui_z = _axis_ui(:z_axis)
-            if haskey(ui_z, :lims) && length(ui_z[:lims]) == 2 
-                lz = Float64.(ui_z[:lims])
-                if lz[1] < lz[2]; zlims!(ax, lz[1], lz[2]); end
+        # a limit that was reset (`[]`) goes back to automatic: the axis keeps what was set until the data sets it again
+        if any(was .& isnothing.(manual))
+            data = get(manager.axis_data_extrema, ax, nothing)
+            if ax isa Axis && !isnothing(data)
+                set_axis_limits_manager!(ax, data.xs, data.us; precision = data.precision)
+            else
+                reset_limits!(ax)
             end
         end
+        # (in the direction the axis has: Makie's `xlims!(ax, lo, hi)` sets `xreversed = lo > hi`)
+        rev(ui) = !isnothing(ui) && get(ui, :reversed, false) === true
+        isnothing(manual[1]) || xlims!(ax, _ordered(manual[1]..., rev(ui_x))...)
+        isnothing(manual[2]) || ylims!(ax, _ordered(manual[2]..., rev(ui_y))...)
+        isnothing(manual[3]) || zlims!(ax, _ordered(manual[3]..., rev(ui_z))...)
     catch
         @warn "Failed to apply manual axis limits. Please ensure the input is a 2-element vector like [-5.0, 5.0]."
     end
+    manager.axis_manual_limits[ax] = Tuple(!isnothing(m) for m in manual)
+    return
 end
+
+# `lims` of an axis page as `(lo, hi)` if it holds two finite numbers that differ (in either order), otherwise `nothing`
+function _manual_lims(ui)
+    l = get(ui, :lims, nothing)
+    _valid_lims(l) || return nothing
+    return (Float64(l[1]), Float64(l[2]))
+end
+_valid_lims(l) = l isa Union{AbstractVector, Tuple} && length(l) == 2 && all(v -> v isa Real && isfinite(v), l) && l[1] != l[2]
 
 """
     delete_plots_by_label!(ax::Axis, label_to_delete::String)
@@ -705,6 +715,7 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
     
     raw_xlims = _safe_extrema(xs)
     raw_ylims = _safe_extrema(us)
+    manager.axis_data_extrema[ax] = (xs = (collect(raw_xlims),), us = (collect(raw_ylims),), precision = precision)
 
     use_log_x = ui_x[:log_scale] 
     use_log_y = ui_y[:log_scale] 
@@ -1301,7 +1312,8 @@ apply_outlier_mask(ax::Axis3, data_tuples, valid_methods, is_3d_axis) = data_tup
     apply_log_mask(ax, data_tuples)
 
 On a logarithmic axis, values that aren't positive can't be drawn: for line and scatter plots (positions and values)
-they are left out (`NaN`: a gap in a line, no marker), so the axis stays logarithmic and its limits come from the
+they are left out (`NaN`: a gap in a line, no marker; for particles of a 2D plot: a particle whose position on a log axis isn't positive,
+the values are left alone), so the axis stays logarithmic and its limits come from the
 positive values. Gridded plots (heatmaps, contours) aren't masked: their axes fall back to linear scales when the data
 leaves the positive range (see `set_axis_limits_manager!`).
 """
@@ -1311,6 +1323,13 @@ function apply_log_mask(ax::Axis, data_tuples)
     (log_x || log_y) || return data_tuples
     positive(v) = eltype(v) <: Real ? map(a -> a > 0 ? float(a) : oftype(float(a), NaN), v) : v
     xs, us = data_tuples
+    # (particles of a 2D plot: the series are `(points, u)`; a point is left out when its coordinate on a log axis isn't
+    # positive, and the values (the colour) are left alone)
+    is_points(v) = eltype(v) <: Union{AbstractVector, Tuple} && !(eltype(v) <: StaticVector{1} || eltype(v) <: Tuple{Any})
+    if all(is_points, xs)
+        mask_point(p) = (log_x && !(p[1] > 0)) || (log_y && !(p[2] > 0)) ? map(a -> oftype(float(a), NaN), p) : p
+        return (map(v -> map(mask_point, v), xs), us)
+    end
     return (log_x ? map(positive, xs) : xs, log_y ? map(positive, us) : us)
 end
 apply_log_mask(ax::Axis3, data_tuples) = data_tuples
@@ -1633,9 +1652,20 @@ Scans the active `PlotCache` and constructs the precise array of `Makie.LineElem
 # The plot cache of a method or series in the first subplot that draws it, or `nothing`
 function _legend_cache(key::Symbol)
     for i in sort!(collect(keys(manager.caches)))
-        haskey(manager.caches[i], key) && return manager.caches[i][key]
+        haskey(manager.caches[i], key) && _draws_something(manager.caches[i][key]) && return manager.caches[i][key]
     end
     return nothing
+end
+
+# Whether a cache has a finite value to draw: a series without one (the reference method of an error statistic, all NaN)
+# gets no legend entry
+function _draws_something(cache)
+    u = cache.obs_u[]
+    u isa AbstractArray{<:Real} || return true
+    x = cache isa EulerianPlotCache ? cache.obs_x[] : nothing
+    (x isa AbstractVector{<:Real} && x isa AbstractVector && length(x) == length(u) && u isa AbstractVector) ||
+        return any(isfinite, u)
+    return any(i -> isfinite(x[i]) && isfinite(u[i]), eachindex(u))
 end
 
 function _collect_legend_elements(ui_app::Dict)

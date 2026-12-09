@@ -53,13 +53,21 @@ Controls (studio_set! / studio_press!):
 - [`studio_state`](@ref) returns the same as data: status line, configuration, plot style, the variables on the axes,
   comparison, sliders, and per subplot its title, labels, the shown limits (and the camera angles of 3D plots) and the
   range of the plotted values per method.
+- A dimension slider (`:t`, …) has 100 evenly spaced positions, and the plots draw the stored snapshot (or grid line)
+  nearest to it. The value reported for it is the time (or coordinate) of the data drawn, the one the title prints:
+  with snapshots at t = 0, 0.5, 1, `studio_set!(:t => 0.3)` returns `t = 0.5`, and `describe_studio`,
+  `studio_controls` and `studio_state` (`drawn`, `shown`) say 0.5; the slider position is the `value` of the slider in
+  `studio_state().sliders` (here 0.303). Compare `studio_data` with an exact solution at the drawn time.
 - Styles that show one method (heatmaps, surfaces, filled contours, volumes, …) show the method chosen by
   `studio_option!(:plot_style, :method_index, i)`; `describe_studio` names it. Compare the methods side by side with
   `studio_set!(:compare_target => :methods)`.
 - Swept parameters beyond the window's parameter sliders (`set_max_params!`) have no slider: the plots show their
   first value, and `describe_studio` marks them.
 - [`studio_data`](@ref) returns the plotted numbers themselves (coordinates and values per method), so a program can
-  compute with what is shown instead of reading it from an image.
+  compute with what is shown instead of reading it from an image. With *Lines* (`:line_target`) over time or a swept
+  parameter, the curves are keyed `Symbol("method##k")` (method `method` at the `k`-th value of the lines);
+  `studio_data(p).labels` and `studio_state().plots[p].labels` give the legend's name of each key (e.g.
+  `"explicit, R = 0.6"`), and `describe_studio` prints it next to the key.
 
 ## Looking at it
 
@@ -117,7 +125,7 @@ stay gaps in the plots and are listed in the status line, in `studio_state().mis
 [`studio_set!`](@ref) and [`studio_press!`](@ref) take:
 
 ```julia
-studio_set!(:t => 0.02)                                    # a dimension slider (the nearest value is taken)
+studio_set!(:t => 0.02)                                    # a dimension slider (returns the time of the snapshot drawn)
 studio_set!(:r => 0.25)                                    # a swept parameter, by its name
 studio_set!(:plot_style => :contour, :y_axis => :t)        # style and axes (a group name gives its first style)
 studio_set!(:compare_target => :methods, :compare_columns => 3)
@@ -131,14 +139,20 @@ depend on each other, whatever order they are given in (style, methods, layout a
 dependent field, then the sliders after the rest is applied), so `studio_set!(:compare_target => :none, :r => 0.25)`
 sets the slider the comparison held (a slider that the same call puts on an axis or into the comparison is left as it
 is). Every name is checked before anything is set. A name or value that doesn't exist throws an `ArgumentError` listing the valid
-ones, so an agent can correct itself.
+ones, so an agent can correct itself, and the studio stays as it was before the call (a value found invalid only after
+earlier controls of the call were set, e.g. a dependent field the new axes don't offer, returns those to their former
+values).
 
 **Statistics** (errors, mass, …) are dependent fields (`:u_axis`) over the dimensions they keep or over swept
-parameters, in a 1D grid style such as `lines` (particle data is converted):
+parameters, in a 1D grid style such as `lines` (particle data is converted). A run computes the statistics registered
+before it, so register them first (`set_stat_preset!("hyperbolic")`: errors, mass, norms; or `register_stat!`), then
+run; without statistics the solution is the only dependent field:
 
 ```julia
+set_stat_preset!("hyperbolic")                                           # before the run (in an open studio: then studio_press!(:run))
+launch_plotter(test_advection_1d())
 studio_set!(:plot_style => :lines, :x_axis => :t, :u_axis => :l1error)   # the error over time
-studio_set!(:x_axis => :N, :u_axis => :l1error, :t => 1.0)               # the error over a swept parameter, at t = 1
+studio_set!(:x_axis => :cfl, :u_axis => :l1error, :t => 1.0)             # the error over a swept parameter, at t = 1
 ```
 
 For lines with markers (a convergence plot), use the style `:scatter_lines` (*Scatter Lines*) instead of `:lines`;
@@ -146,10 +160,12 @@ For lines with markers (a convergence plot), use the style `:scatter_lines` (*Sc
 
 Over a swept parameter, each run is taken at its stored time nearest to the `:t` slider; runs with other time steps can
 differ there (the title shows one of them), so for convergence studies use a common output time or a statistic of the
-final state.
+final state. A 2D plot over a swept parameter and a data axis (a heatmap over the final time `T` and `t`) is drawn
+over the axis of the run with the largest extent along it: each run shows its values at its own nearest points, and
+is blank where its own axis ends.
 
 The `:u_axis` entry of `studio_controls` (and `describe_studio`) names the statistics the current axes don't offer and
-how to get them. An x-axis entry `:l1error|t` is something else: it puts the statistic on the x axis, against the
+how to get them, or, when the data has none, how to compute them. An x-axis entry `:l1error|t` is something else: it puts the statistic on the x axis, against the
 dependent field.
 
 The look (the *UI* tab) is changed with [`studio_option!`](@ref); [`studio_options`](@ref) lists the scopes and keys:

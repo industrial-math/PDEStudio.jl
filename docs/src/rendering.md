@@ -12,7 +12,7 @@ The Layout Options section dictates the physical structure of the Makie grid. Be
 
 #### 2. The Comparison Engine
 Instead of constantly tweaking sliders to compare states, you can unroll your dimensions across a multi-column grid.
-*   **Compare Target:** You can compare *almost anything* side-by-side. You can unroll different **Methods** (e.g., comparing an Upwind solver vs. a WENO solver), split vector **Components** into separate plots, compare **Time** steps, compare **Fields** (one subplot per dependent field, e.g. the L1 errors of several statistics: list them in *Compare Values*; each subplot keeps its own y label and range, coupling shares the x axes), or compare across any **Varied Parameter** (e.g., different grid resolutions `N`, or text-valued sweeps such as scheme names; each subplot is titled with its value).
+*   **Compare Target:** You can compare *almost anything* side-by-side. You can unroll different **Methods** (e.g., comparing an Upwind solver vs. a WENO solver), split vector **Components** into separate plots, compare **Time** steps, compare **Fields** (one subplot per dependent field, e.g. the L1 errors of several statistics: list them in *Compare Values*; each subplot keeps its own y label and range, with colour-mapped styles its own colour range and labelled colorbar; coupling shares the x axes), or compare across any **Varied Parameter** (e.g., different grid resolutions `N`, or text-valued sweeps such as scheme names; each subplot is titled with its value).
 *   **Grid Columns:** the number of subplots per row of a comparison, any whole number from 1 to 12.
 *   **Compare Values:** which values the comparison shows: `all`, or a list in the order of the subplots, e.g. `1e-5, 1e-3` (swept values or times: the nearest one each), `1, 4` (components) or names (methods, text-valued sweeps). Entries that match nothing are named in the status line. It goes back to `all` when a configuration with other swept values is bound. Scripts set it with `studio_set!(:compare_values => [1e-5, 1e-3])`.
 *   **At most 12 subplots:** with `all`, comparisons over time or over long sweeps show up to 12 evenly spaced values (always including the first and the last), so a run with hundreds of time steps does not create hundreds of axes. The compared variable's slider is disabled while the comparison is active.
@@ -23,6 +23,7 @@ Instead of constantly tweaking sliders to compare states, you can unroll your di
     *   *Axes Only:* Limits are locked together, but each plot gets its own local color range.
     *   *Colorbar Only:* Axes can zoom independently, but the color mapping is universally locked.
     *   *Decoupled:* Every plot scales completely independently.
+    *   Compared **Fields** are different quantities: every subplot keeps its own colour range and colorbar in every mode, the coupling only links the axes.
 
 ### 🔀 Grid and Particle Styles
 

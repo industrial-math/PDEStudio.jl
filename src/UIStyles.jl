@@ -4,7 +4,7 @@
 
 const LEGEND_SUPPORTED_PLOTS = (:lines_1d, :scatter_colors, :scatter_lines, :contour_colors, :contour_surface)
 const COLORBAR_SUPPORTED_PLOTS = (:heatmap_flat, :scatter_1d, :scatter_2d, :scatter_surface, :contour_f, :contour_3d, :scatter_3d, :heatmap_surface, :volume_3d, :contour_cmap, :lines_2d, :lines_3d)
-const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data)
+const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data, :markers, :labels)
 const LAYOUT_OPTIONS = (:plot_style, :compare_target, :compare_columns, :compare_values, :compare_link, :line_target, :line_values, :legend_base, :legend_add, :plot_width, :plot_height)
 const PLOT_AXIS_OPTIONS = (:x_axis, :y_axis, :z_axis, :u_axis, :component)
 const EXPLORATION_OPTIONS = (:anim_target, :component)
@@ -601,6 +601,12 @@ function apply_ui_style!(prim_key::Union{Symbol, AbstractString}, prim::Any, ui_
             prim.linewidth[] = Float64(ui_app[:line_width])
         end
         
+        if :markers in deps && haskey(prim.attributes, :marker)
+            # (the scatter styles with one drawing per method or line take its marker, the others the first one)
+            prim.marker[] = isnothing(index) || !(k in (:scatter_colors, :scatter_lines)) ? first(ui_app[:markers]) :
+                            first(_marker_and_size(ui_app, index))
+        end
+
         if :marker_size in deps && haskey(prim.attributes, :markersize)
             prim.markersize[] = isnothing(index) ? Float32(ui_app[:marker_size]) : last(_marker_and_size(ui_app, index))
         end

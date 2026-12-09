@@ -124,8 +124,9 @@ function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data
         cache.obs_x.val = _unwrap_1tuples(xs_slices[m_idx])
         cache.obs_u.val = _unwrap_1tuples(us_slices[m_idx])
         
-        c  = Makie.to_color(ui_app[:colors][mod1(m_idx, end)])
-        ls = ui_app[:dashed_lines] ? ui_app[:line_styles][mod1(m_idx, end)] : nothing 
+        s_idx = something(_style_index(label), m_idx)   # (the legend's index: counts methods without data too)
+        c  = Makie.to_color(ui_app[:colors][mod1(s_idx, end)])
+        ls = ui_app[:dashed_lines] ? ui_app[:line_styles][mod1(s_idx, end)] : nothing 
         lw = ui_app[:line_width] 
 
         raster = manager.ui[:export][:rasterization_enabled] ?  manager.ui[:export][:rasterization_quality] : false
@@ -575,8 +576,9 @@ function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data
             cache.obs_u.val   = _unwrap_1tuples(us_slices[m_idx])
         end
 
-        c   = Makie.to_color(ui_app[:colors][mod1(m_idx, end)])
-        mrk, ms = _marker_and_size(ui_app, m_idx)   # (`:none`: no marker)
+        s_idx = something(_style_index(label), m_idx)   # (the legend's index: counts methods without data too)
+        c   = Makie.to_color(ui_app[:colors][mod1(s_idx, end)])
+        mrk, ms = _marker_and_size(ui_app, s_idx)   # (`:none`: no marker)
         
         raster = manager.ui[:export][:rasterization_enabled] ?  manager.ui[:export][:rasterization_quality] : false
 
@@ -607,10 +609,11 @@ function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data
             cache.obs_pts.val, cache.obs_u.val = _by_position(_unwrap_1tuples(xs_slices[m_idx]), _unwrap_1tuples(us_slices[m_idx]))
         end
         
-        c   = Makie.to_color(ui_app[:colors][mod1(m_idx, end)])
-        ls  = ui_app[:dashed_lines] ? ui_app[:line_styles][mod1(m_idx, end)] : nothing 
+        s_idx = something(_style_index(label), m_idx)   # (the legend's index: counts methods without data too)
+        c   = Makie.to_color(ui_app[:colors][mod1(s_idx, end)])
+        ls  = ui_app[:dashed_lines] ? ui_app[:line_styles][mod1(s_idx, end)] : nothing 
         lw  = ui_app[:line_width] 
-        mrk, ms = _marker_and_size(ui_app, m_idx)   # (`:none`: no marker)
+        mrk, ms = _marker_and_size(ui_app, s_idx)   # (`:none`: no marker)
         raster = manager.ui[:export][:rasterization_enabled] ?  manager.ui[:export][:rasterization_quality] : false
         
         obs_coord = is_eul ? cache.obs_x : cache.obs_pts

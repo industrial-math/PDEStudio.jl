@@ -185,6 +185,8 @@ Base.@kwdef mutable struct PlotManager
     slider_cache::Dict{Symbol, Float64} = Dict{Symbol, Float64}()
     pending_sliders::Dict{Symbol, Tuple{Float64, Int}} =               # loaded slider positions not yet in range
         Dict{Symbol, Tuple{Float64, Int}}()                              #   (value, data_generation when loaded)
+    pending_menus::Dict{Symbol, Tuple{Any, Int}} =                     # loaded menu choices the shown data doesn't offer
+        Dict{Symbol, Tuple{Any, Int}}()                                  #   (value, data_generation when loaded)
     data_generation::Int = 0                                             # counts the data loads of "Run Simulation"
     stored_time_counts::Dict{String, Int} = Dict{String, Int}()       # data file#mtime => stored snapshots (0: not a grid)
     layout_cache::Dict{Symbol, Any} = Dict{Symbol, Any}()
@@ -211,7 +213,12 @@ Base.@kwdef mutable struct PlotManager
     load_failures::Vector{String} = String[]                         # why stored runs couldn't be loaded for display (status line)
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button
     last_export::Vector{String} = String[]                           # the files the last export wrote
+    export_error::String = ""                                        # why the last export is incomplete (its CSV failed)
     skip_next_camera_extract::Bool = false
+    axis_manual_limits::WeakKeyDict{Any, NTuple{3, Bool}} =             # axis => which of its x, y, z limits `lims` set
+        WeakKeyDict{Any, NTuple{3, Bool}}()                              #   (`apply_axis_limits_overrides!`)
+    axis_data_extrema::WeakKeyDict{Any, NamedTuple} =                   # axis => the data extrema its automatic limits were
+        WeakKeyDict{Any, NamedTuple}()                                   #   last fitted to (to go back when `lims` is reset)
     bypass_locks::Bool = false
 end
 
@@ -484,6 +491,7 @@ function simulation_trigger()
             update_plot_data_collection!(manager.plot_data[], curr_config, manager.methods[]; force_reload = true)
             manager.data_generation += 1
             notify(manager.plot_data)
+            _drop_stale_menu_choices!()   # (the menus of the new data took the loaded choices they offer)
         finally
             manager.locks[:Layout] = false
             manager.flags[:Simulation][] = false

@@ -4,7 +4,7 @@
 <img alt="PDEStudio.jl" src="logos/svg/logo-dark.svg#gh-dark-mode-only" width="480">
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.22962032.svg)](https://doi.org/10.5281/zenodo.22962032)
-[![Build Status](https://github.com/industrial-math/PDEStudio.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/industrial-math/PDEStudio.jl/actions/workflows/CI.yml)
+[![Build Status](https://github.com/industrial-math/PDEStudio.jl/actions/workflows/julia-ci.yml/badge.svg)](https://github.com/industrial-math/PDEStudio.jl/actions/workflows/julia-ci.yml)
 [![Coverage](https://codecov.io/gh/industrial-math/PDEStudio.jl/branch/main/graph/badge.svg)](https://codecov.io/gh/industrial-math/PDEStudio.jl)
 [![Dev Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://www.industrial-mathematics.org/PDEStudio.jl/dev/)
 [![Stable Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://www.industrial-mathematics.org/PDEStudio.jl/stable/)
@@ -51,7 +51,7 @@ schemes. Other built-in examples:
 
 | Example | Equation | Tip |
 | :--- | :--- | :--- |
-| `test_burgers_1d()` | inviscid Burgers: a shock, conservative vs non-conservative schemes | X-Axis → Time, U-Axis → Mass |
+| `test_burgers_1d()` | inviscid Burgers: a shock, conservative vs non-conservative schemes | `set_stat_preset!("hyperbolic")` before `@launch` (the run computes the statistics), then X-Axis → Time, U-Axis → Mass |
 | `test_heat_1d()` | heat equation: explicit (unstable at `r = 0.6`), implicit, Crank–Nicolson | slider R |
 | `test_heat_2d()` | heat equation in 2D: explicit vs ADI | `@launch heatmap test_heat_2d()` |
 | `test_poisson_2d()` | Poisson equation: Jacobi, Gauss–Seidel, SOR; time = iterations | `@launch heatmap test_poisson_2d()` |

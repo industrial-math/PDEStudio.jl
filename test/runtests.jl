@@ -293,7 +293,7 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         @test PDEStudio._valid_color(:red) && PDEStudio._valid_color("#1f77b4") && PDEStudio._valid_color([(:black, 0.8), :blue])
         @test !PDEStudio._valid_color("rde") && !PDEStudio._valid_color([:blue, :rde])
         @test PDEStudio._valid_colormap(:viridis) && !PDEStudio._valid_colormap(:viridiss)
-        @test PDEStudio._valid_ui_value(:line_width, "whatever") && !PDEStudio._valid_ui_value(:color, "rde")
+        @test PDEStudio._valid_ui_value(:line_width, 2.5) && !PDEStudio._valid_ui_value(:color, "rde")
         @test PDEStudio._valid_ui_value(:colors, [:cyan, :magenta]) && !PDEStudio._valid_ui_value(:color_map, :viridiss)
     end
 
@@ -1270,6 +1270,25 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         @test PDEStudio.get_all_git_infos(root)["Demo.jl"]["git_dirty"] == true
     end
 
+    @testset "Bug hunt 2026-12-08: Git provenance from subfolders and worktrees" begin
+        root = mktempdir()
+        repo_dir = joinpath(root, "Outer.jl")
+        mkpath(joinpath(repo_dir, "scripts"))
+        write(joinpath(repo_dir, "scripts", "run.jl"), "# a script\n")
+        git(args...) = run(`git -C $repo_dir -c user.name=test -c user.email=test@example.com -c commit.gpgsign=false $args`)
+        git("init", "-q"); git("add", "."); git("commit", "-q", "-m", "first")
+        worktree = joinpath(root, "wt")
+        git("worktree", "add", "-q", "-b", "other", worktree)
+        @test isfile(joinpath(worktree, ".git"))   # (a file, not a folder)
+        # below the start folder, as before
+        @test collect(keys(PDEStudio.get_all_git_infos(root))) |> Set == Set(["Outer.jl", "wt"])
+        # the repository around the start folder: Julia runs in a subfolder, or in a worktree
+        @test collect(keys(PDEStudio.get_all_git_infos(joinpath(repo_dir, "scripts")))) == ["Outer.jl"]
+        @test collect(keys(PDEStudio.get_all_git_infos(repo_dir))) == ["Outer.jl"]
+        @test collect(keys(PDEStudio.get_all_git_infos(worktree))) == ["wt"]
+        @test isempty(PDEStudio.get_all_git_infos(mktempdir()))   # (no repository above a temporary folder)
+    end
+
     @testset "Status line, raw values and menu order" begin
         n = PDEStudio.STATUS_LINE_CHARS
         @test length(first(split(PDEStudio._wrap_status(repeat("word ", 30)), '\n'))) <= n
@@ -1345,6 +1364,145 @@ end
 # ==============================================================================
 # --- SCRIPTING AND AGENT API (no display: the group runs without DISPLAY, CairoMakie only) ---
 # ==============================================================================
+ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    launch_plotter(test_advection_1d())
+    snapdir_hunt = mktempdir()
+    hunt_ax() = first(PDEStudio._plot_axes())
+    hunt_lims(ax) = (ax.finallimits[].origin[1], ax.finallimits[].origin[1] + ax.finallimits[].widths[1],
+                     ax.finallimits[].origin[2], ax.finallimits[].origin[2] + ax.finallimits[].widths[2])
+
+    @testset "manual axis limits keep a reversed axis reversed" begin
+        studio_option!(:x_axis_1d, :reversed, true)
+        studio_option!(:x_axis_1d, :lims, [0.2, 0.4])
+        @test hunt_ax().xreversed[] && hunt_lims(hunt_ax())[1:2] == (0.2, 0.4)
+        studio_set!(:cfl => 0.75)                                  # a slider move redraws the data
+        @test hunt_ax().xreversed[] && hunt_lims(hunt_ax())[1:2] == (0.2, 0.4)
+        studio_option!(:x_axis_1d, :lims, [0.4, 0.2])               # either order of the two numbers
+        @test hunt_ax().xreversed[] && hunt_lims(hunt_ax())[1:2] == (0.2, 0.4)
+        studio_option!(:y_axis_1d, :reversed, true)
+        studio_option!(:y_axis_1d, :lims, [0.0, 3.0])
+        @test hunt_ax().xreversed[] && hunt_ax().yreversed[] && hunt_lims(hunt_ax())[3:4] == (0.0, 3.0)
+        for (scope, key) in ((:x_axis_1d, :reversed), (:y_axis_1d, :reversed), (:x_axis_1d, :lims), (:y_axis_1d, :lims))
+            studio_option!(scope, key, deepcopy(PDEStudio.MASTER_UI_DICT[scope][key]))
+        end
+        @test !hunt_ax().xreversed[] && !hunt_ax().yreversed[]
+    end
+
+    @testset "axis limits: only [] or two different finite numbers; a reset goes back to automatic" begin
+        auto = hunt_lims(hunt_ax())
+        for bad in ([0.0, Inf], [0.0, NaN], [-Inf, 1.0], [1.0, 1.0], [1.0], [1.0, 2.0, 3.0], [:a, :b])
+            @test_throws ArgumentError studio_option!(:y_axis_1d, :lims, bad)
+            PDEStudio._apply_editor_input!(:ui, :y_axis_1d, :lims, PDEStudio.manager.ui[:y_axis_1d], repr(bad), nothing)
+            @test isempty(PDEStudio.manager.ui[:y_axis_1d][:lims]) && hunt_lims(hunt_ax()) == auto
+        end
+        studio_option!(:y_axis_1d, :lims, [0.2, 0.4])
+        @test hunt_lims(hunt_ax())[3:4] == (0.2, 0.4)
+        PDEStudio._apply_editor_input!(:ui, :y_axis_1d, :lims, PDEStudio.manager.ui[:y_axis_1d], "default", nothing)
+        @test hunt_lims(hunt_ax()) == auto                              # at once, without Update Plot
+        studio_option!(:x_axis_1d, :lims, [0.1, 0.5]); studio_option!(:y_axis_1d, :lims, [0.2, 0.4])
+        studio_option!(:x_axis_1d, :lims, Any[])                         # only x is reset: y keeps its limits
+        @test hunt_lims(hunt_ax())[1:2] == auto[1:2] && hunt_lims(hunt_ax())[3:4] == (0.2, 0.4)
+        studio_option!(:y_axis_1d, :lims, Any[])
+        @test hunt_lims(hunt_ax()) == auto
+        studio_snapshot(joinpath(snapdir_hunt, "lims.png")); @test isfile(joinpath(snapdir_hunt, "lims.png"))
+    end
+
+    @testset "unknown line styles and non-numeric widths are refused, snapshots keep working" begin
+        for (scope, key, bad) in ((:plot_style, :line_styles, Any[:wavy, :dash]), (:plot_style, :line_styles, Any[(:dash, :wavy)]),
+                                  (:plot_style, :line_width, :thick), (:plot_style, :line_width, -1.0),
+                                  (:plot_style, :marker_size, NaN), (:hud, :line_style, :wavy), (:hud, :line_width, "3"),
+                                  (:series, :line_style, :wavy), (:series, :marker_size, -2))
+            old = deepcopy(PDEStudio.manager.ui[scope][key])
+            @test_throws ArgumentError studio_option!(scope, key, bad)
+            PDEStudio._apply_editor_input!(:ui, scope, key, PDEStudio.manager.ui[scope], repr(bad), nothing)
+            @test PDEStudio.manager.ui[scope][key] == old
+        end
+        studio_option!(:plot_style, :line_styles, Any[:dashdot, (:dash, :dense)])
+        studio_option!(:plot_style, :line_width, 0)
+        studio_option!(:hud, :line_style, :dashdot)
+        studio_snapshot(joinpath(snapdir_hunt, "styles.png")); @test isfile(joinpath(snapdir_hunt, "styles.png"))
+        for (scope, key) in ((:plot_style, :line_styles), (:plot_style, :line_width), (:hud, :line_style))
+            studio_option!(scope, key, deepcopy(PDEStudio.MASTER_UI_DICT[scope][key]))
+        end
+    end
+
+    @testset "markers and contour labels apply at once" begin
+        prims(key) = [c.primitives[key] for c in values(PDEStudio.manager.caches[1]) if haskey(c.primitives, key)]
+        show_style(style, axes) = (studio_set!(:plot_style => style, axes...); studio_press!(:apply_layout); studio_press!(:update_plot))
+        ax1 = (:x_axis => :x, :y_axis => :none, :z_axis => :none)
+        ax2 = (:x_axis => :x, :y_axis => :t, :z_axis => :none)
+        for style in (:scatter_1d, :scatter_colors, :scatter_lines)
+            show_style(style, ax1)
+            before = [p.marker[] for p in prims(style)]
+            studio_option!(:plot_style, :markers, Any[:xcross, :star5, :diamond, :hexagon])
+            after = [p.marker[] for p in prims(style)]
+            @test !isempty(before) && after != before
+            studio_option!(:plot_style, :markers, deepcopy(PDEStudio.MASTER_UI_DICT[:plot_style][:markers]))
+        end
+        for style in (:contour_colors, :contour_cmap)
+            show_style(style, ax2)
+            @test !any(p -> p.labels[], prims(style))
+            studio_option!(:plot_style, :labels, true)
+            @test all(p -> p.labels[], prims(style))
+            studio_option!(:plot_style, :labels, false)
+            @test !any(p -> p.labels[], prims(style))
+        end
+        show_style(:lines_1d, ax1)
+    end
+
+    @testset "the UI tab checks the type of an option like studio_option!" begin
+        for (page, scope, key, txt) in ((:lines_1d, :plot_style, :dashed_lines, "1"), (:x_axis_1d, :x_axis_1d, :log_scale, "1"),
+                                        (:x_axis_1d, :x_axis_1d, :tick_count, "2.5"), (:x_axis_1d, :x_axis_1d, :padding, ":a"),
+                                        (:axis_general, :axis_general, :font_size, ":big"),
+                                        (:outliers_extrema, :outliers_extrema, :track_max, "1"))
+            target = PDEStudio.manager.ui[scope]
+            old = deepcopy(target[key])
+            @test PDEStudio._apply_editor_input!(:ui, page, key, target, txt, nothing) == false
+            @test target[key] == old && typeof(target[key]) == typeof(old)
+            @test occursin("not a valid", PDEStudio._status_text())
+        end
+        target = PDEStudio.manager.ui[:x_axis_1d]
+        @test PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_count, target, "5", nothing) && target[:tick_count] == 5
+        @test PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_count, target, "default", nothing) && target[:tick_count] == 0
+    end
+
+    @testset "Swept Values rows of a joint sweep show, name and unname the tuple's value" begin
+        b = test_advection_1d()
+        joint = SimulationConfig(b.shared, b.methods, [:upwind, :lax_wendroff];
+                                 varied = create_varied_dict(PDEStudioCore.joint_sweep(:N => [32, 64, 128], :cfl => [0.8, 0.6, 0.4])),
+                                 reference = b.reference)
+        launch_plotter(joint)
+        J = Symbol("N&cfl")
+        set_value_label!(J, (128, 0.4) => "fine")
+        row = Pair{Symbol, Any}(J, 128)
+        target = PDEStudio._editor_target(:labels, :values)
+        @test PDEStudio._editor_text(target, row) == "fine"
+        PDEStudio._apply_editor_input!(:labels, :values, row, target, "coarse", nothing)
+        @test PDEStudio.manager.value_labels[J] == Dict{Any, String}((128, 0.4) => "coarse")   # one name per value
+        PDEStudio._apply_editor_input!(:labels, :values, row, PDEStudio._editor_target(:labels, :values), "default", nothing)
+        @test !haskey(PDEStudio.manager.value_labels, J)
+        set_value_label!(J, (128, 0.4) => "fine")
+        PDEStudio._apply_editor_input!(:labels, :values, row, PDEStudio._editor_target(:labels, :values), "<empty>", nothing)
+        @test !haskey(PDEStudio.manager.value_labels, J)
+        launch_plotter(test_advection_1d())
+    end
+
+    @testset "a text with surrounding quotes or spaces is shown in a form that parses back" begin
+        for t in ("\"q\"", " pad ", "plain", "a \"b\" c", "\"")
+            target = Dict{Symbol, Any}(:t => t)
+            shown = PDEStudio._editor_text(target, :t)
+            @test PDEStudio._apply_editor_input!(:simulation, :shared, :t, target, shown, nothing) !== nothing
+            @test target[:t] == t
+            t == "plain" && @test shown == "plain"
+        end
+    end
+    set_figure_path!()   # (back to the save path, as the following testsets expect)
+end
+
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
@@ -1496,7 +1654,7 @@ ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" beg
     studio_reset_view!()                                                  # … also through a reset of the view
     @test studio_state().status.level === :error
     studio_option!(:x_axis_1d, :tick_format, "default"); studio_option!(:x_axis_1d, :grid_visibility, true)
-    @test studio_state().status.level === :ok
+    @test studio_state().status.level !== :error   # (a warning notes code outside the sources)
     PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_format, manager.ui[:x_axis_1d], "\"{:nope\"", nothing)
     @test studio_state().status.level === :error                           # (the UI tab keeps it too)
     studio_option!(:x_axis_1d, :tick_format, "default")
@@ -2215,6 +2373,108 @@ ingroup("agent") && @testset "Review fixes 2026-11-12 (headless)" begin
     @test_throws ArgumentError PDEStudio.load_and_apply_csv!(csv)
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configurations (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    set_stat_preset!("hyperbolic")
+    # what an export shows: style, axes, comparison, lines, sliders and the plotted values
+    view(s = studio_state()) = (style = s.style, axes = s.axes, compare = s.compare, lines = manager.line_state[[1, 3]],
+                                sliders = [(sl.name, round(sl.value; digits = 6)) for sl in s.sliders],
+                                values = [p.value_ranges for p in s.plots])
+
+    # 1. An export loaded into a studio that shows another configuration comes back as exported (the axis menus of the
+    #    shown data don't offer its choices: they wait for the data of the loaded configuration)
+    exports = Pair{Any, Any}[]
+    launch_plotter(test_heat_2d(); style = :heatmap)                   # a heatmap over x and y (1D data shows x, t)
+    studio_set!(:r => 0.25, :t => 0.01)
+    push!(exports, view() => studio_export("hm"; formats = [:png])[end])
+    advN = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                            create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                            varied = create_varied_dict(:N => [20, 40, 80]), reference = :exact_advection_factory)
+    launch_plotter(advN; style = :lines)
+    studio_set!(:x_axis => :N, :u_axis => :l1error)                      # a statistic over a swept parameter
+    push!(exports, view() => studio_export("over_N"; formats = [:png])[end])
+    launch_plotter(test_advection_1d(); style = :lines)
+    studio_set!(:x_axis => :cfl, :t => 0.5)                               # over a swept parameter
+    push!(exports, view() => studio_export("over_cfl"; formats = [:png])[end])
+    studio_set!(:x_axis => :x)
+    studio_set!(:line_target => :cfl); studio_set!(:line_values => "0.25, 0.75")   # lines over a swept parameter
+    push!(exports, view() => studio_export("lines_cfl"; formats = [:png])[end])
+    studio_set!(:line_target => :methods)
+    studio_set!(:compare_target => :cfl); studio_set!(:compare_values => "0.5, 1.0")
+    push!(exports, view() => studio_export("compare_cfl"; formats = [:png])[end])
+    for (exported, csv) in exports, shown in (test_heat_1d, test_burgers_1d)
+        reset_plotter!()
+        launch_plotter(shown(); style = :lines)
+        set_sim_config!(csv)
+        studio_press!(:run)
+        @test view() == exported
+        @test isempty(manager.pending_menus)
+    end
+    # (the empty studio and a second load of the same file stay right)
+    reset_plotter!(); reset_manager!(); set_stat_preset!("hyperbolic")
+    launch_plotter()
+    PDEStudio._handle_load(exports[1][2]); studio_press!(:run)
+    @test view() == exports[1][1]
+    PDEStudio._handle_load(exports[1][2]); studio_press!(:run)
+    @test view() == exports[1][1]
+
+    # 2. Binding a configuration with another setup into an open window gives its default view, as launching it does
+    #    (the axis menus were refilled from the old data and their first entry, a swept parameter, chosen)
+    heatN = test_heat_1d(); heatN.varied = create_varied_dict(:N => [20, 40, 80])
+    reset_plotter!(); launch_plotter(test_burgers_1d(); style = :lines)   # (it sweeps N as well, with another solver)
+    set_sim_config!(heatN); studio_press!(:run)
+    bound = view()
+    reset_plotter!(); reset_manager!()
+    launch_plotter(heatN; style = :lines)
+    @test bound == view() && bound.axes.x === :x
+
+    # 3. The note of a loaded export (run files it misses here) belongs to that load: the next CSV load starts without
+    #    it; a load that fails keeps it
+    old_csv = exports[3][2]                                          # (its run files are in the save path used before)
+    set_save_path!(mktempdir())
+    clean = joinpath(mktempdir(), "clean.csv")
+    write(clean, "Category,Scope,Parameter,Value\nSimulation,Shared,N,32\nSimulation,Shared,sim_func_name,:solve_advection_1d\n")
+    broken = joinpath(mktempdir(), "broken.csv")                     # (names a blueprint folder that isn't there)
+    write(broken, "Category,Scope,Parameter,Value\nMetadata,General,blueprint,gone-12345678\nSimulation,Shared,N,32\n")
+    set_sim_config!(old_csv)
+    note = manager.source_note
+    @test occursin("run files the export used are not in", note)
+    set_sim_config!(clean)
+    @test manager.source_note == ""
+    set_sim_config!(old_csv)
+    @test manager.source_note == note                                # (once, not once per load)
+    @test_throws Exception set_sim_config!(broken)
+    @test manager.source_note == note
+
+    # 4. Labels and text options the writer quotes ("<empty>", a text with ", name => ") come back as the text that was
+    #    set, from an export and from a look preset (and don't gain a layer of quotes per round trip)
+    reset_plotter!(); launch_plotter(test_advection_1d(); style = :lines)
+    texts = ("Upwind, order => 1", "Mixture, rho => 1", "<empty>")
+    set_texts!(t) = (PDEStudio.set_label!(:upwind, t[1]); studio_option!(:labels, :title, t[2]); PDEStudio.set_label!(:x, t[3]))
+    texts_now() = (manager.labels[:upwind], manager.ui[:labels][:title], manager.labels[:x])
+    set_texts!(texts)
+    quoted = studio_export("quoted"; formats = [:png])[end]
+    save_plot_preset("quoted_look")
+    set_texts!(("-", "-", "-")); PDEStudio.load_and_apply_csv!(quoted)
+    @test texts_now() == texts
+    again = studio_export("quoted_again"; formats = [:png])[end]
+    set_texts!(("-", "-", "-")); PDEStudio.load_and_apply_csv!(again)
+    @test texts_now() == texts
+    set_texts!(("-", "-", "-")); set_plot_preset!(:quoted_look)
+    @test texts_now() == texts
+
+    # 5. An export writes slider rows only for the variables of the bound configuration (not those of one shown before)
+    reset_plotter!(); launch_plotter(test_heat_1d(); style = :lines)   # (sweeps r)
+    set_sim_config!(exports[3][2]); studio_press!(:run)                 # (advection: sweeps cfl)
+    rows = filter(startswith("Scene,Plot,"), readlines(studio_export("after_heat"; formats = [:png])[end]))
+    @test any(startswith("Scene,Plot,cfl,"), rows) && any(startswith("Scene,Plot,t,"), rows)
+    @test !any(startswith("Scene,Plot,r,"), rows)
+    reset_plotter!()
+end
+
 ingroup("agent") && @testset "Reversed log axes, colours of External Series (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
@@ -2263,6 +2523,72 @@ ingroup("agent") && @testset "Reversed log axes, colours of External Series (hea
     @test !isempty(studio_export("series"; formats = [:png]))
     studio_clear_series!()
     @test isempty(manager.ui[:series][:series_colors])
+    reset_plotter!()
+end
+
+ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    figs = mktempdir()
+    set_figure_path!(figs)
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    config = SimulationConfig(create_param_dict(:N => 24, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                              create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                              reference = :exact_advection_factory)
+    launch_plotter(config)
+
+    # 1. An export whose CSV can't be written is reported as failed (the figure stays, the status line is an error)
+    manager.active_config.sources = [joinpath(mktempdir(), "gone.jl")]
+    err = try quiet(() -> studio_export("nocsv")); nothing catch e; e end
+    @test err isa ErrorException && occursin("nocsv.png", err.msg) && occursin("CSV", err.msg)
+    @test isfile(joinpath(figs, "figures", "nocsv.png")) && !isfile(joinpath(figs, "figures", "nocsv.csv"))
+    @test studio_state().status.level === :error && occursin("nocsv", studio_state().status.text)
+    manager.active_config.sources = String[]
+    @test length(studio_export("withcsv")) == 2 && studio_state().status.level !== :error   # (a warning notes code outside the sources)
+
+    # 2. A configuration PDEStudioCore refuses doesn't make the layout rebuild throw out of the observable
+    #    (a function as a parameter; an empty data cache makes the layout look at the stored runs)
+    manager.active_config.shared[:bad] = x -> x
+    empty!(manager.plot_data[])
+    failures = manager.render_failures
+    quiet(() -> (manager.triggers[:Layout][] += 1))
+    @test manager.render_failures > failures
+    @test studio_state().status.level === :error && occursin("Layout failed", studio_state().status.text)
+    empty!(manager.plot_data[])
+    files = quiet(() -> studio_export("refused"))   # (written, no raw ArgumentError after them)
+    @test isfile(joinpath(figs, "figures", "refused.png"))
+    delete!(manager.active_config.shared, :bad)
+
+    # 3. `rasterize` takes true/false or an integer factor (the drawing takes no other); anything else is an ArgumentError
+    @test_throws ArgumentError studio_export("r25"; formats = [:pdf], rasterize = 2.5)
+    @test_throws ArgumentError studio_export("r0"; formats = [:pdf], rasterize = 0)
+    @test length(studio_export("r2"; formats = [:pdf], rasterize = 2)) == 2
+
+    # 4. A name with folders and `create_savefolder`: the folder is the name, the files carry its last part
+    manager.ui[:export][:create_savefolder] = true
+    files = quiet(() -> studio_export("study/run1"))
+    manager.ui[:export][:create_savefolder] = false
+    @test relpath.(files, figs) == ["figures/study/run1/run1.png", "figures/study/run1/run1.csv"]
+
+    # 7. set_compute! / set_error_field! and their buttons show their message in the status line
+    set_compute!(false)
+    @test occursin("Computing is off", studio_state().status.text)
+    set_compute!(true)
+    @test occursin("Computing is on", studio_state().status.text)
+    manager.widgets[:compute_button].clicks[] += 1   # (Files tab)
+    @test occursin("Computing is off", studio_state().status.text)
+    manager.widgets[:compute_button].clicks[] += 1
+    set_error_field!(true)
+    @test occursin("u − u_ref is added", studio_state().status.text)
+    set_error_field!(false)
+
+    # 8. Reset Simulation without a bound configuration says so (a warning), it doesn't report a reset
+    reset_plotter!(); reset_manager!()
+    launch_plotter()
+    @test isnothing(manager.active_config)
+    quiet(() -> (manager.widgets[:reset_sim_button].clicks[] += 1))
+    @test studio_state().status.level === :warn && occursin("no configuration", lowercase(studio_state().status.text))
     reset_plotter!()
 end
 
@@ -2384,6 +2710,83 @@ ingroup("agent") && @testset "Studio features: window access, lines with compare
     studio_clear_series!()
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+
+    # 1. A dimension slider reports the time of the snapshot drawn (the one the title prints), not its grid position:
+    #    stored at t = 0 and 0.5, the slider at 0.2 draws t = 0 (u[2] = 2 + t)
+    config = SimulationConfig(create_param_dict(:N => 11, :sim_func_name => :vector_solver_1d),
+                              create_method_dict(:a => create_param_dict()), [:a]; varied = create_varied_dict(:N => [11, 21]))
+    launch_plotter(config; style = :lines)
+    r = studio_set!(:component => 2, :t => 0.2)
+    sl = only(s for s in studio_state().sliders if s.name === :t)
+    @test abs(sl.value - 0.2) < 0.01 && sl.drawn == 0.0 && sl.shown == "0.000"
+    @test r.values[:t] == 0.0 && only(c for c in studio_controls() if c.name === :t).value == 0.0
+    @test occursin("Time (T) = $(sl.shown)", studio_state().plots[1].title) && all(≈(2.0), studio_data(1).methods[:a].u)
+    @test studio_set!(:t => 0.3).values[:t] == 0.5 && all(≈(2.5), studio_data(1).methods[:a].u)
+    io = IOBuffer(); describe_studio(io)
+    @test occursin("t [slider] = 0.5 ", String(take!(io)))
+    sl = only(s for s in studio_state().sliders if s.name === :N)   # (a swept parameter: the value drawn is its value)
+    @test sl.drawn == sl.value == 11
+
+    # 5. studio_set! returns the value of every slider it was given, also one named by its widget key or (a joint
+    #    sweep) by its first parameter
+    @test studio_set!(:param_1 => 21).values == Dict{Symbol, Any}(:param_1 => 21)
+
+    # 3. With Lines, the curves keep their keys (`a##k`) and come with the legend's labels
+    studio_set!(:line_target => :N)
+    d = studio_data(1)
+    k1, k2 = Symbol("a##1"), Symbol("a##2")
+    @test Set(keys(d.methods)) == Set([k1, k2]) && d.labels == Dict(k1 => "N = 11", k2 => "N = 21")
+    @test studio_state().plots[1].labels == d.labels && Set(keys(studio_rates(1))) == Set(keys(d.labels))
+    io = IOBuffer(); describe_studio(io)
+    @test occursin("a##2 (N = 21): values", String(take!(io)))
+    studio_set!(:line_target => :methods)
+    @test studio_data(1).labels == Dict(:a => "a")
+    reset_plotter!()
+    launch_plotter(SimulationConfig(config.shared, config.methods, [:a];
+                                    varied = create_varied_dict(PDEStudioCore.joint_sweep(:N => [11, 21], :M => [1, 2])));
+                   style = :lines)
+    v = studio_set!(:N => 21).values
+    @test haskey(v, :N) && v[:N] == only(c.value for c in studio_controls() if c.name === Symbol("N&M"))
+    reset_plotter!()
+
+    # 4. External Series and insets need an open studio (they would never be drawn); clearing them works without one
+    for f in (() -> studio_add_series!("paper", [1.0, 2.0], [3.0, 4.0]), () -> studio_inset!((0.1, 0.2), (0.0, 1.0)))
+        err = try f(); "" catch e; e isa ArgumentError ? sprint(showerror, e) : "other error" end
+        @test occursin("no studio window is open", err)
+    end
+    @test isnothing(studio_clear_series!()) && isnothing(studio_clear_insets!())
+    @test (!haskey(manager.ui, :series) || isempty(manager.ui[:series][:data])) && isempty(PDEStudio._ui_insets())
+
+    # 6. Without statistics in the data the dependent field's hint (and its error) says how to get them
+    registry = deepcopy(get_stat_registry())
+    reset_stat_registry!()
+    launch_plotter(test_heat_1d(); style = :lines)
+    s0 = studio_state()
+    label = only(c for c in studio_controls() if c.name === :u_axis).label
+    @test occursin("no statistics are registered", label) && occursin("set_stat_preset!(\"hyperbolic\")", label)
+    err = try studio_set!(:x_axis => :t, :u_axis => :l1error); "" catch e; sprint(showerror, e) end
+    @test occursin("u_axis has no option :l1error", err) && occursin("No statistics are registered", err)
+    # 2. A call that fails midway leaves the studio as it was: before anything is applied (the dependent field the new
+    #    axes don't offer) and after (a slider the call doesn't free, checked after the other changes are applied)
+    @test studio_state() == s0
+    @test_throws ArgumentError studio_set!(:plot_style => :scatter_lines, :x_axis => :t, :u_axis => :l1error)
+    @test studio_state() == s0
+    studio_set!(:plot_style => :lines, :x_axis => :x, :compare_target => :r)
+    s1 = studio_state()
+    @test_throws ArgumentError studio_set!(:x_axis => :t, :r => 0.25)
+    @test studio_state() == s1
+    studio_set!(:compare_target => :none)
+    register_stat!(:mass, :time)   # (registered after the run: a new run computes it)
+    @test occursin("computed by a new run", only(c for c in studio_controls() if c.name === :u_axis).label)
+    set_stat_registry!(registry)
+    reset_plotter!()
+end
+
 ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
@@ -2428,6 +2831,96 @@ ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin
     PDEStudio.force_simulation()
     @test isempty(manager.load_failures) && studio_state().status.level !== :error
     @test !isempty(studio_export("fine"; formats = [:png]))
+    reset_plotter!()
+end
+
+ingroup("agent") && @testset "Bug hunt 2026-12-08: plot data (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    set_stat_preset!("hyperbolic")
+    nearest_idx(a, v) = argmin(abs.(a .- v))
+
+    # 1. A plot over a swept parameter and a data axis looks every run up by coordinate on its own axis: the final time
+    #    changes the time axis (T_end = 1: t ∈ [0, 1.1], T_end = 4: t ∈ [0, 4.0])
+    tcfg = SimulationConfig(create_param_dict(:cfl => 0.5, :N => 40, :T_end => 1.0, :sim_func_name => :exact_transport_1d),
+                            create_method_dict(:transport => create_param_dict()), [:transport];
+                            varied = create_varied_dict(:T_end => [1.0, 4.0]))
+    launch_plotter(tcfg; style = :lines)
+    studio_set!(:T_end => 1.0)          # (the slider position the axis leaves behind: the shorter run)
+    studio_set!(:plot_style => :heatmap_flat)
+    studio_set!(:x_axis => :T_end, :y_axis => :t, :u_axis => :Solution)
+    studio_set!(:x => 0.0)
+    pd = manager.plot_data[][:transport]
+    t1, t4 = pd.data[1].axes[2], pd.data[2].axes[2]
+    own(j, i, k) = pd.data[j].u[i, k][1]                   # (run j's value at its own points i, k)
+    ix = nearest_idx(pd.data[1].axes[1], 0.0)
+    d = studio_data(1).methods[:transport]
+    @test d.x == [1.0, 4.0]
+    @test d.y == t4                                        # (the axis of the run with the largest extent)
+    # each cell holds the value of its own run at that run's nearest time
+    @test all(k -> d.u[2, k] == own(2, ix, nearest_idx(t4, d.y[k])), eachindex(d.y))
+    inside = [d.y[k] <= last(t1) + (t1[end] - t1[end-1]) / 2 for k in eachindex(d.y)]
+    @test all(k -> d.u[1, k] == own(1, ix, nearest_idx(t1, d.y[k])), findall(inside))
+    @test all(isnan, d.u[1, .!inside]) && count(inside) < length(d.y) ÷ 2   # (beyond the run's own times: gaps)
+    k = nearest_idx(d.y, 0.5)
+    @test d.u[2, k] ≈ sin(-t4[k]) + 2 atol = 1e-6         # (the cell (T_end = 4, t ≈ 0.5): the exact solution there)
+    # runs with the same axis (space): every cell the run's own value at its own point, as before
+    studio_set!(:x_axis => :T_end, :y_axis => :x, :t => 0.5)
+    d = studio_data(1).methods[:transport]
+    xs = pd.data[1].axes[1]
+    @test d.y == xs && pd.data[2].axes[1] == xs
+    for (j, tj) in enumerate((t1, t4))
+        kt = nearest_idx(tj, 0.5)
+        @test d.u[j, :] == [own(j, i, kt) for i in eachindex(xs)]
+    end
+    reset_plotter!()
+
+    # 2. Compare: fields with a colour-mapped style: every field its own colour range and its own labelled colorbar,
+    #    whatever the coupling; other comparisons share one under the default coupling
+    set_error_field!(true)
+    config = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                              create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                              varied = create_varied_dict(:cfl => [0.5, 0.9]), reference = :exact_advection_factory)
+    launch_plotter(config; style = :heatmap)
+    studio_set!(:x_axis => :x, :y_axis => :t)
+    colorbars() = [c.content for c in PDEStudio._plot_layout().content if c.content isa PDEStudio.Makie.Colorbar]
+    data_range(i) = extrema(filter(isfinite, studio_data(i).methods[:upwind].u))
+    colorrange(i) = Tuple(first(values(manager.caches[i])).primitives[:heatmap_flat].colorrange[])
+    for link in (:fully_coupled, :colorbar_only)
+        studio_set!(:compare_link => link)
+        studio_set!(:compare_target => :fields, :compare_values => [:Solution, :reference_error])
+        @test studio_state().compare.plots == ["Solution", "u − u_ref"]
+        for i in 1:2
+            @test all(isapprox.(colorrange(i), data_range(i); rtol = 1e-5))
+        end
+        @test last(data_range(2)) < first(data_range(1))   # (the two ranges are apart: a shared one would hide one)
+        @test sort([cb.label[] for cb in colorbars()]) == sort(["Solution", "u − u_ref"])
+        studio_set!(:compare_target => :none)
+    end
+    studio_set!(:compare_link => :fully_coupled)
+    studio_set!(:compare_target => :cfl, :compare_values => :all)
+    @test length(colorbars()) == 1 && colorrange(1) == colorrange(2)
+    studio_set!(:compare_target => :none)
+    set_error_field!(false)
+    reset_plotter!()
+
+    # 3. Lines over a parameter: the title names the time of the drawn runs (series keys `transport##1`), not that of
+    #    the first run of the sweep (T_end = 1, whose times end at 1.1)
+    tcfg = SimulationConfig(create_param_dict(:cfl => 0.5, :N => 40, :T_end => 1.0, :sim_func_name => :exact_transport_1d),
+                            create_method_dict(:transport => create_param_dict()), [:transport];
+                            varied = create_varied_dict(:T_end => [1.0, 4.0], :cfl => [0.5, 0.9]))
+    launch_plotter(tcfg; style = :lines)
+    studio_set!(:T_end => 4.0, :line_target => :cfl)
+    studio_set!(:t => 3.0)
+    pd = manager.plot_data[][:transport]
+    run = pd.data[PDEStudio._build_param_indices(pd, Any[4.0, 0.5])...]   # (T_end = 4, cfl = 0.5: the first line)
+    @test pd.active_param_keys == [:T_end, :cfl] && last(run.axes[2]) > 3.0
+    kt = nearest_idx(run.axes[2], manager.widgets[:t].value[])   # (the slider's position nearest to 3)
+    @test studio_data(1).methods[Symbol("transport##1")].u == [v[1] for v in run.u[:, kt]]
+    title = studio_state().plots[1].title
+    @test occursin("= $(PDEStudio._fmt_value(run.axes[2][kt]))", title) && !occursin("cfl", lowercase(title))
     reset_plotter!()
 end
 
@@ -4600,6 +5093,67 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         PDEStudio.set_ui_opt!(:labels, :y_label, "default"); PDEStudio.set_ui_opt!(:labels, :x_label, "default")
     end
     reset_plotter!()
+end
+
+ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+
+    # 1. Colour, marker and line style of a drawn method come from its style index (as in the legend), also when an
+    #    earlier method has no data
+    cfg = test_advection_1d()
+    cfg.methods[:bogus] = create_param_dict(:scheme => "bogus")   # (its runs fail)
+    cfg.defaults = [:exact, :upwind, :bogus, :lax_wendroff]
+    as_mk(m) = Makie.scatter!(Makie.Axis(Makie.Figure()[1, 1]), [0.0], [0.0]; marker = m).marker[]   # (the converted marker)
+    as_ls(x) = x isa Makie.Linestyle ? x : Makie.to_linestyle(x)
+    for (style, prim) in ((:scatter_lines, :scatter_lines), (:scatter_colors, :scatter_colors), (:lines, :lines_1d))
+        launch_plotter(cfg; style)
+        studio_option!(:plot_style, :dashed_lines, true)
+        ui = manager.ui[:plot_style]
+        @test haskey(manager.caches[1], :lax_wendroff) && !haskey(manager.caches[1], :bogus)
+        for (m, cache) in manager.caches[1]
+            k = PDEStudio._style_index(m)
+            p = cache.primitives[prim]
+            @test Makie.to_value(p.color) == Makie.to_color(ui[:colors][k])
+            style === :lines || @test as_mk(p.marker[]) == as_mk(ui[:markers][k])
+            style === :scatter_colors || @test as_ls(p.linestyle[]) == as_ls(ui[:line_styles][k])
+        end
+    end
+
+    # 2. A log axis on a 2D particle plot masks the particles by their position, not by their value (the colour)
+    @eval Main function particles_log_mask_sim(p)
+        g = range(0.1, 1.0, length = p[:K])
+        x0 = vec([SVector(a, b) for a in g, b in g])
+        return create_sim_data([x0, x0], [[SVector(sin(2π * q[1])) for q in x0] for _ in 1:2], [0.0, 1.0], p)
+    end
+    pcfg = SimulationConfig(create_param_dict(:K => 6, :sim_func_name => :particles_log_mask_sim),
+                            create_method_dict(:a => create_param_dict()), [:a])
+    launch_plotter(pcfg; style = :particles_2d)
+    d0 = studio_data(1).methods[:a]
+    @test any(<=(0), d0.u) && all(p -> p[2] > 0, d0.points)
+    studio_option!(:y_axis_nd, :log_scale, true)
+    d1 = studio_data(1).methods[:a]
+    @test count(isnan, d1.u) == 0 && length(d1.u) == length(d0.u)   # (the values, hence the colour range, are untouched)
+    @test PDEStudio._plot_axes()[1].yscale[] == log10
+    pm, um = PDEStudio.apply_log_mask(PDEStudio._plot_axes()[1], ([[SVector(1.0, -1.0), SVector(2.0, 3.0)]], [[-5.0, 2.0]]))
+    @test all(isnan, pm[1][1]) && pm[1][2] == SVector(2.0, 3.0) && um == [[-5.0, 2.0]]   # (a particle off the log axis is left out)
+    studio_option!(:y_axis_nd, :log_scale, false)
+
+    # 3. A series without a finite point (the reference method of an error statistic) has no legend entry and no
+    #    column in the exported data
+    set_stat_preset!("hyperbolic")
+    launch_plotter(test_advection_1d(); style = :lines)
+    studio_set!(:x_axis => :cfl, :u_axis => :l1error)
+    studio_set!(:t => 1.0)
+    @test !any(isfinite, studio_data(1).methods[:exact].u) && any(isfinite, studio_data(1).methods[:upwind].u)
+    labels = last(PDEStudio._collect_legend_elements(manager.ui[:plot_style]))
+    @test "upwind" in labels && !("Exact" in labels)
+    md = read(studio_export_data(joinpath(mktempdir(), "conv.md")), String)
+    @test occursin("upwind", md) && !occursin("Exact", md)
+    csv = read(studio_export_data(joinpath(mktempdir(), "conv.csv")), String)
+    @test occursin("upwind", csv) && !occursin("Exact", csv)
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)

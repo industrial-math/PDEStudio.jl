@@ -71,9 +71,13 @@ function update_menu_safe!(menu_widget, new_options; fallbacks=Any[], force_noti
     # 3. Extract purely the values (2nd element of every tuple)
     opt_values = [opt[2] for opt in new_arr]
 
-    # 4. Resolve the target selection index
+    # 4. Resolve the target selection index: a choice of a loaded file the menu didn't offer then (`apply_options!`)
+    #    first, then the current selection, then the fallbacks
     target_idx = 1
-    if curr === :none || isnothing(curr) || curr ∉ opt_values
+    pending_idx = _pending_menu_index(menu_widget, opt_values)
+    if !isnothing(pending_idx)
+        target_idx = pending_idx
+    elseif curr === :none || isnothing(curr) || curr ∉ opt_values
         for f in fallbacks
             idx = findfirst(isequal(f), opt_values)
             if !isnothing(idx)
@@ -96,6 +100,28 @@ function update_menu_safe!(menu_widget, new_options; fallbacks=Any[], force_noti
     end
 end
 
+# Menus whose options come from the shown data (the menu chains build them): a loaded choice they don't offer waits
+# in `manager.pending_menus` for the data of the loaded configuration
+const _DATA_MENUS = (:x_axis, :y_axis, :z_axis, :u_axis, :component, :anim_target, :compare_target, :line_target)
+
+# The index of the pending loaded choice of `menu_widget` in `opt_values` (the choice is taken: no longer pending), or
+# `nothing`
+function _pending_menu_index(menu_widget, opt_values)
+    isempty(manager.pending_menus) && return nothing
+    key = findfirst(w -> w === menu_widget, manager.widgets)
+    pending = isnothing(key) ? nothing : get(manager.pending_menus, key, nothing)
+    isnothing(pending) && return nothing
+    idx = findfirst(v -> string(v) == string(first(pending)), opt_values)
+    isnothing(idx) || delete!(manager.pending_menus, key)
+    return idx
+end
+
+# Drops the loaded menu choices that the data of a newer run doesn't offer (called after its menus were built)
+function _drop_stale_menu_choices!()
+    filter!(p -> last(last(p)) >= manager.data_generation, manager.pending_menus)
+    return nothing
+end
+
 """
     apply_options!(cache::AbstractDict, option_keys::Tuple, new_options::Dict)
 
@@ -103,6 +129,9 @@ Orchestrates the massive state synchronization that occurs when a CSV preset is 
 
 1. **Persistent Update:** Unconditionally overwrites the persistent `cache` (`manager.layout_cache`, `manager.plot_cache` or `manager.exploration_cache`) with the loaded values.
 2. **Widget Synchronization:** If the corresponding Makie widget currently exists in the layout, it safely updates its observable. It uses a three-tier matching system to resolve loaded UI strings (e.g., `"Contour Filled"`) back to their functional backend `Symbol`s (e.g., `:contour_f`).
+   A choice a menu doesn't offer is added to it, except in the menus built from the shown data (axes, field,
+   component, animation, compare and line targets) of an open window that shows data: there it is kept in
+   `manager.pending_menus` until the data of the next run builds the menus, which take it if they offer it.
 """
 function apply_options!(cache::AbstractDict, option_keys::Tuple, new_options::Dict)
     isempty(new_options) && return
@@ -136,7 +165,13 @@ function apply_options!(cache::AbstractDict, option_keys::Tuple, new_options::Di
             
             # Setting `i_selected` notifies `selection` by itself (an extra notify ran every listener twice).
             if !isnothing(idx)
+                delete!(manager.pending_menus, k)
                 widget.i_selected[] = idx
+            elseif k in _DATA_MENUS && manager.is_open && !isempty(manager.plot_data[])
+                # A choice the shown data doesn't offer (a file of another configuration loaded into the window): the
+                # menu chains would build the menu from the shown data again and fall back to another entry. It waits
+                # for the data of the next run, whose menus take it if they offer it (`update_menu_safe!`).
+                manager.pending_menus[k] = (val, manager.data_generation)
             else
                 # Fallback for dynamic menus (like Axis targets) pushing new options
                 new_opts = copy(opts)
@@ -865,6 +900,18 @@ function _report(level::Symbol, msg::AbstractString)
     return nothing
 end
 
+# Writes the CSV that belongs to an export (its state and provenance). If that fails, the export is incomplete: the
+# files written so far stay, the status line is an error that names them and the reason (`manager.export_error` holds
+# it for `studio_export`). Returns whether the CSV was written.
+function _export_csv!(base_name::AbstractString, dir::AbstractString, metadata::Dict)
+    save_params_to_csv(base_name, dir, metadata) && (push!(manager.last_export, joinpath(dir, base_name * ".csv")); return true)
+    written = join(basename.(manager.last_export), ", ")
+    manager.export_error = "Export incomplete: $written written, but its CSV (the configuration) was not: " *
+                           _LAST_CSV_ERROR[]
+    _report(:error, manager.export_error)
+    return false
+end
+
 # Shortens a value for a status message.
 _short(s::AbstractString, n::Int = 40) = length(s) > n ? first(s, n - 1) * "…" : s
 
@@ -1100,18 +1147,35 @@ end
 
 # The names of the swept values (`set_value_label!`) as an editor target: `(parameter => value) => name` for the named
 # ones; the page lists every swept value (see `_editor_keys`), unnamed ones show `<empty>`
-_value_label_target() = Dict{Pair{Symbol, Any}, String}((Pair{Symbol, Any}(p, v) => n) for (p, names) in manager.value_labels
-                                                                                        for (v, n) in names)
+function _value_label_target()
+    target = Dict{Pair{Symbol, Any}, String}((Pair{Symbol, Any}(p, v) => n) for (p, names) in manager.value_labels for (v, n) in names)
+    for row in _editor_keys(:labels, :values)   # (a joint sweep's row shows its first entry: the name is stored under the tuple)
+        name = _value_label(row.first, row.second)
+        isnothing(name) || (target[row] = name)
+    end
+    return target
+end
+
+# The key under which the name of the swept value `v` of `p` is stored: for a joint sweep its tuple (as
+# `set_value_label!` is documented to take it), also when the row shows its first entry
+function _value_name_key(p::Symbol, v)
+    _is_joint_key(p) || return v
+    raw = _joint_raw(p, v)
+    return isnothing(raw) ? v : raw
+end
 
 # Names the swept value `key` (`parameter => value`, a row of Labels → Swept Values) as `set_value_label!` does; an
 # empty `name` removes its name (`default` and `<empty>` in the editor)
 function _set_value_name!(key::Pair, name::AbstractString)
     p, v = key
+    k = _value_name_key(p, v)
     if isempty(name)
         names = get(manager.value_labels, p, nothing)
-        isnothing(names) || (delete!(names, v); isempty(names) && delete!(manager.value_labels, p))
+        isnothing(names) || (delete!(names, k); delete!(names, v); isempty(names) && delete!(manager.value_labels, p))
     else
-        set_value_label!(p, v => name)
+        names = get(manager.value_labels, p, nothing)
+        isnothing(names) || k == v || delete!(names, v)   # (a name once stored under the shown entry)
+        set_value_label!(p, k => name)
     end
     return nothing
 end
@@ -1119,7 +1183,14 @@ end
 _editor_display(v) = isnothing(v) ? "none" : val2str(v)
 
 # The text the editor shows for `target[key]`.
-_editor_text(target, key) = _editor_display(target[key])
+function _editor_text(target, key)
+    v = target[key]
+    # a text that applying its shown form would change (surrounding spaces or quotes) is shown in quotes, which the
+    # parser takes off again (`_parse_editor_input`); the labels pages take their text as typed
+    (v isa AbstractString && !(valtype(target) <: AbstractString) && !isempty(v) && (strip(v) != v || (startswith(v, '"') && endswith(v, '"')) ||
+                                                                                       strip(v) == "<empty>")) && return "\"" * v * "\""
+    return _editor_display(v)
+end
 
 # Shows `s` in the editor's text box as its current (stored) value. Makie draws a displayed string that differs
 # from the stored one in the placeholder colour, so values set only through `displayed_string` looked like
@@ -1140,6 +1211,12 @@ function _invalid_ui_reason(key::Symbol, val)
     key === :color_map && !_valid_colormap(val) && return "colormap (e.g. :viridis)"
     key in (:markers, :line_styles) && !(val isa AbstractVector && !isempty(val)) &&
         return "list of $(key === :markers ? "markers" : "line styles") (at least one, e.g. [:circle, :rect])"
+    key === :line_styles && val isa AbstractVector && !all(_valid_line_style, val) &&
+        return "list of line styles (:solid, :dash, :dot, :dashdot, :dashdotdot, optionally with :dense or :loose as (:dash, :dense))"
+    key === :line_style && !_valid_line_style(val) &&
+        return "line style (:solid, :dash, :dot, :dashdot, :dashdotdot, optionally with :dense or :loose as (:dash, :dense))"
+    key in (:line_width, :marker_size) && !(val isa Real && isfinite(val) && val >= 0) &&
+        return "$(key === :line_width ? "line width" : "marker size") (a number ≥ 0)"
     key === :color_range && !(val isa Union{AbstractVector, Tuple} && (isempty(val) || (length(val) == 2 &&
                                all(v -> v isa Real && isfinite(v), val) && val[1] < val[2]))) &&
         return "colour range: [] (automatic) or [lo, hi] with lo < hi"
@@ -1147,6 +1224,8 @@ function _invalid_ui_reason(key::Symbol, val)
     key in (:x_lims, :y_lims) && !(val isa Union{AbstractVector, Tuple} && (isempty(val) || (length(val) == 2 &&
                                    all(v -> v isa Real && isfinite(v), val) && val[1] < val[2]))) &&
         return "range of the inset: [] (none) or [lo, hi] with lo < hi"
+    key === :lims && !(val isa Union{AbstractVector, Tuple} && (isempty(val) || _valid_lims(val))) &&
+        return "range of the axis: [] (automatic) or [lo, hi] with two different finite numbers"
     key === :position && !(val in keys(_INSET_ALIGN)) && return "corner of the inset: :rt, :lt, :rb or :lb"
     key === :size && !(val isa Real && 0.1 <= val <= 0.9) && return "size of the inset: a fraction of the subplot from 0.1 to 0.9"
     key === :plot && !(val isa Integer && val >= 1) && return "subplot number (1, 2, …)"
@@ -1158,6 +1237,16 @@ function _invalid_ui_reason(key::Symbol, val)
     key in (:animation_FPS, :animation_time, :dpi) && !(val isa Real && isfinite(val) && val > 0) &&
         return "$(key === :animation_FPS ? "frame rate" : key === :dpi ? "resolution" : "duration") (a positive number)"
     return nothing
+end
+# Whether Makie draws `x` as a line style (an unknown name, e.g. `:wavy`, makes every snapshot and export fail)
+function _valid_line_style(x)
+    x isa AbstractVector && isempty(x) && return false
+    try
+        Base.CoreLogging.with_logger(() -> Makie.convert_attribute(x, Makie.key"linestyle"()), Base.CoreLogging.NullLogger())
+        return true
+    catch
+        return false
+    end
 end
 _valid_ui_value(key::Symbol, val) = isnothing(_invalid_ui_reason(key, val))
 
@@ -2290,7 +2379,11 @@ function _apply_editor_input!(cat, scope, key, target, s::AbstractString, tb)
                                "Use numbers, :symbols, [vectors], (tuples) or \"text\" in quotes.")
                 return false
             end
-            reason = cat === :ui ? _invalid_ui_reason(key, val) : nothing
+            # (what the renderer can draw, e.g. a frame rate above 0, then the type the option takes, as `studio_option!`
+            # checks it)
+            reason = cat !== :ui ? nothing :
+                     something(_invalid_ui_reason(key, val),
+                               Some(_option_type_reason(key, _option_default(_ui_template_scope(scope), key, target[key]), val)))
             if !isnothing(reason)
                 _report(:warn, "'$key' was not changed: $(repr(val)) is not a valid $reason.")
                 return false
@@ -2623,6 +2716,7 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
         # (`studio_export` passes its name and formats instead of the name box and the export settings)
         request, manager.export_request = manager.export_request, nothing
         empty!(manager.last_export)
+        manager.export_error = ""
         # (stored runs that can't be shown would be missing from the figure: an export without them isn't written)
         if !isempty(manager.load_failures)
             _status!("Not exported: some stored runs can't be shown (" * _short(join(manager.load_failures, "; "), 120) *
@@ -2726,16 +2820,18 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                 
                 metadata = Dict("Save Type" => "Animation", "Timestamp" => string(Dates.now()), "Project Root" => pwd())
                 push!(manager.last_export, fname)
-                save_params_to_csv(base_name, save_path, metadata) && push!(manager.last_export, joinpath(save_path, base_name * ".csv"))
-                @info "Animation saved: $fname"
-                note = _export_code_note()
-                _status!("Animation saved: $fname" * (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                if _export_csv!(base_name, save_path, metadata)
+                    @info "Animation saved: $fname"
+                    note = _export_code_note()
+                    _status!("Animation saved: $fname" * (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                end
                 
             # --- STATIC FRAME EXPORT ---
             elseif !isempty(formats)
                 save_dir = joinpath(get_figure_path(), "figures")
                 if get(manager.ui[:export], :create_savefolder, false) === true
                     save_dir = joinpath(save_dir, base_name)
+                    base_name = basename(base_name)   # (the folder holds the path of the name, the files its last part)
                 end
 
                 for fmt in formats
@@ -2758,11 +2854,12 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                 end
                 
                 metadata = Dict("Save Type" => "Static Frame", "Timestamp" => string(Dates.now()), "Project Root" => pwd())
-                save_params_to_csv(base_name, save_dir, metadata) && push!(manager.last_export, joinpath(save_dir, base_name * ".csv"))
-                # an absolute path in the name box replaces the save folder (joinpath)
-                note = _export_code_note()
-                _status!("Exported $(basename(base_name)) ($(join(formats, ", "))) to $(dirname(joinpath(save_dir, base_name)))" *
-                         (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                if _export_csv!(base_name, save_dir, metadata)
+                    # an absolute path in the name box replaces the save folder (joinpath)
+                    note = _export_code_note()
+                    _status!("Exported $(basename(base_name)) ($(join(formats, ", "))) to $(dirname(joinpath(save_dir, base_name)))" *
+                             (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                end
                 
             else
                 _report(:warn, "No valid export formats selected (Files → Settings ›: $(join(STATIC_EXPORT_FORMATS, ", ")), " *
@@ -2799,8 +2896,11 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
     manager.listeners[:Save_Defs] = on(_ -> _save_preset_from_ui!(:visual), manager.widgets[:save_presets_button].clicks)
     manager.listeners[:Reset_Sim] = on(manager.widgets[:reset_sim_button].clicks) do _
         manager.locks[:Simulation] && return
-        reset_sim_config!()
-        _status!("Simulation reset to the bound configuration. Run Simulation to apply.", :ok)
+        if isnothing(reset_sim_config!())
+            _status!("Nothing reset: no configuration is bound (open or launch one first).", :warn)
+        else
+            _status!("Simulation reset to the bound configuration. Run Simulation to apply.", :ok)
+        end
     end
     manager.listeners[:Clear_Defs_Click] = on(manager.widgets[:clear_presets_button].clicks) do _
         set_plot_preset!()

@@ -53,7 +53,9 @@ _sorted_pairs(d) = sort!(collect(d), by = p -> string(first(p)))
 function _add_scene_rows!(rows::_CSVRows)
     # The persistent caches hold the state even when no window is open; open widgets take precedence.
     plot_opts = merge(copy(manager.plot_cache), extract_plot_options())
+    vars = _bound_variables()   # (the cache also holds slider positions of configurations shown before)
     for (k, v) in _sorted_pairs(plot_opts)
+        k in PLOT_AXIS_OPTIONS || isnothing(vars) || k in vars || continue
         add_row!(rows, "Scene", "Plot", k, v)
     end
     layout_opts = merge(copy(manager.layout_cache), extract_layout_options())
@@ -74,6 +76,16 @@ function _add_scene_rows!(rows::_CSVRows)
         isempty(names) || add_row!(rows, "Scene", "Value_Labels", k, Dict{Any, String}(names))
     end
     return rows
+end
+
+# The slider variables of the bound configuration: its swept parameters and the dimensions of the shown data (without
+# data, the allowed dimensions); `nothing` without a bound configuration
+function _bound_variables()
+    config = manager.active_config
+    isnothing(config) && return nothing
+    _, data = _get_active_sim_data(manager.plot_data[])
+    dims = isnothing(data) ? get_base_variables() : collect(Symbol, data.domain.dim_keys)
+    return Set{Symbol}([Symbol.(collect(keys(config.varied))); dims])
 end
 
 function _add_ui_rows!(rows::_CSVRows)
@@ -233,12 +245,25 @@ safe literal parser `str2val` (vectors, tuples, symbols, numbers, …). No code 
 """
 parse_csv_to_dict(filepath::AbstractString) = first(_read_csv(filepath))
 
-# The raw cell text of an entry ("<empty>" is the empty string), or `nothing`.
+# The raw cell text of an entry ("<empty>" is the empty string; a text the writer quoted is the text it was given, see
+# `_unquoted_text`), or `nothing`.
 function _raw_value(raw, cat, scope, key)
     isnothing(raw) && return nothing
     r = get(get(get(raw, string(cat), Dict()), string(scope), Dict()), string(key), nothing)
     isnothing(r) && return nothing
-    return r == "<empty>" ? "" : String(r)
+    return r == "<empty>" ? "" : _unquoted_text(String(r))
+end
+
+# A cell `val2str` wrote as a quoted literal (a text that wouldn't read back as itself: `"<empty>"`, a text with
+# `, name => `) is the text inside the quotes; any other cell, also a quoted text written by hand, stays as it is.
+function _unquoted_text(text::String)
+    startswith(text, '"') || return text
+    value = try
+        _parse_csv_value(text)
+    catch
+        return text
+    end
+    return value isa AbstractString && val2str(value) == text ? String(value) : text
 end
 
 # The `manager.ui` / MASTER_UI_DICT scope behind a UI scope name: `x_axis`, `y_axis` and `z_axis` stand for the axis
@@ -510,7 +535,7 @@ function set_compute!(on::Bool = true)
     changed = _COMPUTE[] != on
     _COMPUTE[] = on
     _sync_data_buttons!()
-    changed && haskey(manager.widgets, :status_label) &&
+    changed && haskey(manager.widgets, :status) &&
         _status!(on ? "Computing is on: Run Simulation computes missing runs." :
                       "Computing is off: Run Simulation only shows stored runs (missing ones are listed).", :ok)
     return on
@@ -734,9 +759,10 @@ structural rebuild is pending.
 function load_and_apply_csv!(filepath::AbstractString)
     @info "Loading configuration from CSV: $filepath"
     parsed, raw = _read_csv(filepath)
-    # (a file that can't be loaded leaves the note, the bound configuration and a staged file as they were; code its
-    # blueprint ran can't be undone)
+    # (the note says what this file misses; a file that can't be loaded leaves the note, the bound configuration and a
+    # staged file as they were; code its blueprint ran can't be undone)
     note = manager.source_note
+    manager.source_note = ""
     config, blueprint, included = try
         _csv_config(parsed, raw, filepath)
     catch
@@ -1123,7 +1149,7 @@ end
 # ------------------------------------------------------------------------------
 
 function _find_git_repos!(out::Vector{String}, dir::String, depth::Int, max_depth::Int)
-    isdir(joinpath(dir, ".git")) && push!(out, dir)
+    ispath(joinpath(dir, ".git")) && push!(out, dir)   # (a folder, or a file in a worktree or submodule)
     depth >= max_depth && return out
     entries = try
         readdir(dir)
@@ -1142,12 +1168,20 @@ end
     get_all_git_infos(start_path::String = "."; max_depth = 3)
 
 Searches the filesystem below `start_path` (at most `max_depth` levels, skipping hidden, `build`, `node_modules` and
-`docs` folders) for local Git repositories. Returns the commit hash, summary, total commit count and whether the
+`docs` folders) and the repository around it, if any, for local Git repositories (a `.git` folder or file). Returns the commit hash, summary, total commit count and whether the
 working tree has uncommitted changes to tracked files (`git_dirty`; untracked files don't count) of each for research reproducibility tracking.
 """
 function get_all_git_infos(start_path::String = "."; max_depth::Int = 3)
     git_infos = Dict{String, Dict{String, Any}}()
-    for root in _find_git_repos!(String[], abspath(start_path), 0, max_depth)
+    start = abspath(start_path)
+    roots = _find_git_repos!(String[], start, 0, max_depth)
+    # the repository around the start folder (Julia runs in a subfolder of it)
+    dir = start
+    while !ispath(joinpath(dir, ".git")) && dirname(dir) != dir
+        dir = dirname(dir)
+    end
+    ispath(joinpath(dir, ".git")) && !(dir in roots) && pushfirst!(roots, dir)
+    for root in roots
         try
             repo = LibGit2.GitRepo(root)
             commit = LibGit2.peel(LibGit2.GitCommit, LibGit2.head(repo))
@@ -1423,9 +1457,13 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
         return true
     catch e
         @error "CSV Save Failed" exception=(e, catch_backtrace())
+        _LAST_CSV_ERROR[] = sprint(showerror, e)
         return false
     end
 end
+
+# Why the last `save_params_to_csv` failed (for the status line of an export).
+const _LAST_CSV_ERROR = Ref("")
 
 """
     save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString)

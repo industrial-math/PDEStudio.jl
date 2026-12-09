@@ -388,19 +388,19 @@ An absolute path or one with folders (`"mixture/profiles"`) places the files the
 [`studio_snapshot`](@ref) (a PNG of what the window shows), the export draws the figure anew at the export
 resolution. `dpi` (PNG/JPEG and animations), `fps` and `duration` (animations, in seconds) replace the export
 settings for this export, and so does `rasterize`: `true` draws the plots (heatmaps, lines, contours, …) as images
-inside vector formats (PDF/SVG: much smaller files for fine grids; the text and axes stay vectors), a number sets the
+inside vector formats (PDF/SVG: much smaller files for fine grids; the text and axes stay vectors), an integer sets the
 resolution factor of those images (`rasterize = 3`), `false` draws everything as vectors (Files → Settings →
 Rasterization). A failed export throws an `ErrorException` with the status line.
 
 ```julia
-studio_export("profiles")                          # profiles.png, profiles.pdf, profiles.csv
+studio_export("profiles")                          # profiles.png and profiles.csv (the default settings)
 studio_export("profiles"; formats = [:svg])
 studio_export("density"; formats = [:pdf], rasterize = true)   # a heatmap of a fine grid: a small PDF
 studio_set!(:anim_target => :t); studio_export("evolution.mp4"; fps = 24, duration = 5)
 ```
 """
 function studio_export(name::AbstractString = "plot_export"; formats = nothing, dpi = nothing, fps = nothing,
-                       duration = nothing, rasterize::Union{Nothing, Bool, Integer} = nothing)
+                       duration = nothing, rasterize = nothing)
     _studio_window()
     isempty(_plot_axes()) && throw(ArgumentError("nothing is plotted yet: run a simulation first (`studio_press!(:run)`)"))
     ext = lowercase(lstrip(splitext(name)[2], '.'))
@@ -419,6 +419,8 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
                                             join("." .* ANIMATION_EXPORT_FORMATS, ", ") * ")"))
     end
     settings = manager.ui[:export]
+    (isnothing(rasterize) || rasterize isa Bool || rasterize isa Integer) ||
+        throw(ArgumentError("studio_export: rasterize = $(repr(rasterize)): true, false or an integer resolution factor ≥ 1"))
     raster = rasterize isa Integer && !(rasterize isa Bool) ?
              (rasterize >= 1 || throw(ArgumentError("studio_export: rasterize = $rasterize: a resolution factor ≥ 1, or true/false"));
               [:rasterization_enabled => true, :rasterization_quality => Int(rasterize)]) :
@@ -435,6 +437,7 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
         for (k, v) in saved; settings[k] = v; end
     end
     isempty(manager.last_export) && throw(ErrorException("studio_export: nothing was exported: " * _status_text()))
+    isempty(manager.export_error) || throw(ErrorException("studio_export: " * manager.export_error))
     return copy(manager.last_export)
 end
 
@@ -564,9 +567,16 @@ _numbers(x) = ()
 What the studio shows, as data (the same as [`describe_studio`](@ref) prints): the status line, the bound
 configuration (solver, methods, swept parameters), the plot style and the variables on the axes, the comparison,
 the sliders, and per subplot its title, axis labels, shown limits (and 3D camera angles in degrees) and the range of
-the plotted values per method; with `set_compute!(false)` the runs that are missing (`missing_runs`). Use it to check
+the plotted values per method (`value_ranges`, by the keys of [`studio_data`](@ref); `labels`: the legend's name of
+each); with `set_compute!(false)` the runs that are missing (`missing_runs`). Use it to check
 the result of an action; [`studio_data`](@ref) gives the plotted
 numbers themselves.
+
+Each slider is `(name, value, drawn, shown, range)`: `value` is the slider position, `drawn` the value of the data
+drawn there and `shown` its text. A dimension slider (e.g. `:t`) has 100 evenly spaced positions, and the plots draw
+the stored snapshot (or grid line) nearest to it, so `drawn` is the time (or coordinate) of that snapshot, the value the
+title prints: with data stored at t = 0, 0.5, 1 the slider at 0.303 draws t = 0.5. For a swept parameter `drawn` is
+`value`.
 """
 function studio_state()
     fig = _studio_window()
@@ -609,17 +619,34 @@ function _slider_state(key)
     vals = _param_values(key)
     # (a non-numeric sweep runs over the indices of its values: report the value, as `studio_set!` takes it)
     value = !isnothing(vals) && !_is_numeric_sweep(vals) ? vals[clamp(round(Int, raw), 1, length(vals))] : raw
-    shown = startswith(String(key), "param_") ? _slider_value_text(key, raw) : _fmt_value(raw)
+    is_param = startswith(String(key), "param_")
+    drawn = is_param ? value : _slider_drawn(key, raw)
+    shown = is_param ? _slider_value_text(key, raw) : _fmt_value(drawn)
     choices = _slider_choices(key)
-    return (name = name, value = value, shown = shown, range = (first(choices), last(choices), length(choices)))
+    return (name = name, value = value, drawn = drawn, shown = shown, range = (first(choices), last(choices), length(choices)))
+end
+
+# The coordinate of the data drawn at the position `v` of the slider of the dimension `key` (e.g. the time of the
+# snapshot drawn: each dataset shows its snapshot / grid line nearest to the slider), the value the title prints (see
+# `_drawn_value`, `_drawn_dataset`); `v` itself without data
+function _slider_drawn(key, v)
+    data = manager.plot_data[]
+    isempty(data) && return v
+    w, rev = manager.widgets, manager.reverse_map
+    sel_vals = Any[(k = get(rev, n, n); haskey(w, k) ? w[k].value[] : _fallback_selector_value(n)) for n in manager.plot_vars]
+    sim = _drawn_dataset(data, manager.methods[], sel_vals)
+    isnothing(sim) && (sim = _get_first_valid(_primary_sweep(data)))
+    return _drawn_value(sim, key, v)
 end
 
 function _plot_state(i, ax)
     caches = get(manager.caches, i, Dict{Symbol, AbstractPlotCache}())
     ranges = Dict{Symbol, Any}(m => _finite_range(c.obs_u[]) for (m, c) in caches)
+    labels = Dict{Symbol, String}(m => frontend_key(m) for m in keys(caches))   # (what the legend calls them)
     return merge(_axis_view(i, ax),
                  (title = get(manager.title_texts, objectid(ax), replace(string(ax.title[]), "\n" => " ")), xlabel = string(ax.xlabel[]), ylabel = string(ax.ylabel[]),
-                  zlabel = ax isa Axis3 ? string(ax.zlabel[]) : nothing, is_3d = ax isa Axis3, value_ranges = ranges))
+                  zlabel = ax isa Axis3 ? string(ax.zlabel[]) : nothing, is_3d = ax isa Axis3, value_ranges = ranges,
+                  labels = labels))
 end
 
 """
@@ -658,12 +685,12 @@ function describe_studio(io::IO = stdout)
                          "x ∈ $(_fmt_lims(p.xlims)), y ∈ $(_fmt_lims(p.ylims))"
         println(io, "  plot $(p.plot): \"$(p.title)\" [$(p.xlabel) | $(p.ylabel)$(p.is_3d ? " | " * p.zlabel : "")] $lims")
         for (m, r) in sort!(collect(p.value_ranges), by = first)
-            println(io, "    $m: values ", isnothing(r) ? "none" : _fmt_lims(r))
+            println(io, "    ", _curve_name(m, p.labels), ": values ", isnothing(r) ? "none" : _fmt_lims(r))
         end
         # (over a swept parameter, e.g. errors over N: the local log-log slopes, i.e. the observed orders)
         if !isnothing(s.config) && (haskey(s.config.swept, a.x) || _is_joint_key(a.x))
             for (m, sl) in sort!(collect(studio_rates(p.plot)), by = first)
-                isempty(sl) || println(io, "    $m: log-log slopes ", join(_md_num.(sl), ", "))
+                isempty(sl) || println(io, "    ", _curve_name(m, p.labels), ": log-log slopes ", join(_md_num.(sl), ", "))
             end
         end
         if length(p.value_ranges) == 1 && length(s.drawn_methods) > 1 && :method_index in get(STYLE_DEPENDENCIES, _base_style(s.style), Symbol[])
@@ -679,6 +706,10 @@ function describe_studio(io::IO = stdout)
     end
     return nothing
 end
+
+# A curve in the text of `describe_studio`: its key, and the legend's label when that says something else (the lines
+# of *Lines*: `explicit##2 (explicit, R = 0.6)`)
+_curve_name(m, labels) = (l = get(labels, m, string(m)); l == string(m) ? string(m) : "$m ($l)")
 
 function _slider_choice_text(vals)
     length(vals) <= 12 && return join((v isa Real ? _fmt_value(v) : repr(v) for v in vals), ", ")
@@ -725,7 +756,9 @@ choices, label, applies)`, where `kind` is `:slider` (choices: the slider values
 the active ones, in drawing order), `:values` (`compare_values`, `line_values`: the values a comparison or the lines
 show, `"all"` or a list) or
 `:button`, and `applies` the button that applies a change (`studio_set!`
-presses it for you). Sliders are named by their parameter or dimension (e.g. `:N`, `:t`).
+presses it for you). Sliders are named by their parameter or dimension (e.g. `:N`, `:t`); the value of a dimension
+slider is the time or coordinate of the data drawn (the stored snapshot nearest to the slider position, as the title
+prints it; see [`studio_state`](@ref) for the slider position).
 """
 function studio_controls()
     _studio_window()
@@ -759,8 +792,11 @@ function studio_controls()
                                      label = "active methods, in drawing order", applies = :run))
     for key in _shown_sliders()
         st = _slider_state(key)
-        push!(out, (name = st.name, kind = :slider, value = st.value, choices = _slider_choices(key),
-                    label = startswith(String(key), "param_") ? "swept parameter (shown: $(st.shown))" : "dimension",
+        # (a dimension: the coordinate of the data drawn, nearest to the slider position, as the title prints it)
+        label = startswith(String(key), "param_") ? "swept parameter (shown: $(st.shown))" :
+                isequal(st.drawn, st.value) ? "dimension" :
+                "dimension (the data drawn, nearest to the slider at $(_fmt_value(st.value)))"
+        push!(out, (name = st.name, kind = :slider, value = st.drawn, choices = _slider_choices(key), label = label,
                     applies = :none))
     end
     for (name, (key, label)) in pairs(_STUDIO_BUTTONS)
@@ -809,14 +845,20 @@ layout and comparison, the axes (x, y, z, then the dependent field, whose statis
 sliders after the rest is applied: a slider that a change frees (e.g. the former compare target) can be set in the
 same call (with `apply = false` it is still disabled then, and the call throws), and a slider the same call puts on a
 plot axis or into the comparison is left as it is (the status line names it). Every name is checked before anything
-is set; an invalid name or value throws an `ArgumentError` that lists the valid ones. Returns `(values, status)`: the
-value each control has now and the status line.
+is set; an invalid name or value throws an `ArgumentError` that lists the valid ones, and leaves the studio as it was
+before the call (a value found invalid only after earlier controls were set, e.g. a dependent field the new axes don't
+offer, returns those controls to their former values). Returns `(values, status)`: the
+value each control has now (for a dimension slider the time or coordinate of the data drawn, the stored snapshot
+nearest to the slider, as in [`studio_controls`](@ref)) and the status line.
 
 Statistics are dependent fields (`:u_axis`) over the dimensions they keep or over swept parameters, in a 1D grid style
-(particle data is converted): an error over time is `studio_set!(:plot_style => :lines, :x_axis => :t, :u_axis =>
-:l1error)`, over a swept parameter `studio_set!(:x_axis => :N, :u_axis => :l1error)`. The latter takes each run at its
-stored time nearest to the `:t` slider (runs with other time steps can differ there; for convergence studies use a
-common output time or a statistic of the final state). For lines with markers use `:plot_style => :scatter_lines`.
+(particle data is converted). They are computed by the run for the statistics registered before it: call
+`set_stat_preset!("hyperbolic")` (errors, mass, norms) or `register_stat!` first, then run (`launch_plotter` or
+`studio_press!(:run)`); without statistics, the solution is the only dependent field. Then an error over time is
+`studio_set!(:plot_style => :lines, :x_axis => :t, :u_axis => :l1error)`, over a swept parameter
+`studio_set!(:x_axis => :N, :u_axis => :l1error)`. The latter takes each run at its stored time nearest to the `:t`
+slider (runs with other time steps can differ there; for convergence studies use a common output time or a statistic
+of the final state). For lines with markers use `:plot_style => :scatter_lines`.
 
 ```julia
 studio_set!(:plot_style => :heatmap, :x_axis => :x, :y_axis => :t)
@@ -844,26 +886,34 @@ function studio_set!(changes::Pair...; apply::Bool = true)
     if !any(n -> n in (:methods, :plot_style), names)
         foreach(((n, v),) -> enabled[n] && _slider_target(n, _slider_key(n), v), sliders)
     end
-    for (n, value) in ordered
-        _control_rank(n) == _SLIDER_RANK && continue
-        push!(steps, _set_control!(n, value))
-    end
+    # (a value that turns out invalid on the way, e.g. a menu value or a slider freed by the call, throws after earlier
+    # controls were set and maybe applied: then the controls return to their state before the call)
+    saved = _controls_snapshot()
     pressed = nothing
-    if apply && !isempty(sliders)
-        pressed = _apply_steps!(steps)
-        empty!(steps)
-    end
     skipped = Symbol[]   # sliders this call put on a plot axis or into the comparison: left as they are
-    for (n, value) in sliders
-        if apply && enabled[n] && !_slider_enabled(n)
-            push!(skipped, n)
-            continue
+    try
+        for (n, value) in ordered
+            _control_rank(n) == _SLIDER_RANK && continue
+            push!(steps, _set_control!(n, value))
         end
-        push!(steps, _set_control!(n, value))
-    end
-    if apply
-        last_press = _apply_steps!(steps)
-        isnothing(last_press) || (pressed = last_press)
+        if apply && !isempty(sliders)
+            pressed = _apply_steps!(steps)
+            empty!(steps)
+        end
+        for (n, value) in sliders
+            if apply && enabled[n] && !_slider_enabled(n)
+                push!(skipped, n)
+                continue
+            end
+            push!(steps, _set_control!(n, value))
+        end
+        if apply
+            last_press = _apply_steps!(steps)
+            isnothing(last_press) || (pressed = last_press)
+        end
+    catch
+        _restore_controls!(saved, !isnothing(pressed))
+        rethrow()
     end
     note = isempty(skipped) ? "" : "; not set: $(join(repr.(skipped), ", ")) (disabled by this call: a plot axis, the " *
                                     "compare target, or not kept by the dependent field)"
@@ -879,8 +929,76 @@ function studio_set!(changes::Pair...; apply::Bool = true)
         manager.widgets[:status][], manager.widgets[:status_color][] = reported
         isempty(note) || (manager.widgets[:status][] = rstrip(manager.widgets[:status][], '.') * note * ".")
     end
-    now = Dict{Symbol, Any}(c.name => c.value for c in studio_controls() if c.name in names)
-    return (values = now, status = _status_text())
+    return (values = _control_values(names), status = _status_text())
+end
+
+# The value of each control in `names`, under the name given (a slider also by its widget key, `:param_1`, or a joint
+# sweep by its first parameter; also a slider that is disabled now, which `studio_controls` doesn't list)
+function _control_values(names)
+    controls = studio_controls()
+    now = Dict{Symbol, Any}()
+    for n in names
+        key = _control_rank(n) == _SLIDER_RANK ? _slider_key(n) : nothing
+        if isnothing(key)
+            i = findfirst(c -> c.name === n, controls)
+            isnothing(i) || (now[n] = controls[i].value)
+        else
+            now[n] = _slider_state(key).drawn
+        end
+    end
+    return now
+end
+
+# The controls `studio_set!` changes, as they are now (see `_restore_controls!`)
+function _controls_snapshot()
+    w = manager.widgets
+    config = manager.active_config
+    return (style = _public_style(w[:plot_style].selection[]),
+            methods = isnothing(config) ? nothing : copy(config.defaults),
+            menus = [k => w[k].selection[] for k in sort!(collect(keys(_MENU_LABELS)), by = _control_rank) if haskey(w, k)],
+            boxes = [k => w[k].selection[] for k in [collect(keys(_NUMBER_LABELS)); collect(keys(_VALUES_CONTROLS))] if haskey(w, k)],
+            sliders = [k => w[k].value[] for k in _slider_keys() if haskey(w, k) && w[k] isa Makie.Slider],
+            flags = [k => manager.flags[k][] for k in (:Simulation, :Layout, :Plot)],
+            status = (w[:status][], w[:status_color][]))
+end
+
+# Returns the controls to the state `saved` (`_controls_snapshot`) after a `studio_set!` that failed midway: in the order
+# they depend on each other, and, if the call has pressed a button, applied again (drawn as before the call when
+# nothing was pending then), with the pending changes and the status line of before. Never throws (the call's own error
+# is the one to report).
+function _restore_controls!(saved, pressed::Bool)
+    w = manager.widgets
+    try
+        config = manager.active_config
+        if !isnothing(config) && !isnothing(saved.methods) && config.defaults != saved.methods
+            config.defaults = copy(saved.methods)
+            manager.flags[:Simulation][] = true
+        end
+        _public_style(w[:plot_style].selection[]) === saved.style || _set_public_style!(w[:plot_style], saved.style)
+        for (k, v) in saved.menus
+            i = findfirst(o -> isequal(o[2], v), w[k].options[])
+            isnothing(i) || w[k].i_selected[] == i || (w[k].i_selected[] = i)
+        end
+        for (k, v) in saved.boxes
+            w[k] isa NumberBox ? _set_number!(w[k], v) : _set_values_text!(w[k], v)
+        end
+        if pressed
+            f = manager.flags
+            button = f[:Simulation][] ? :run : f[:Layout][] ? :apply_layout : f[:Plot][] ? :update_plot : nothing
+            isnothing(button) || _press!(button)
+        end
+        for (k, v) in saved.sliders
+            isequal(w[k].value[], v) || set_close_to!(w[k], v)
+        end
+        for (k, v) in saved.flags
+            manager.flags[k][] == v || (manager.flags[k][] = v)
+        end
+        w[:status][], w[:status_color][] = saved.status
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "studio_set!: the controls could not be restored after the error" exception = e
+    end
+    return nothing
 end
 
 # Throws the error `studio_set!` gives for a name that is no control (before anything is set)
@@ -1013,13 +1131,24 @@ function _set_menu_control!(name, menu, value)
 end
 
 # The statistics of the data the dependent field doesn't offer with the current axes (or only `stat`), and how to get
-# them: statistics are fields over the dimensions they keep and over swept parameters, plotted with a grid style
+# them: statistics are fields over the dimensions they keep and over swept parameters, plotted with a grid style; for
+# data without statistics, how to compute them
 function _statistics_hint(stat = nothing)
     data = manager.plot_data[]
     isempty(data) && return ""
     pd = _primary_sweep(data)
     sim = _get_first_valid(pd)
     isnothing(sim) && return ""
+    # (no statistics in the data: they are computed by a run, for the statistics registered before it)
+    if all(==(:Solution), keys(sim.stats))
+        registered = sort!(Symbol[k for k in keys(get_stat_registry()) if k !== :Solution])
+        isempty(registered) &&
+            return "no statistics are registered, so the solution is the only dependent field: register some before " *
+                   "the run that computes them, e.g. set_stat_preset!(\"hyperbolic\") (errors, mass, norms) or " *
+                   "register_stat!, then studio_press!(:run)"
+        return "the data has no statistics: the registered ones ($(_short(join(repr.(registered), ", "), 120))) are " *
+               "computed by a new run, studio_press!(:run)"
+    end
     offered = Set(o[2] for o in manager.widgets[:u_axis].options[])
     params = Symbol.(pd.active_param_keys)
     kept(k) = PDEStudioCore.get_kept_dims(k, sim.domain)
@@ -1189,7 +1318,11 @@ end
 The numbers subplot `plot` draws, per method: `(plot, variables, methods)` where `variables` names what the axes
 show (`x`, `y`, `z`, the dependent field `u` and its component) and `methods[m]` holds the drawn coordinates and
 values of method `m` (`x`, `y`, `z`, `u` for grid data, `points` and `u` for particles), as plotted (after the
-display resolution). Use it to compute with what is shown instead of reading it from an image.
+display resolution). Use it to compute with what is shown instead of reading it from an image. `labels[m]` is what
+the legend calls curve `m`: with *Lines* over time or a swept parameter (`:line_target`) the curves are keyed
+`Symbol("method##k")`, method `method` at the `k`-th value of the lines (e.g. `Symbol("explicit##2")`, labelled
+`"explicit, R = 0.6"`), and [`studio_rates`](@ref), [`studio_state`](@ref) and [`describe_studio`](@ref) use the same
+keys.
 """
 function studio_data(plot::Integer = 1)
     n = length(_plot_axes())
@@ -1202,7 +1335,7 @@ function studio_data(plot::Integer = 1)
             (points = deepcopy(c.obs_pts[]), u = deepcopy(c.obs_u[]))
     end
     a = studio_state().axes
-    return (plot = plot, variables = a, methods = data)
+    return (plot = plot, variables = a, methods = data, labels = Dict{Symbol, String}(m => frontend_key(m) for m in keys(data)))
 end
 
 """
@@ -1212,7 +1345,8 @@ The local slopes of the curves of 1D subplot `plot` on log-log axes, per method 
 `Δlog u / Δlog x` between the `k`-th and the `k+1`-th point in the order of `x`. For an error over a swept grid size
 `N` the observed order of convergence is `-slope`; over a step size `h` it is the slope. Pairs with a value or
 coordinate that isn't positive and finite give `NaN`. [`describe_studio`](@ref) lists them when the x axis is a swept
-parameter; [`studio_export_data`](@ref) writes them with the plotted numbers.
+parameter; [`studio_export_data`](@ref) writes them with the plotted numbers. The keys are those of
+[`studio_data`](@ref) (with *Lines*: `Symbol("method##k")`), whose `labels` give the legend's name of each.
 """
 function studio_rates(plot::Integer = 1)
     out = Dict{Symbol, Vector{Float64}}()
@@ -1261,7 +1395,10 @@ function studio_export_data(path::AbstractString; plot = :all)
     md || println(io, "plot,title,series,x,u,slope")
     for p in plots
         curves = [(m, _curve_points(c)) for (m, c) in studio_data(p).methods]
-        curves = sort!([(m, xu) for (m, xu) in curves if !isnothing(xu)], by = c -> something(_style_index(c[1]), typemax(Int)))
+        # (a series without a finite point, e.g. the reference method of an error statistic, draws nothing: left out)
+        drawn((x, u)) = any(i -> isfinite(x[i]) && isfinite(u[i]), eachindex(x))
+        curves = sort!([(m, xu) for (m, xu) in curves if !isnothing(xu) && drawn(xu)],
+                       by = c -> something(_style_index(c[1]), typemax(Int)))
         title = states[p].title
         if !md
             for (m, (x, u)) in curves, (k, s) in enumerate([NaN; _loglog_slopes(x, u)])
@@ -1313,8 +1450,11 @@ and which presets and exports save. The same label again replaces the series; ad
 replaces all of them. In the window, a plain CSV file with two numeric columns loads the same way, named after the
 file (*Load*, or drop it): one point per line, its first two numbers, separated by a comma, a semicolon, a tab or
 spaces (a decimal comma with a semicolon or tab); quotes and a header line are skipped. Returns the number of series.
+Without an open studio `studio_add_series!` throws an `ArgumentError` (the series belong to the axes it shows);
+`studio_clear_series!` works without one.
 """
 function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y::AbstractVector{<:Real}; color = nothing)
+    _studio_window()   # (the series belong to the axes shown: without a studio they would never be drawn)
     length(x) == length(y) || throw(ArgumentError("studio_add_series!: x has $(length(x)) values, y $(length(y))"))
     isempty(x) && throw(ArgumentError("studio_add_series!: no points"))
     all(v -> isfinite(v), x) && all(v -> isfinite(v), y) || throw(ArgumentError("studio_add_series!: the points must be finite numbers"))
@@ -1361,6 +1501,7 @@ The insets stay until `studio_clear_insets!()`. Returns the number of insets. Th
 named options `x_lims`, `y_lims`, `position`, `size`, `plot`; `more_insets` lists further ones as
 `(x_lo, x_hi, y_lo, y_hi)`, optionally followed by the corner, size and subplot. `studio_inset!` appends to that list
 (and shows the page's insets, `visible`); `studio_clear_insets!()` empties it and the first inset's ranges.
+`studio_inset!` needs an open studio (it throws an `ArgumentError` otherwise); `studio_clear_insets!` works without one.
 
 ```julia
 studio_inset!((0.45, 0.6), (0.9, 1.6); position = :lt)
@@ -1368,6 +1509,7 @@ studio_export("riemann_with_contact")
 ```
 """
 function studio_inset!(xlims, ylims; plot::Integer = 1, position::Symbol = :rt, size::Real = 0.4)
+    _studio_window()
     ok(l) = length(l) == 2 && all(v -> v isa Real && isfinite(v), l) && l[1] < l[2]
     ok(xlims) && ok(ylims) || throw(ArgumentError("studio_inset!: xlims and ylims are (lo, hi) with lo < hi"))
     position in keys(_INSET_ALIGN) || throw(ArgumentError("position = $(repr(position)): one of :rt, :lt, :rb, :lb"))

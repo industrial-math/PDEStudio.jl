@@ -6,6 +6,10 @@ What has changed since the last release. Released versions are described in the
 ## Unreleased
 
 ### New
+- **Scripting API:** the slider entries of `studio_state()` have the field `drawn` (the time or coordinate of the
+  data drawn; `value` stays the slider position), and `studio_data(p)` and the plots of `studio_state()` have `labels`
+  (curve key => legend label), so the curves of *Lines* (`Symbol("explicit##2")`) can be told apart;
+  `describe_studio` prints the label next to the key.
 - **Colours of External Series:** `studio_add_series!(label, x, y; color = …)` and the option `series_colors` of *UI →
   External Series* (`label => colour or method name`) give a series its own colour, or the colour of a method (e.g.
   the Euler limit in the colour of the kinetic method it belongs to). Series without one continue the methods' colours
@@ -72,6 +76,39 @@ What has changed since the last release. Released versions are described in the
   statistics (`statistics`), and loading it warns about those the session doesn't register.
 
 ### Fixed
+- **Bug hunt of 2026-12-08** (and the open findings of the review of 2026-12-06):
+  - **Loading and binding:** an export loaded into a studio that shows another configuration keeps its axes, field,
+    compare and line targets and slider values (they wait for the data of its run; before, a heatmap over x–y came
+    back over x–t). Binding a configuration with another setup into an open window gives its default view (it showed a
+    swept parameter on the x axis). The note of a loaded export no longer sticks to, and piles up in, later CSV loads.
+    Labels and text options the writer quotes (`"<empty>"`, text with `, name => `) load back without the quotes.
+    Exports no longer write slider rows of a configuration shown before.
+  - **Exports:** an export whose CSV can't be written (a missing source file, a blueprint folder conflict) is reported
+    as failed: the status line is an error naming the files written and the reason, and `studio_export` throws. A
+    configuration PDEStudioCore refuses no longer makes layout rebuilds throw out of their callbacks; the status line
+    reports it. `studio_export(; rasterize = 2.5)` is an `ArgumentError` (integer factors only). `create_savefolder`
+    with a name that contains folders no longer nests the path twice. Exports record the Git repository around the
+    working folder, and `.git` files (worktrees, submodules). `set_compute!`, `set_error_field!` and their Files-tab
+    buttons show their status message; *Reset Simulation* without a bound configuration says so.
+  - **Scripting API:** for dimension sliders, `studio_state`, `studio_controls`, `describe_studio` and the values
+    `studio_set!` returns report the time or coordinate of the data drawn (the stored snapshot nearest to the slider,
+    as the title prints it), not the slider position. A `studio_set!` call that throws leaves the controls as they
+    were before it, and returns a value for every name given (also `:param_1` and the first parameter of a joint
+    sweep). `studio_add_series!` and `studio_inset!` throw without an open studio. The statistics examples name
+    `set_stat_preset!`, and the dependent field's hint and error say when no statistics are registered.
+  - **Plots:** a 2D plot over a swept parameter and a data axis draws every run at its own coordinates (the axis of
+    the widest run, gaps beyond a run's own extent) instead of laying all runs out, index by index, on the axis of
+    one run. *Compare: fields* with colour-mapped styles gives every subplot its own colour range and labelled
+    colorbar, whatever the coupling. With *Lines* over a swept parameter the title shows the time of the drawn runs.
+    Markers and dashed line styles of the 1D styles match the legend when an earlier method has no data. A log y
+    axis on a 2D particle plot masks particles by their position, not by their value. A series without any finite
+    point (the reference method of an error statistic) gets no legend entry and is left out of `studio_export_data`.
+  - **Options and editors:** axis `lims` must be `[]` or two different finite numbers; resetting them restores
+    automatic limits at once, and manual limits keep a reversed axis reversed. Unknown line styles and invalid line
+    widths or marker sizes are refused with a reason instead of breaking every snapshot and export. `markers` and the
+    contour `labels` take effect without *Update Plot*. The UI tab refuses values of the wrong type for an option, as
+    `studio_option!` does. *Labels → Swept Values* of a joint sweep shows, names and removes the name under the
+    sweep's tuple. Texts with surrounding quotes or spaces keep their value when their shown text is applied again.
 - **Axis labels of 2D heatmaps and contours** sit as close to the tick labels as those of the 1D plots (a gap of 15
   instead of 40): the 2D/3D axis pages (`x_axis_nd`, `y_axis_nd`) used the distance of the 3D axes for both. Their
   `label_offset` is now the gap of the 2D axes, the new `label_offset_3d` (default 40) the distance of the labels from

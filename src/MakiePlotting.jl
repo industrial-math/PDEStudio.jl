@@ -526,6 +526,7 @@ function _reset_config_view!()
     empty!(manager.plot_cache)
     empty!(manager.slider_cache)
     empty!(manager.pending_sliders)
+    empty!(manager.pending_menus)
     manager.exploration_cache = Dict{Symbol, Any}(:anim_target => :none, :component => 1)
     manager.layout_cache[:compare_target] = :none
     manager.compare_state = (:none, nothing, String[], Any[])
@@ -560,10 +561,18 @@ function _reset_open_view!()
     for k in [[Symbol("param_", i) for i in 1:manager.max_params]; get_base_variables()]
         haskey(w, k) && w[k].range[] != [0.0] && (w[k].range[] = [0.0])
     end
-    for k in (:x_axis, :y_axis, :z_axis, :u_axis, :anim_target)
-        haskey(w, k) || continue
-        w[k].options[] = Any[menu_opt(:none)]
-        w[k].i_selected[] = 1
+    # (under the lock of Chain A: it would refill the menus from the old data when their options change, and the
+    # first entry of the refilled menu, e.g. a swept parameter, would be chosen)
+    held = manager.locks[:Menu_A]
+    manager.locks[:Menu_A] = true
+    try
+        for k in (:x_axis, :y_axis, :z_axis, :u_axis, :anim_target)
+            haskey(w, k) || continue
+            w[k].options[] = Any[menu_opt(:none)]
+            w[k].i_selected[] = 1
+        end
+    finally
+        manager.locks[:Menu_A] = held
     end
     if haskey(w, :component)
         w[:component].options[] = Any[(frontend_key(:component_1), 1)]
@@ -648,7 +657,14 @@ function setup_plot_window!(master_fig::Figure, plot_layout::GridLayout)
 
     manager.listeners[:Layout] = on(manager.triggers[:Layout]) do _
         @with_lock :Layout begin
-            _handle_layout_trigger!(rebuild_plot_layout!)
+            try
+                _handle_layout_trigger!(rebuild_plot_layout!)
+            catch e
+                # (like the plot step: e.g. a configuration PDEStudioCore refuses; the studio stays usable)
+                @error "Rebuilding the layout failed." exception = (e, catch_backtrace())
+                manager.render_failures += 1
+                _status!("Layout failed: $(_short(rstrip(first(split(sprint(showerror, e), '\n')), '.'), 90))", :error)
+            end
         end
         manager.flags[:Plot][] = false
         manager.triggers[:Plot][] += 1
@@ -769,7 +785,14 @@ function setup_render_lift!(master_fig::Figure, plot_layout::GridLayout, ::Val{T
     manager.listeners[:PlotData] = on(manager.triggers[:PlotData]) do _
         local success = false
         @with_lock :PlotData begin
-            success = _handle_data_trigger!(Val(T), axes, num_plots, compare_labels, x_sel, y_sel, z_sel, u_sel, c_sel, selector_obs, _build_param_indices, _mutate_compare_vals)
+            try
+                success = _handle_data_trigger!(Val(T), axes, num_plots, compare_labels, x_sel, y_sel, z_sel, u_sel, c_sel, selector_obs, _build_param_indices, _mutate_compare_vals)
+            catch e
+                @error "Updating the plot data failed." exception = (e, catch_backtrace())
+                manager.render_failures += 1
+                _status!("Updating the data failed: $(_short(rstrip(first(split(sprint(showerror, e), '\n')), '.'), 90))", :error)
+                success = false
+            end
         end
         if success
             manager.triggers[:UI][] += 1

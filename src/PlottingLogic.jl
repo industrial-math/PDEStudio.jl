@@ -428,9 +428,9 @@ function _handle_ui_trigger!(::Val{T}, master_fig, plot_layout, axes, has_colorb
         dyn_compare_labels = String[frontend_key(Symbol("component_$j")) for j in picks]
     end
 
-    # Calculate Global Colorrange for Linked Colorbars
+    # Calculate Global Colorrange for Linked Colorbars (compared fields are other quantities: each keeps its own range)
     link_mode = manager.widgets[:compare_link].selection[]
-    is_linked_cb = link_mode in (:fully_coupled, :colorbar_only)
+    is_linked_cb = link_mode in (:fully_coupled, :colorbar_only) && target !== :fields
     
     global_u = Float64[]
     if is_linked_cb
@@ -524,16 +524,33 @@ function _mutate_compare_vals(current_sels, idx)
 end
 
 # The dataset drawn for `methods` at the slider values `vals` (a numerical method's, if one is drawn), whose time and
-# grid values the title shows; `nothing` if none is loaded.
+# grid values the title shows; `nothing` if none is loaded. With *Lines* the drawn keys are series keys (`upwind##2`):
+# the method's dataset at the line's value.
 function _drawn_dataset(data, methods, vals)
-    for numeric_only in (true, false), m in methods
+    for numeric_only in (true, false), key in methods
+        m, v = _series_method_and_vals(data, key, vals)
         (numeric_only && is_reference_method(m)) && continue
         pd = get(data, m, nothing)
         isnothing(pd) && continue
-        d = pd.data[_build_param_indices(pd, vals)...]
+        d = pd.data[_build_param_indices(pd, v)...]
         isnothing(d) || return d
     end
     return nothing
+end
+
+# The method of a drawn key and the slider values of its data: a method as it is, a series key (`_series_key`) its
+# method and `vals` with the line's value set.
+function _series_method_and_vals(data, key::Symbol, vals)
+    haskey(data, key) && return key, vals
+    s = String(key)
+    r = findlast("##", s)
+    isnothing(r) && return key, vals
+    j = tryparse(Int, s[last(r)+1:end])
+    _, idx, _, line_vals = manager.line_state
+    (isnothing(j) || isnothing(idx) || !(1 <= j <= length(line_vals))) && return key, vals
+    v = collect(vals)
+    idx <= length(v) && (v[idx] = line_vals[j])
+    return Symbol(s[1:first(r)-1]), v
 end
 
 """
@@ -636,7 +653,10 @@ function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
     has_legend = T in LEGEND_SUPPORTED_PLOTS && (target != :methods || !isnothing(manager.line_state[2]))
     has_colorbar = T in COLORBAR_SUPPORTED_PLOTS
 
-    layout_dict = calculate_layout_dictionary(num_plots, cols, link_mode, has_legend, is_det, halign, valign, has_colorbar)
+    # (compared fields: a colorbar per subplot, as decoupled, whatever the coupling; the layout uses the mode only for
+    # the colorbars)
+    cb_link_mode = target === :fields ? :decoupled : link_mode
+    layout_dict = calculate_layout_dictionary(num_plots, cols, cb_link_mode, has_legend, is_det, halign, valign, has_colorbar)
     manager.layout_dict[] = layout_dict
     
     axes = []
