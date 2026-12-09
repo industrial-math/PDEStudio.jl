@@ -201,25 +201,25 @@ _public_style(base::Symbol, mode::Symbol = manager.mode[]) = mode === :lagrangia
 
 const STYLE_DEPENDENCIES = Dict{Symbol, Vector{Symbol}}(
     :lines_1d         => [:colors, :line_width, :line_styles, :dashed_lines, :reference],
-    :scatter_1d       => [:color_map, :color_range, :markers, :marker_size, :bottom_margin, :method_index],
+    :scatter_1d       => [:color_map, :color_range, :markers, :marker_size, :method_index],
     :scatter_colors   => [:colors, :markers, :marker_size],
     :scatter_lines    => [:colors, :line_width, :line_styles, :dashed_lines, :markers, :marker_size, :reference],
     
-    :lines_2d         => [:color_map, :color_range, :line_width, :line_direction, :bottom_margin, :method_index],
-    :lines_3d         => [:color_map, :color_range, :line_width, :line_direction, :bottom_margin, :method_index],
+    :lines_2d         => [:color_map, :color_range, :line_width, :line_direction, :method_index],
+    :lines_3d         => [:color_map, :color_range, :line_width, :line_direction, :method_index],
     
-    :scatter_2d       => [:color_map, :color_range, :markers, :marker_size, :bottom_margin, :method_index],
+    :scatter_2d       => [:color_map, :color_range, :markers, :marker_size, :method_index],
     :scatter_surface  => [:color_map, :color_range, :markers, :marker_size, :method_index],
     :scatter_3d       => [:color_map, :color_range, :markers, :marker_size, :method_index],
     
-    :contour_colors          => [:colors, :levels, :line_width, :labels],
-    :contour_cmap     => [:color_map, :color_range, :levels, :line_width, :labels, :bottom_margin, :method_index],
-    :contour_f        => [:color_map, :color_range, :levels, :method_index, :bottom_margin],
-    :contour_surface  => [:colors, :levels, :line_width, :labels],
-    :heatmap_flat          => [:color_map, :color_range, :bottom_margin, :method_index],
+    :contour_colors          => [:colors, :color_range, :levels, :line_width, :labels],
+    :contour_cmap     => [:color_map, :color_range, :levels, :line_width, :labels, :method_index],
+    :contour_f        => [:color_map, :color_range, :levels, :method_index],
+    :contour_surface  => [:colors, :levels, :line_width],
+    :heatmap_flat          => [:color_map, :color_range, :method_index],
     :heatmap_surface          => [:color_map, :color_range, :method_index],
     :volume_3d           => [:color_map, :color_range, :method_index],
-    :contour_3d       => [:colors, :levels, :line_width, :method_index]
+    :contour_3d       => [:color_map, :color_range, :levels, :method_index]
 )
 
 # In UIStyles.jl
@@ -248,7 +248,6 @@ function create_master_ui_dict()
         :title_size     => 26, 
         :label_size     => 24, 
         :ticklabel_size => 22,
-        :sort_legend    => true,
     )
     
     master[:labels] = Dict{Symbol, Any}(
@@ -350,9 +349,6 @@ function create_master_ui_dict()
         :marker_size     => 8.0,
         :levels          => 15,
         :method_index    => 1,
-        :bottom_margin   => 60,
-        :show_lines      => true,
-        :show_scatter    => false,
         :dashed_lines    => false,
         :labels          => false,
         :reference       => Any[],
@@ -362,6 +358,14 @@ function create_master_ui_dict()
 end
 
 const MASTER_UI_DICT = create_master_ui_dict()
+
+# Options that were removed because nothing read them. Files and presets that still name them load as before with
+# the keys ignored (they are not kept in `manager.ui` nor exported again); other unknown keys are not in this list.
+const REMOVED_UI_OPTIONS = Dict{Symbol, Tuple{Vararg{Symbol}}}(
+    :plot_style   => (:bottom_margin, :show_lines, :show_scatter),
+    :axis_general => (:sort_legend, :legend_pos),
+)
+_is_removed_ui_option(scope::Symbol, key::Symbol) = key in get(REMOVED_UI_OPTIONS, _ui_template_scope(scope), ())
 
 # The UI scopes kept in `manager.ui`: the general scopes, one scope per axis variant (the renderer uses the variant of
 # the active plot type, see `_ui_template_scope`) and the plot style options shared by all plot types.
@@ -488,7 +492,6 @@ function apply_plot_preset!(::Val{:heatmap})
     set_ui_opt!(:y_axis_nd, :label_offset, 10.0)
     set_ui_opt!(:x_axis_nd, :padding, 0.0)
     set_ui_opt!(:y_axis_nd, :padding, 0.0)
-    set_ui_opt!(:plot_style, :bottom_margin, 20)
 end
 
 function apply_plot_preset!(::Val{:component})
@@ -507,7 +510,6 @@ function apply_plot_preset!(::Val{:compact3d})
     set_ui_opt!(:x_axis_nd, :label_offset_3d, 5.0)
     set_ui_opt!(:y_axis_nd, :label_offset_3d, 5.0)
     set_ui_opt!(:z_axis_3d, :label_offset, 15.0)
-    set_ui_opt!(:axis_general, :legend_pos, :td)
 end
 
 function apply_plot_preset!(::Val{:nolabels})

@@ -401,6 +401,7 @@ function _handle_data_trigger!(
     
     for ax in axes; apply_axis_limits_overrides!(ax); end
     _enforce_camera_lock!(axes)
+    _check_time_axis!(data, sel_vals)   # (a slider moved to a run with other times: rebuild the comparison / lines)
     return true
 end
 
@@ -553,6 +554,74 @@ function _series_method_and_vals(data, key::Symbol, vals)
     return Symbol(s[1:first(r)-1]), v
 end
 
+# The observables of the slider values in the order of `manager.plot_vars`. Parameters without a slider (more swept
+# parameters than `max_params`) stay at their first value.
+function _selector_observables()
+    w, rev_map = manager.widgets, manager.reverse_map
+    return map(manager.plot_vars) do n
+        w_key = haskey(rev_map, n) ? rev_map[n] : n
+        haskey(w, w_key) ? w[w_key].value : Observable{Any}(_fallback_selector_value(n))
+    end
+end
+
+# The stored times of the run the sliders select (their values `vals`): the drawn numerical method's dataset (see
+# `_drawn_dataset`), or the first loaded one; `nothing` without a time dimension. A comparison over time and the lines
+# over time are at these times, so a sweep that changes the time axis (e.g. over the end time) shows the drawn run's.
+function _selected_times(data, vals)
+    d = _drawn_dataset(data, manager.methods[], vals)
+    isnothing(d) && (d = _get_first_valid(_primary_sweep(data)))
+    (isnothing(d) || isnothing(d.domain.time_dim)) && return nothing
+    return _get_time_vals(Val(manager.mode[]), d, findfirst(==(d.domain.time_dim), d.domain.dim_keys))
+end
+
+# After a slider moved (the PlotData step, slider values `sel_vals`): with a comparison or lines over time built for
+# other times than the selected run's (`manager.time_axis`), schedules the layout step that rebuilds them for this run.
+# Nothing to do without one (the usual case) or with the same times; not during an export (the window is rebuilt after
+# it), and not again for the times of the last rebuild if the layout still took others (no loop).
+function _check_time_axis!(data, sel_vals)
+    built = manager.time_axis
+    isnothing(built) && return
+    times = _selected_times(data, sel_vals)
+    if isnothing(times) || times === built || times == built
+        manager.time_rebuild_target = nothing
+        return
+    end
+    (manager.is_exporting || times == manager.time_rebuild_target) && return
+    manager.time_rebuild_scheduled && return
+    manager.time_rebuild_scheduled = true
+    # (the layout is a higher tier than the slider step: it runs after the slider's cascade has returned)
+    @async try
+        _run_time_axis_rebuild!(wait = true)
+    catch e   # (nobody waits for the task: report instead of failing silently)
+        manager.time_rebuild_scheduled = false
+        @error "Rebuilding the comparison / lines over time for the selected run failed." exception = (e, catch_backtrace())
+    end
+    return
+end
+
+# Runs the layout step `_check_time_axis!` scheduled, if it is still needed: once no tier is busy and no change is
+# pending (Run Simulation, Apply Layout, Update Plot rebuild anyway). `wait`: the scheduled task waits for a running
+# cascade to finish; otherwise (the scripting API, which shows the rebuilt view at once) it returns if one runs.
+function _run_time_axis_rebuild!(; wait::Bool = false)
+    manager.time_rebuild_scheduled || return false
+    busy() = manager.is_exporting || any(values(manager.locks))
+    if wait
+        for _ in 1:200
+            busy() || break
+            sleep(0.01)
+        end
+    end
+    busy() && return false
+    manager.time_rebuild_scheduled = false
+    (manager.is_open && !isnothing(manager.time_axis) && !isempty(manager.plot_data[])) || return false
+    any(k -> manager.flags[k][], (:Simulation, :Layout, :Plot)) && return false
+    times = _selected_times(manager.plot_data[], Any[to_value(o) for o in _selector_observables()])
+    (isnothing(times) || times == manager.time_axis) && return false
+    manager.time_rebuild_target = times
+    manager.triggers[:Layout][] += 1
+    return true
+end
+
 """
     _build_param_indices(pd, mutated_vals)
 
@@ -573,13 +642,7 @@ Returns a structured dictionary allocating specific Makie objects to concrete ro
 function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
     is_3d_axis = PLOT_DIM_MAP[T] == 3 || is_surface(T)
     w = manager.widgets
-    rev_map = manager.reverse_map
-    
-    # Parameters without a slider (more swept parameters than `max_params`) stay at their first value.
-    selector_obs = map(manager.plot_vars) do n
-        w_key = haskey(rev_map, n) ? rev_map[n] : n
-        haskey(w, w_key) ? w[w_key].value : Observable{Any}(_fallback_selector_value(n))
-    end
+    selector_obs = _selector_observables()
 
     x_sel, y_sel = w[:x_axis].selection, w[:y_axis].selection
     z_sel, u_sel = w[:z_axis].selection, w[:u_axis].selection
@@ -591,11 +654,13 @@ function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
     
     num_plots, compare_labels, compare_vals = 1, String[], Any[]
 
-    sim_data, pd_first = nothing, nothing
+    sim_data, pd_first, times = nothing, nothing, nothing
     if !isempty(manager.plot_data[])
         pd_first = _primary_sweep(manager.plot_data[])
         sim_data = _get_first_valid(pd_first)
-        
+        # (the times of a comparison or lines over time: the run the sliders select, which may differ from the first)
+        times = _selected_times(manager.plot_data[], Any[to_value(o) for o in selector_obs])
+
         if !isnothing(sim_data)
             chosen = haskey(w, :compare_values) ? w[:compare_values].selection[] : "all"
             if target == :methods
@@ -619,9 +684,9 @@ function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
                 num_plots = length(compare_vals)
             elseif target === :time
                 t_dim = sim_data.domain.time_dim
-                if !isnothing(t_dim)
-                    t_vals = _get_time_vals(Val(manager.mode[]), sim_data, findfirst(==(t_dim), sim_data.domain.dim_keys))
-                    compare_vals = collect(t_vals[_compare_selection(chosen, collect(t_vals), :numbers)])
+                if !isnothing(t_dim) && !isnothing(times)
+                    t_vals = collect(times)   # (typed times: the nearest stored one each, the time drawn)
+                    compare_vals = t_vals[_compare_selection(chosen, t_vals, :numbers)]
                     sci = _sci_set(compare_vals)
                     compare_labels = ["$(t_dim) = $(_fmt_compare(t; sci))" for t in compare_vals]
                     num_plots = length(compare_vals)
@@ -646,8 +711,10 @@ function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
         num_plots = 1; target = :none; compare_labels = String[]; compare_vals = Any[]
     end
     is_det, halign, valign = _parse_legend_position(target)  # the new target (Compare_State is stored below)
-    _resolve_line_state!(T, target, pd_first, sim_data)
-    
+    _resolve_line_state!(T, target, pd_first, sim_data, times)
+    over_time = target === :time || manager.line_state[1] === :time
+    manager.time_axis = over_time ? times : nothing   # (`_check_time_axis!` rebuilds for a run with other times)
+
     # (compared methods need no legend: the titles name them; unless lines run over a parameter or time, which the
     # legend names, the same in every subplot)
     has_legend = T in LEGEND_SUPPORTED_PLOTS && (target != :methods || !isnothing(manager.line_state[2]))
@@ -698,8 +765,8 @@ end
 # The lines of 1D plots (*Lines*, *Line Values*): one per method, or one per method and chosen value of time or a swept
 # parameter (not the compared one); `manager.line_state`, and the series keys in drawing order (`manager.series`).
 # With the methods compared (one per subplot) the lines are named and coloured by their value alone, the same in
-# every subplot, and the legend lists each value once.
-function _resolve_line_state!(T::Symbol, compare_target, pd, sim_data)
+# every subplot, and the legend lists each value once. Lines over time are at `times`, the selected run's (`_selected_times`).
+function _resolve_line_state!(T::Symbol, compare_target, pd, sim_data, times)
     w = manager.widgets
     manager.line_state = (:methods, nothing, String[], Any[])
     empty!(manager.series)
@@ -715,10 +782,10 @@ function _resolve_line_state!(T::Symbol, compare_target, pd, sim_data)
     chosen = haskey(w, :line_values) ? w[:line_values].selection[] : "all"
     if target === :time
         t_dim = sim_data.domain.time_dim
-        isnothing(t_dim) && return
+        (isnothing(t_dim) || isnothing(times)) && return
         idx = findfirst(==(t_dim), manager.plot_vars)
-        t_vals = collect(_get_time_vals(Val(manager.mode[]), sim_data, findfirst(==(t_dim), sim_data.domain.dim_keys)))
-        vals = t_vals[_compare_selection(chosen, t_vals, :numbers)]
+        t_vals = collect(times)
+        vals = t_vals[_compare_selection(chosen, t_vals, :numbers)]   # (typed times: the nearest stored one each)
         sci = _sci_set(vals)
         labels = ["$(frontend_key(t_dim)) = $(_fmt_compare(t; sci))" for t in vals]
     else

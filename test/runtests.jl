@@ -331,8 +331,7 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         typed = Dict{Symbol, Any}(:f32 => 1.5f0, :f16 => Float16(0.1), :inf32 => Inf32, :svec => SVector(1.0, 2.0),
                                   :sv32 => SVector(0.1f0, 2.0f0), :tup => (1.5f0, 2), :anyv => Any[1.5f0, "a"],
                                   :vec_sv => [SVector(1.0, 2.0)], :f64 => 0.1, :text => "SA{Float64}[1.0]",
-                                  # (`val2str` writes a pair as struct text: written as a literal)
-                                  :pair => :a => 1, :d32 => Dict(:a => 1.5f0))
+                                  :d32 => Dict(:a => 1.5f0))
         cfg = SimulationConfig(ParamDict(typed...), create_method_dict(:m => create_param_dict(:dt => 0.5f0)), [:m];
                                varied = create_varied_dict(:cfl => Any[0.2f0, 0.4f0]))
         rows = PDEStudio._CSVRows()
@@ -346,7 +345,9 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         @test back.methods[:m][:dt] === 0.5f0 && isequal(back.varied[:cfl], Any[0.2f0, 0.4f0])
         # `nothing` / `missing` inside a container (which PDEStudioCore refuses as parameter values, with an error that
         # says why) read back as they are: data, not text (and not objects the editors refuse)
-        for v in Any[(nothing, 1.0), Any[nothing, :minmod], Dict(:a => nothing), Any[missing, 1]]
+        # (and a pair, which `val2str` writes as struct text: written as a literal. PDEStudioCore versions that refuse
+        # pairs as parameter values still read the cell back)
+        for v in Any[(nothing, 1.0), Any[nothing, :minmod], Dict(:a => nothing), Any[missing, 1], :a => 1]
             back_v = PDEStudio._csv_readback(PDEStudio._csv_text(v))
             @test isequal(back_v, v) && typeof(back_v) == typeof(v) && !PDEStudio._csv_object(v)
         end
@@ -1503,6 +1504,80 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
     set_figure_path!()   # (back to the save path, as the following testsets expect)
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: removed dead options and contour page lists (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    launch_plotter(test_advection_1d())
+    removed = [(:plot_style, :bottom_margin), (:plot_style, :show_lines), (:plot_style, :show_scatter),
+               (:axis_general, :sort_legend), (:axis_general, :legend_pos)]
+
+    @testset "the options are gone and a saved file that names them loads" begin
+        for (scope, key) in removed
+            @test !haskey(studio_options(scope), key) && !haskey(PDEStudio.MASTER_UI_DICT[scope], key)
+            @test PDEStudio._is_removed_ui_option(scope, key)
+        end
+        @test !any(deps -> :bottom_margin in deps, values(PDEStudio.STYLE_DEPENDENCIES))
+        err = try studio_option!(:plot_style, :bottom_margin, 60) catch e e end
+        @test err isa ArgumentError && occursin("removed", err.msg)
+        @test_throws ArgumentError studio_option!(:plot_style, :no_such_option, 1)    # a typo is still just unknown
+        # the built-in look presets don't set them any more
+        for name in (:heatmap, :compact3d)
+            PDEStudio.set_plot_preset!(name)
+            @test all(r -> !haskey(PDEStudio.manager.ui[r[1]], r[2]), removed)
+        end
+        # a CSV and a look preset of an older version
+        old = joinpath(mktempdir(), "old.csv")
+        write(old, "Category,Scope,Parameter,Value\nUI,plot_style,bottom_margin,60\nUI,plot_style,show_lines,true\n" *
+                   "UI,plot_style,show_scatter,false\nUI,axis_general,sort_legend,true\nUI,axis_general,legend_pos,:td\n" *
+                   "UI,plot_style,line_width,4.0\n")
+        logger = Test.TestLogger(min_level = Base.CoreLogging.Warn)
+        Base.CoreLogging.with_logger(logger) do
+            PDEStudio.load_and_apply_csv!(old)
+        end
+        @test isempty(logger.logs)                                       # no warning, no typo message
+        @test PDEStudio.manager.ui[:plot_style][:line_width] == 4.0
+        @test all(r -> !haskey(PDEStudio.manager.ui[r[1]], r[2]), removed)
+        mkpath(PDEStudio.preset_dir()); cp(old, joinpath(PDEStudio.preset_dir(), "oldlook.csv"); force = true)
+        PDEStudio.refresh_preset_registries!()
+        logger = Test.TestLogger(min_level = Base.CoreLogging.Warn)
+        Base.CoreLogging.with_logger(logger) do
+            @test PDEStudio.set_plot_preset!(:oldlook)
+        end
+        @test isempty(logger.logs) && all(r -> !haskey(PDEStudio.manager.ui[r[1]], r[2]), removed)
+        # ... and what is exported afterwards doesn't have them
+        PDEStudio.save_preset_to_csv(:newlook, PDEStudio.preset_dir())
+        text = read(PDEStudio._preset_file(PDEStudio.preset_dir(), :newlook), String)
+        @test occursin("line_width", text) && !any(k -> occursin(string(k), text), last.(removed))
+        studio_option!(:plot_style, :line_width, 3.0)
+    end
+
+    @testset "contour pages list what the styles draw" begin
+        deps = PDEStudio.STYLE_DEPENDENCIES
+        @test Set(deps[:contour_3d]) == Set([:color_map, :color_range, :levels, :method_index])
+        @test Set(deps[:contour_surface]) == Set([:colors, :levels, :line_width])
+        @test :color_range in deps[:contour_colors] && :color_range in deps[:contour_cmap]
+        for style in (:contour_colors, :contour_cmap, :contour_f, :contour_surface, :contour_3d)
+            @test Set(PDEStudio._editor_keys(:ui, style)) == Set(deps[style])
+        end
+    end
+
+    @testset "a colormap change reaches the 3D Contour at once" begin
+        prims(key) = [c.primitives[key] for c in values(PDEStudio.manager.caches[1]) if haskey(c.primitives, key)]
+        studio_set!(:plot_style => :contour_3d, :x_axis => :x, :y_axis => :t, :z_axis => :cfl)
+        studio_press!(:apply_layout); studio_press!(:update_plot)
+        before = only(prims(:contour_3d)).colormap[]
+        studio_option!(:plot_style, :color_map, :plasma)
+        @test only(prims(:contour_3d)).colormap[] == Makie.to_colormap(:plasma) != before
+        studio_option!(:plot_style, :color_map, :viridis)
+        studio_set!(:plot_style => :lines_1d, :x_axis => :x, :y_axis => :none, :z_axis => :none)
+        studio_press!(:apply_layout); studio_press!(:update_plot)
+    end
+    set_figure_path!()   # (back to the save path, as the following testsets expect)
+end
+
+
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
@@ -1700,7 +1775,16 @@ ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" beg
     @test_throws ArgumentError studio_export("adv"; formats = String[])
     # plots drawn as images inside vector formats for this export only (the setting stays)
     @test basename.(studio_export("adv_r"; formats = :pdf, rasterize = true)) == ["adv_r.pdf", "adv_r.csv"]
+    failures = manager.render_failures
     @test basename.(studio_export("adv_r3"; formats = :pdf, rasterize = 3)) == ["adv_r3.pdf", "adv_r3.csv"]
+    @test manager.render_failures == failures   # (the factor was stored as `true => 1`: the export's plots weren't drawn)
+    @test filesize(joinpath(figdir, "figures", "adv_r3.pdf")) > 0.5 * filesize(joinpath(figdir, "figures", "adv_r.pdf"))
+    # an export whose plots can't be drawn writes nothing and throws (the status line says why)
+    manager.ui[:export][:rasterization_enabled] = 1
+    @test_throws r"nothing was exported: .*failed" studio_export("adv_undrawn"; formats = :pdf)
+    @test !isfile(joinpath(figdir, "figures", "adv_undrawn.pdf")) && !isfile(joinpath(figdir, "figures", "adv_undrawn.csv"))
+    manager.ui[:export][:rasterization_enabled] = false
+    @test basename.(studio_export("adv_drawn"; formats = :pdf)) == ["adv_drawn.pdf", "adv_drawn.csv"]
     @test manager.ui[:export][:rasterization_enabled] === false && manager.ui[:export][:rasterization_quality] == 2
     @test_throws ArgumentError studio_export("adv_r0"; formats = :pdf, rasterize = 0)
     studio_set!(:anim_target => :cfl)
@@ -2460,6 +2544,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configura
     save_plot_preset("quoted_look")
     set_texts!(("-", "-", "-")); PDEStudio.load_and_apply_csv!(quoted)
     @test texts_now() == texts
+    studio_press!(:run)   # (the load leaves Run Simulation pending, and an export is refused then)
     again = studio_export("quoted_again"; formats = [:png])[end]
     set_texts!(("-", "-", "-")); PDEStudio.load_and_apply_csv!(again)
     @test texts_now() == texts
@@ -2592,6 +2677,43 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
     reset_plotter!()
 end
 
+ingroup("agent") && @testset "Export decisions 2026-12-09: pending run, .csv name (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    figs = mktempdir()
+    set_figure_path!(figs)
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    mkconfig(N) = SimulationConfig(create_param_dict(:N => N, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                                   create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
+                                   reference = :exact_advection_factory)
+    launch_plotter(mkconfig(24))
+    studio_press!(:run)
+
+    # 1. An export while Run Simulation is pending is refused: nothing is written, the status line says why
+    set_sim_config!(mkconfig(10))
+    @test :Simulation in studio_state().pending
+    for name in ("pend", "pend.pdf", "pend.md", "pend.csv", "pend.txt")
+        err = try quiet(() -> studio_export(name)); nothing catch e; e end
+        @test err isa ErrorException && occursin("Run Simulation is pending", err.msg)
+    end
+    @test studio_state().status.level === :error
+    @test isempty(filter(f -> startswith(f, "pend"), isdir(joinpath(figs, "figures")) ? readdir(joinpath(figs, "figures")) : String[]))
+    studio_press!(:run)   # (the run comes first: then the export is written)
+    @test length(studio_export("pend")) == 2
+
+    # 2. A name ending in .csv writes the numbers to <name>_data.csv, the state CSV <name>.csv stays
+    f1 = studio_export("foo")
+    @test PDEStudio._is_studio_csv(joinpath(figs, "figures", "foo.csv"))
+    f2 = studio_export("foo.csv")
+    @test f2 == [joinpath(figs, "figures", "foo_data.csv")]
+    @test PDEStudio._is_studio_csv(joinpath(figs, "figures", "foo.csv"))
+    @test startswith(readline(joinpath(figs, "figures", "foo_data.csv")), "plot,title,series,x,u,slope")
+    @test studio_export("tab.md") == [joinpath(figs, "figures", "tab.md")]
+    @test studio_export("tab.txt") == [joinpath(figs, "figures", "tab.txt")]
+    reset_plotter!()
+end
+
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin
     studio_headless!()
     set_save_path!(mktempdir())
@@ -2647,6 +2769,7 @@ ingroup("agent") && @testset "Studio features: window access, lines with compare
     @test w[:error_field_button].label[] == "u − u_ref: off"
 
     # 4. The Export button writes the plotted numbers for a .md / .txt name or format
+    studio_press!(:run)   # (switching the error field leaves Run Simulation pending, and an export is refused then)
     studio_export("numbers.md")
     f = only(filter(p -> endswith(p, ".md"), manager.last_export))
     @test isfile(f) && occursin("| ", read(f, String))
@@ -2654,7 +2777,7 @@ ingroup("agent") && @testset "Studio features: window access, lines with compare
     @test any(endswith(".png"), manager.last_export) && any(endswith(".txt"), manager.last_export)
     @test occursin("plot,title,series,x,u,slope", read(only(filter(endswith(".txt"), manager.last_export)), String))
     studio_export("numbers.csv")                                     # a .csv name: the numbers, not a figure
-    @test occursin("plot,title,series", read(only(filter(endswith("numbers.csv"), manager.last_export)), String))
+    @test occursin("plot,title,series", read(only(filter(endswith("numbers_data.csv"), manager.last_export)), String))
     @test !any(endswith("numbers.csv.png"), manager.last_export)
     studio_export("both"; formats = ["png", "csv"])                   # next to the figure: <name>_data.csv (the state is <name>.csv)
     @test any(endswith("both_data.csv"), manager.last_export) && any(endswith("both.png"), manager.last_export)
@@ -2921,6 +3044,102 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot data (headless)" begin
     @test studio_data(1).methods[Symbol("transport##1")].u == [v[1] for v in run.u[:, kt]]
     title = studio_state().plots[1].title
     @test occursin("= $(PDEStudio._fmt_value(run.axes[2][kt]))", title) && !occursin("cfl", lowercase(title))
+    reset_plotter!()
+end
+
+ingroup("agent") && @testset "Bug hunt 2026-12-08: times of compare and lines over time (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    # A sweep over the final time changes the time axis (T_end = 0.5: 8 snapshots up to 0.55, T_end = 4: 52 up to
+    # 4.0); `tag` doesn't (the solver ignores it). Comparisons and lines over time are at the selected run's times.
+    tcfg = SimulationConfig(create_param_dict(:cfl => 0.5, :N => 40, :T_end => 0.5, :tag => 1,
+                                              :sim_func_name => :exact_transport_1d),
+                            create_method_dict(:transport => create_param_dict()), [:transport];
+                            varied = create_varied_dict(:T_end => [0.5, 4.0], :tag => [1, 2]))
+    launch_plotter(tcfg; style = :lines)
+    pd = manager.plot_data[][:transport]
+    run_at(T) = pd.data[PDEStudio._build_param_indices(pd, Any[k === :T_end ? T : 1 for k in pd.active_param_keys])...]
+    t_short, t_long = run_at(0.5).axes[2], run_at(4.0).axes[2]
+    @test length(t_short) == 8 && last(t_long) > 3.9
+    # the time of the snapshot of run `d` a curve `u` shows (its values are the run's at that time)
+    shown_time(d, u) = (k = findfirst(k -> [v[1] for v in d.u[:, k]] == u, eachindex(d.axes[2]));
+                        isnothing(k) ? nothing : d.axes[2][k])
+    texts(name, ts) = ["$name = $(PDEStudio._fmt_compare(t; sci = PDEStudio._sci_set(ts)))" for t in ts]
+    nearest(ts, v) = ts[argmin(abs.(ts .- v))]
+    function check_compare(T, ts)
+        st = studio_state()
+        @test manager.compare_state[4] == ts
+        @test st.compare.plots == texts("t", ts) && [p.title for p in st.plots] == texts("t", ts)
+        @test [shown_time(run_at(T), studio_data(i).methods[:transport].u) for i in eachindex(ts)] == ts
+    end
+    function check_lines(T, ts)
+        @test manager.line_state[1] === :time && manager.line_state[4] == ts
+        dd = studio_data(1)
+        keys_drawn = [Symbol("transport##$j") for j in eachindex(ts)]
+        @test sort(collect(keys(dd.methods))) == sort(keys_drawn)
+        @test [manager.series_labels[k] for k in keys_drawn] == texts(PDEStudio.frontend_key(:t), ts)
+        @test [shown_time(run_at(T), dd.methods[k].u) for k in keys_drawn] == ts
+    end
+    long_picks = t_long[PDEStudio._compare_picks(length(t_long))]   # (12 evenly spaced, the first and the last)
+    @test first(long_picks) == 0.0 && last(long_picks) == last(t_long)
+
+    # 1. Compare: time over the selected run's times, rebuilt when the slider moves to a run with other times
+    studio_set!(:compare_target => :time)
+    check_compare(0.5, t_short)
+    studio_set!(:T_end => 4.0)
+    check_compare(4.0, long_picks)
+    @test !manager.time_rebuild_scheduled
+    # a slider moved in the window (no scripting call): the rebuild runs after the slider step, by itself
+    slider = manager.widgets[manager.reverse_map[:T_end]]
+    set_close_to!(slider, 0.5)
+    @test manager.time_rebuild_scheduled && manager.compare_state[4] == long_picks   # (not inside the slider step)
+    @test timedwait(() -> !manager.time_rebuild_scheduled, 10.0) === :ok
+    @test manager.compare_state[4] == t_short && length(manager.compare_state[3]) == length(t_short)
+    check_compare(0.5, t_short)
+    studio_set!(:T_end => 4.0)
+    check_compare(4.0, long_picks)
+    # a run with the same times: nothing is rebuilt (the axes stay)
+    ax = PDEStudio._plot_axes()[1]
+    set_close_to!(manager.widgets[manager.reverse_map[:tag]], 2)
+    @test !manager.time_rebuild_scheduled && PDEStudio._plot_axes()[1] === ax
+    check_compare(4.0, long_picks)
+    studio_set!(:tag => 1)
+    # typed times are kept: each subplot draws (and is titled with) the selected run's nearest snapshot
+    studio_set!(:compare_values => [0.3, 2.0, 9.0])
+    check_compare(4.0, [nearest(t_long, v) for v in (0.3, 2.0, 9.0)])
+    studio_set!(:T_end => 0.5)
+    check_compare(0.5, unique([nearest(t_short, v) for v in (0.3, 2.0, 9.0)]))   # (2 and 9: both the last one)
+    @test only(c.value for c in studio_controls() if c.name === :compare_values) == "0.3, 2.0, 9.0"
+    studio_set!(:T_end => 4.0)
+    csv_compare = studio_export("compare_time"; formats = [:png])[end]
+
+    # 2. Lines over time, the same
+    studio_set!(:compare_target => :none, :compare_values => :all)
+    studio_set!(:line_target => :time)
+    check_lines(4.0, long_picks)
+    studio_set!(:T_end => 0.5)
+    check_lines(0.5, t_short)
+    set_close_to!(slider, 4.0)
+    @test timedwait(() -> !manager.time_rebuild_scheduled, 10.0) === :ok
+    check_lines(4.0, long_picks)
+    studio_set!(:line_values => "0.3, 2.0")
+    check_lines(4.0, [nearest(t_long, v) for v in (0.3, 2.0)])
+    studio_set!(:T_end => 0.5)
+    check_lines(0.5, [nearest(t_short, v) for v in (0.3, 2.0)])
+    studio_set!(:T_end => 4.0)
+    csv_lines = studio_export("lines_time"; formats = [:png])[end]
+
+    # 3. The exports load back with the values as typed and the times of their run
+    for (csv, check) in ((csv_compare, () -> check_compare(4.0, [nearest(t_long, v) for v in (0.3, 2.0, 9.0)])),
+                         (csv_lines, () -> check_lines(4.0, [nearest(t_long, v) for v in (0.3, 2.0)])))
+        reset_plotter!()
+        launch_plotter(tcfg; style = :lines)
+        set_sim_config!(csv)
+        studio_press!(:run)
+        check()
+    end
     reset_plotter!()
 end
 

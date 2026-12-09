@@ -2723,6 +2723,12 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                      "); fix that first, e.g. lower the display resolution.", :error)
             return
         end
+        # (the figure shows the data of the last run, the CSV the configuration: with a run pending they disagree)
+        if manager.flags[:Simulation][]
+            _status!("Not exported: Run Simulation is pending (the plots still show the data of the previous " *
+                     "configuration); run it first, or press Reset Simulation, then export.", :error)
+            return
+        end
         raw_filename = isnothing(request) ? _box_text(saveBox) : request.name
         isempty(raw_filename) && (raw_filename = "plot_export")
         
@@ -2731,6 +2737,8 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
 
         if ext in DATA_EXPORT_FORMATS   # the plotted numbers (`studio_export_data`), no figure: the window stays as it is
             path = isabspath(raw_filename) ? raw_filename : joinpath(get_figure_path(), "figures", raw_filename)
+            # (`<name>.csv` is the state CSV of the export `<name>`: the numbers go to `<name>_data.csv`, as with the format list)
+            ext == "csv" && (path = splitext(path)[1] * "_data.csv")
             try
                 studio_export_data(path)
                 push!(manager.last_export, path)
@@ -2793,8 +2801,12 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             empty!(manager.main_render_observers)
             
             # 2. BUILD PRISTINE EXPORT FIGURE (Takes exclusive control of manager.caches)
+            failures = manager.render_failures
             export_fig, obs = build_pristine_export_figure()
             export_obs = obs
+            # (a figure whose plots could not be drawn is not written: the status line of the plot step says why)
+            manager.render_failures == failures ||
+                error("the plots could not be drawn for the export (" * _short(_status_text(), 120) * ")")
             dpi_val = get(manager.ui[:export], :dpi, 300)
 
             manager.is_exporting = true

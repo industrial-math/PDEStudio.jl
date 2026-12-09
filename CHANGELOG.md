@@ -10,70 +10,6 @@ What has changed since the last release. Released versions are described in the
   data drawn; `value` stays the slider position), and `studio_data(p)` and the plots of `studio_state()` have `labels`
   (curve key => legend label), so the curves of *Lines* (`Symbol("explicit##2")`) can be told apart;
   `describe_studio` prints the label next to the key.
-- **Colours of External Series:** `studio_add_series!(label, x, y; color = …)` and the option `series_colors` of *UI →
-  External Series* (`label => colour or method name`) give a series its own colour, or the colour of a method (e.g.
-  the Euler limit in the colour of the kinetic method it belongs to). Series without one continue the methods' colours
-  as before.
-- **Log axes over a swept parameter** (a convergence plot over `N`) have their ticks at the swept values (all of them,
-  or every k-th that fits), instead of at decades.
-- `studio_export(...; rasterize = true)` (or a resolution factor, `rasterize = 3`) draws the plots as images inside
-  PDF/SVG for one export (Files → Settings → Rasterization): a heatmap of a fine grid becomes a small file.
-- **Zoom insets:** `studio_inset!(xlims, ylims; plot, position, size)` shows a region of a 1D subplot in a corner
-  axis (with a box marking it), also in exports; `studio_clear_insets!()` removes them. The insets are the UI option
-  page *UI → Zoom Inset*, saved with the look: the first has `x_lims`, `y_lims`, `visible`, `position`, `size`,
-  `plot`; `more_insets` lists further ones as `(x_lo, x_hi, y_lo, y_hi)`, optionally with corner, size and subplot.
-- **External Series:** data from outside (a paper's table, a curve `y(x)` over a heatmap) drawn in the 1D and 2D
-  plots like the HUD, in the plot's coordinates: the UI scope *External Series* holds the points per label (`data`),
-  the x variable and the vertical one they belong to (the dependent field of a 1D plot, the y variable of a 2D plot;
-  they are hidden while the plot shows others), line style, width and marker size; colours and markers continue
-  the methods' lists. They get legend entries, count for the limits, are drawn by exports and saved with
-  the look. `studio_add_series!(label, x, y)` adds one for the plotted axes, `studio_clear_series!()` removes them;
-  in the window, *Load* (or a drop) of a plain CSV file with two numeric columns adds one named after the file.
-- **Compare: fields:** one subplot per dependent field (`studio_set!(:compare_target => :fields, :compare_values =>
-  [:l1error, :l2error])`), each with its own y label and range.
-- **Error view:** `set_error_field!(true)` (Files tab, Data: *u − u_ref: on/off*) adds the field *u − u_ref*
-  (`:reference_error`), the pointwise difference of the data to the reference at the drawn points, selectable like a
-  statistic.
-- **No marker for a method or line:** `:none` in the markers list (also `nothing` or a blank character).
-- **Reversed axes:** the axis option `reversed` (`studio_option!(:x_axis_1d, :reversed, true)`, e.g. ε → 0 to the right).
-- **Names for swept values:** `set_value_label!(param, value => "name", …)` (also the tuples of a joint sweep);
-  titles, compared subplots, lines and the slider label show the name. Exports keep them (`Scene, Value_Labels`).
-  In the window: *UI → Labels → Swept Values*, one row per swept value.
-- **Convergence rates and number tables:** `studio_rates(plot)` (local log-log slopes per method or line, also in
-  `describe_studio` over a swept parameter) and `studio_export_data(path)` (the plotted numbers with the slopes, as
-  Markdown or CSV). The Export button writes them for a name ending in `.md` (Markdown) or `.txt` (CSV text), or
-  with `md` / `txt` among the export formats next to the figure.
-- **No-compute mode:** `set_compute!(false)`, `launch_plotter(config; compute = false)` or the Files tab's *Compute:
-  on/off* button: nothing is computed or written (a dry run); missing runs stay gaps and are listed (status line, `studio_state().missing_runs`,
-  `describe_studio`). Exports record the save path and the run files (`save_path`, `run_files`); loading one where
-  files are missing names them.
-- **Lines over a swept parameter or time** (Plot tab, *Lines* and *Line Values*; `studio_set!(:line_target => …,
-  :line_values => …)`): 1D plots draw one line per method and value, labelled in the legend, e.g. the initial
-  conditions of a study in one panel or profiles at several times. With the methods compared (one subplot each) the
-  lines are named and coloured by their value, the same in every subplot, and the legend lists the values. The Plot
-  tab shows its legend and lines rows for the 1D line and scatter styles only.
-- **Joint sweeps** (`joint_sweep` of PDEStudioCore 0.6.2: several parameters changing together, e.g. `N` and a cell
-  width `6/N`) are shown over their first parameter: one numeric slider named by it, usable as a plot axis. Scripts
-  name it by its first parameter (sliders, axis and compare menus); titles name all of its parameters
-  (`N = 80, IC Cell = 0.075`).
-- **Statistics on references:** a reference evaluates the registered statistics that need no reference and runs the
-  configuration's post-processor, so derived fields (primitive variables, …) can be drawn against it. A
-  post-processor that fails on reference data is reported once; the reference is then drawn without its fields.
-- **Compare Values** (Plot tab, `studio_set!(:compare_values => …)`): a comparison shows the values listed, e.g.
-  `1e-5, 1e-3` (the nearest swept values or times), `1, 4` (components) or method names; `all` as before. It is a
-  layout option, so presets and exported CSV files keep it.
-- **Reference slopes** (`:reference`) are labelled (`slope −2`) and run just below the curve whose log-log slope is
-  closest to them, instead of from an axis corner across the whole plot.
-- **`studio_export(name; formats, dpi, fps, duration)`:** the *Export* button for scripts and agents. It writes the
-  figure (or an animation for a name ending in `.mp4`, `.gif`, …) and the CSV state, and returns the paths.
-- **`set_figure_path!` / `get_figure_path`:** the folder for exports (`figures/`, `animations/`) and
-  `studio_snapshot` (`snapshots/`), so figures can be saved on your own computer while the data stays on a server
-  (`set_save_path!`). The default is still the save path; configuration files are also searched for in the figure
-  path's export folders.
-- **Exports name the code they can't run again:** solvers, reference, post-processor and statistics (`calc_stat`
-  methods) defined neither in a file of the configuration's `sources` nor in a package are named in the status line
-  and the log, and recorded in the CSV (`Metadata, General, code_outside_sources`). The CSV also lists the registered
-  statistics (`statistics`), and loading it warns about those the session doesn't register.
 
 ### Fixed
 - **Bug hunt of 2026-12-08** (and the open findings of the review of 2026-12-06):
@@ -109,6 +45,37 @@ What has changed since the last release. Released versions are described in the
     contour `labels` take effect without *Update Plot*. The UI tab refuses values of the wrong type for an option, as
     `studio_option!` does. *Labels → Swept Values* of a joint sweep shows, names and removes the name under the
     sweep's tuple. Texts with surrounding quotes or spaces keep their value when their shown text is applied again.
+  - **Decided after the hunt:** *Compare: time* and *Lines over time* take their times from the run the sliders
+    select, not from the first run of the sweep; with a sweep that changes the time axis (e.g. over the end time) they
+    are rebuilt automatically when the slider moves to a run with other times, and each title or label names the time
+    it draws. The 3D Contour page lists what the style draws (colour map and range instead of colours and line
+    width), and a colormap change reaches the drawn contour at once; the Contour Surface page no longer lists the
+    labels it never drew, and the Contour Lines page lists the colour range that sets its levels.
+  - **`studio_export(...; rasterize = 3)`** draws its plots (an integer factor stored `true` as 1, and the export wrote
+    an almost empty figure); `studio_export` throws when drawing fails during an export.
+
+### Changed
+- **An export while *Run Simulation* is pending is refused** (nothing is written, the status line says so,
+  `studio_export` throws): the figure would show the data of the previous configuration next to the CSV of the new
+  one. Run (or *Reset Simulation*) first.
+- **Exporting a name ending in `.csv`** writes the plotted numbers to `<name>_data.csv`, as the format list does, no
+  longer over the state CSV `<name>.csv` of the export `<name>`.
+
+### Removed
+- **Options that did nothing:** `bottom_margin`, `show_lines`, `show_scatter` (plot style) and `sort_legend`
+  (general), and the `legend_pos` entry of the `compact3d` preset (no such option existed). CSV files and look presets
+  that still name them load as before, with the keys ignored; `studio_option!` on one is an `ArgumentError` that says
+  it was removed.
+
+## 0.9.3
+
+### New
+- **Colours of External Series:** `studio_add_series!(label, x, y; color = …)` and the option `series_colors` of *UI →
+  External Series* (`label => colour or method name`) give a series its own colour, or the colour of a method (e.g.
+  the Euler limit in the colour of the kinetic method it belongs to). Series without one continue the methods' colours
+  as before.
+
+### Fixed
 - **Axis labels of 2D heatmaps and contours** sit as close to the tick labels as those of the 1D plots (a gap of 15
   instead of 40): the 2D/3D axis pages (`x_axis_nd`, `y_axis_nd`) used the distance of the 3D axes for both. Their
   `label_offset` is now the gap of the 2D axes, the new `label_offset_3d` (default 40) the distance of the labels from
@@ -123,6 +90,14 @@ What has changed since the last release. Released versions are described in the
 - **Reversed axes stay reversed:** Makie's `limits!` takes the direction from the order of the limits, so every time
   the studio set the limits (always on a log axis) a reversed axis was drawn unreversed again, although the option
   was set and saved. The studio now sets limits in the axis's direction.
+
+## 0.9.2
+
+### New
+- **Log axes over a swept parameter** (a convergence plot over `N`) have their ticks at the swept values (all of them,
+  or every k-th that fits), instead of at decades.
+
+### Fixed
 - **Runs that can't be shown are reported:** a display resolution above the limit (x × y × t points over 5 × 10⁷)
   left the plots empty while the status line said "finished"; now the status line shows the error with its reason,
   and an export is refused instead of writing a blank figure.
@@ -131,6 +106,10 @@ What has changed since the last release. Released versions are described in the
 - **The file that defines a bound builder is the last source** (`set_sim_config!(f)`, `launch_plotter(f)`), as for
   a loaded configuration file: runs include it after the helpers, and its blueprint folder is named after it (before:
   after whichever source was listed last).
+
+## 0.9.1
+
+### Fixed
 - **Stat presets in a blueprint:** `set_stat_preset!` in a source included a file of PDEStudioCore, which an export
   recorded (the blueprint folder got machine paths) and a load refused. Files a package includes into itself are
   no longer recorded nor refused (PDEStudioCore).
@@ -139,112 +118,6 @@ What has changed since the last release. Released versions are described in the
   function that the target module HyperCloud defines").
 - **`launch_plotter()` with computing off** after a CSV was loaded shows what is stored and lists the missing runs, as
   *Run Simulation* does (before: "Ready.", nothing listed).
-- **CSV files: pairs, and `Dict`s of `Float32`, `SVector`s etc.** (`:a => 1`, `Dict(:a => 1.5f0)`) are written as
-  literals that read back with value and type (before, a pair as `Pair(first=…, second=…)`, which read back as text,
-  and such `Dict`s with other value types). The data hash is unchanged. `nothing` and `missing` inside a container
-  read back as they are, too (PDEStudioCore refuses them as parameter values and says why when they run).
-- A label equal to its key (e.g. `set_label!(:t, "t")`) is exported and reloaded (it was dropped and came back as
-  the default "Time (T)").
-- **Labels of reference slopes keep apart**, also for several slopes next to one curve: each goes to the first of a few
-  places along its line (and on either side of it) that is clear of the other labels, slopes and curves.
-- **Compare Values goes back to `all`** when a configuration with other swept values is bound or launched (a relaunch
-  of the same sweep keeps it); the values it named may not exist there.
-- **Titles:** a tuple value shows its elements (`jitter = 0.200`, was `(0.2,)`), and the values of one parameter or
-  comparison use one notation (`1e-5, 1e-4, 1e-3`, was `1e-5, 0.0001, 0.001`).
-- **A grid of subplots shows the axis labels once** per row and column (they repeated on every subplot).
-- **References of 1-D data are drawn at 1000 points** in space by default (were 200), so shocks stay sharp; a
-  resolution set with `set_resolution!(…; is_ref = true)` or on the Resolution page is kept.
-- **Log-axis ticks fit the panel:** narrow panels get decades or every k-th decade instead of overlapping 1-2-5
-  labels such as `2×10⁻⁵` (the label sizes are estimated from the axis size and the tick label size), and the
-  axis option `tick_count` limits the number of log ticks (it was ignored on log axes).
-- **Exports in a headless studio no longer hang:** the export ended with `display` of the window, which with
-  CairoMakie opened the image in a viewer (`xdg-open`) that never returned. `studio_headless!` also turns that
-  viewer off (`CairoMakie.activate!(visible = false)`).
-- **An animation export leaves the view as it was:** the animated slider is put back after recording (it stayed at
-  its last value), and a locked camera's view is no longer skipped once after an export without a lock.
-- **Titles of statistics** no longer show the slider value of a dimension the statistic doesn't keep (an error over
-  `N` showed "Position (X) = −0.0101").
-- **Log axes** have ticks at 1, 2, 3, 5 × 10ᵏ (as the range allows), written as numbers, instead of ticks like
-  `10^2.5`.
-- **Log-axis labels** are plain numbers if all ticks lie in [0.001, 10⁵) and powers of ten (10⁻⁶, 2×10⁻⁶) otherwise,
-  instead of decimals such as `0.000001`. A custom tick format or scale offset is kept.
-- **Small and large values in titles** are written as `1e-5` and `2.5e6`, in compare titles (were `1.0e-5`) and in
-  the other titles (were `1e-05`, `2.5e+06`).
-- **Lines with markers:** the docs of the lines styles and of `studio_set!` point to *Scatter Lines*
-  (`:scatter_lines`), and the scatter page lists its marker options.
-- **Smaller default markers** (8 px, were 15 px) in the 1-D and particle styles.
-- **Loading the package prints nothing** (the reset of the look at start-up logged an Info line).
-- **Results of earlier source code** (kept after editing a configuration) are still counted in the status line, but no
-  longer turn it orange.
-
-- **A reference method first in the plot data hid every statistic** (e.g. methods `(:analytic, :godunov)`: the
-  axis menus lost the errors and `studio_set!(:u_axis => :l2error)` threw). The menus and the agent API now take a
-  non-reference method's data as the template.
-- **Configurations without `methods`** (the shared parameters alone, supported by PDEStudioCore) ran and were drawn
-  as the single method `:default` instead of "No methods selected".
-- **The studio works on a copy of the bound `SimulationConfig`**: edits in the window (methods, parameters, the
-  sweep) no longer change the configuration passed to `set_sim_config!` / `launch_plotter`.
-- `reset_manager!()` with an open window closes it first (it was left without widgets and with its animation running).
-- An animation export stops a playing animation first (its timer moved the slider while the frames were recorded).
-- Display resolutions are limited in total (50 million points of one dataset), not only per axis.
-- Relaunching the window after Run (more dimensions, a structural CSV) no longer calls `display` in a browser session.
-- Uploads over the size limit are refused by the server as well, not only by the page.
-- The load confirmation of an export covers every file it may run (the bundled copies wherever they are found and
-  their originals).
-- `studio_set!(:plot_style => :particles)` picks the particle style of the data's dimension (it chose the 1D style).
-- CSV files keep small integer types (`Int32(5)`), `missing` and empty strings inside containers; `_needs_type`
-  writes integers other than `Int` with their type.
-- Preset names cannot contain path separators or `..` (a preset file is only looked up inside the preset folder).
-- Colour ranges must be finite and ordered (`[hi, lo]`, `[a, a]` and `NaN` were accepted).
-- The docstring of `save_params_to_csv` described the old `<name>_source_<i>.jl` layout; a `:None` typo in the
-  title helper.
-- **`particles_lines` joins the particles along the axis**, not in storage order: particle management stores inserted
-  particles last, so the lines ran back and forth across the plot.
-- **`studio_set!` makes the changes of one call in the order the controls depend on each other** (style, methods,
-  layout and comparison, axes, dependent field, then the sliders after the rest is applied): ending a comparison and
-  setting the slider it held, or setting the x axis and a statistic it offers, works in one call. Every name is
-  checked before anything is set (and so are the values of the sliders that are usable), and a slider the same call
-  puts on an axis or into the comparison is left as it is.
-- **Small and large values in titles, slider labels and descriptions** have 3 significant digits (`τ = 1e-05`, was
-  `0.000`; `0.0125`, was `0.013`); values from 0.1 to 10⁵ keep 3 decimals.
-- **Names of parameters without a label:** an entry of a tuple parameter is shown in brackets (`Grid_Ns__1` is
-  "Grid Ns[1]", was "Grid Ns  1"; `__all` is "(all)"), and words written with capitals keep them (`PDE_tau` is
-  "PDE Tau", was "Pde Tau").
-- **Long method names in the titles of compared methods** are broken into lines at spaces or underscores (a word
-  wider than the plot is shortened in its middle with "…", and the start compared names share is left out, so they
-  stay distinct; at most two lines, one line on 3D axes) instead of running into the next plot.
-
-### Changed
-- **Log axes keep their scale:** values of a line or scatter plot that aren't positive are left out (a gap, no
-  marker) instead of switching the axis to a linear scale; gridded plots still fall back when their data leaves the
-  positive range.
-- **Reloading an export applies the CSV to the blueprint's configuration, objects from the blueprint:** the shared
-  parameters, the sweep, the active methods, their parameters, the reference and the post-processor are the CSV's
-  (see *Blueprints and realizations* under Breaking). Parameters the CSV can only hold as text (*objects*: structs,
-  enums, containers holding one; `Object` rows) are taken from the blueprint's configuration, at the same parameter
-  and with that text; a missing or different one is an error naming the parameter. Simulation presets take their
-  objects from the bound configuration in the same way, and the editors (Shared, Methods, Advanced) refuse to
-  overwrite an object: change it in the configuration file.
-- **Exports of configurations PDEStudioCore can't run** (e.g. a function as a parameter) warn that the CSV can't run
-  either.
-- **The configuration's own file is the last source:** loading a `.jl` configuration moves the file to the end of
-  `sources` if the configuration lists it elsewhere (before, it stayed in place, and was only appended when missing),
-  and reloading an export keeps the file that returned the configuration last. Runs include it after the helper
-  files, so it may use and override what they define (PDEStudioCore's sources contract).
-- **One configuration per studio is a documented design contract:** the studio binds exactly one `SimulationConfig`
-  (sliders, caches, comparisons, lines, CSV state and the agent API assume one sweep and one method list); this will
-  not change. Results of other configurations are combined into one, brought in as External Series or plotted
-  separately (see the README and the docs home page).
-- **`set_label!` is exported:** give parameters, methods, statistics and dimensions display names, e.g.
-  `set_label!(:Grid_Ns__1, "N")` instead of the automatic "Grid Ns[1]".
-- **Statistics for agents:** the `:u_axis` entry of `studio_controls` / `describe_studio` and the error of an
-  unavailable `:u_axis` value name the statistics the current axes don't offer and the call that plots them (e.g.
-  `studio_set!(:x_axis => :t, :u_axis => :l1error)`, with `:plot_style => :lines` in 2D/3D and particle styles).
-  `studio_state` reports titles as one line of text.
-- The `:publication` look preset no longer sets the plot size (it set 500×400); it only places the legend.
-
-### Removed
-- The `:convergence` look preset: it was listed in the menu but changed nothing.
 
 ### Breaking
 - **Blueprints and realizations.** An export is a *realization* (the CSV: values, sweep, active methods) of a
@@ -275,6 +148,27 @@ What has changed since the last release. Released versions are described in the
   - a CSV without a blueprint holds values for solvers of packages and runs no code (as before); it can't hold
     objects;
   - in the window, the question before code runs is asked once per blueprint and session.
+
+## 0.9.0
+
+### Fixed
+- **CSV files: pairs, and `Dict`s of `Float32`, `SVector`s etc.** (`:a => 1`, `Dict(:a => 1.5f0)`) are written as
+  literals that read back with value and type (before, a pair as `Pair(first=…, second=…)`, which read back as text,
+  and such `Dict`s with other value types). The data hash is unchanged. `nothing` and `missing` inside a container
+  read back as they are, too (PDEStudioCore refuses them as parameter values and says why when they run).
+
+### Changed
+- **Reloading an export applies the CSV to the blueprint's configuration, objects from the blueprint:** the shared
+  parameters, the sweep, the active methods, their parameters, the reference and the post-processor are the CSV's
+  (see *Blueprints and realizations* under Breaking). Parameters the CSV can only hold as text (*objects*: structs,
+  enums, containers holding one; `Object` rows) are taken from the blueprint's configuration, at the same parameter
+  and with that text; a missing or different one is an error naming the parameter. Simulation presets take their
+  objects from the bound configuration in the same way, and the editors (Shared, Methods, Advanced) refuse to
+  overwrite an object: change it in the configuration file.
+- **Exports of configurations PDEStudioCore can't run** (e.g. a function as a parameter) warn that the CSV can't run
+  either.
+
+### Breaking
 - **An export fails if one of the configuration's `sources` is missing** (before: it was skipped with a warning, and
   the CSV couldn't run).
 - **Needs PDEStudioCore with configuration files and source bundles** (`load_config_file`, `load_config_function`,
@@ -289,12 +183,214 @@ What has changed since the last release. Released versions are described in the
 - **A CSV can't replace an object:** a `Simulation` row for a parameter that is an object of the sources'
   configuration (or, for simulation presets, of the bound configuration) is an error. A struct and its text have
   the same identity, so the text would silently replace the struct.
-- **No more support for PDEStudioCore without `load_sources`** (the compat is 0.11) and for exports that bundled
+- **No more support for PDEStudioCore without `load_sources`** (the compat is 0.12) and for exports that bundled
   their sources as `<export>_source_<i>.jl`.
+
+## 0.8.0
+
+### New
+- `studio_export(...; rasterize = true)` (or a resolution factor, `rasterize = 3`) draws the plots as images inside
+  PDF/SVG for one export (Files → Settings → Rasterization): a heatmap of a fine grid becomes a small file.
+
+### Fixed
+- A label equal to its key (e.g. `set_label!(:t, "t")`) is exported and reloaded (it was dropped and came back as
+  the default "Time (T)").
+
+### Changed
+- **Log axes keep their scale:** values of a line or scatter plot that aren't positive are left out (a gap, no
+  marker) instead of switching the axis to a linear scale; gridded plots still fall back when their data leaves the
+  positive range.
+
+### Breaking
 - **A configuration file ends with a `SimulationConfig` or a function without arguments** that returns one
   (`load_config_file!`, `set_sim_config!("file.jl")`, the bundled sources of a CSV). A function with arguments,
   also optional (`get_config(N = 12)`) or keyword ones, is refused with an error instead of being called with its
   defaults.
+
+## 0.7.6
+
+### Changed
+- **The configuration's own file is the last source:** loading a `.jl` configuration moves the file to the end of
+  `sources` if the configuration lists it elsewhere (before, it stayed in place, and was only appended when missing),
+  and reloading an export keeps the file that returned the configuration last. Runs include it after the helper
+  files, so it may use and override what they define (PDEStudioCore's sources contract).
+
+## 0.7.5
+
+### New
+- **Zoom insets:** `studio_inset!(xlims, ylims; plot, position, size)` shows a region of a 1D subplot in a corner
+  axis (with a box marking it), also in exports; `studio_clear_insets!()` removes them. The insets are the UI option
+  page *UI → Zoom Inset*, saved with the look: the first has `x_lims`, `y_lims`, `visible`, `position`, `size`,
+  `plot`; `more_insets` lists further ones as `(x_lo, x_hi, y_lo, y_hi)`, optionally with corner, size and subplot.
+- **External Series:** data from outside (a paper's table, a curve `y(x)` over a heatmap) drawn in the 1D and 2D
+  plots like the HUD, in the plot's coordinates: the UI scope *External Series* holds the points per label (`data`),
+  the x variable and the vertical one they belong to (the dependent field of a 1D plot, the y variable of a 2D plot;
+  they are hidden while the plot shows others), line style, width and marker size; colours and markers continue
+  the methods' lists. They get legend entries, count for the limits, are drawn by exports and saved with
+  the look. `studio_add_series!(label, x, y)` adds one for the plotted axes, `studio_clear_series!()` removes them;
+  in the window, *Load* (or a drop) of a plain CSV file with two numeric columns adds one named after the file.
+- **Compare: fields:** one subplot per dependent field (`studio_set!(:compare_target => :fields, :compare_values =>
+  [:l1error, :l2error])`), each with its own y label and range.
+- **Error view:** `set_error_field!(true)` (Files tab, Data: *u − u_ref: on/off*) adds the field *u − u_ref*
+  (`:reference_error`), the pointwise difference of the data to the reference at the drawn points, selectable like a
+  statistic.
+- **No marker for a method or line:** `:none` in the markers list (also `nothing` or a blank character).
+- **Reversed axes:** the axis option `reversed` (`studio_option!(:x_axis_1d, :reversed, true)`, e.g. ε → 0 to the right).
+- **Names for swept values:** `set_value_label!(param, value => "name", …)` (also the tuples of a joint sweep);
+  titles, compared subplots, lines and the slider label show the name. Exports keep them (`Scene, Value_Labels`).
+  In the window: *UI → Labels → Swept Values*, one row per swept value.
+- **Convergence rates and number tables:** `studio_rates(plot)` (local log-log slopes per method or line, also in
+  `describe_studio` over a swept parameter) and `studio_export_data(path)` (the plotted numbers with the slopes, as
+  Markdown or CSV). The Export button writes them for a name ending in `.md` (Markdown) or `.txt` (CSV text), or
+  with `md` / `txt` among the export formats next to the figure.
+- **No-compute mode:** `set_compute!(false)`, `launch_plotter(config; compute = false)` or the Files tab's *Compute:
+  on/off* button: nothing is computed or written (a dry run); missing runs stay gaps and are listed (status line, `studio_state().missing_runs`,
+  `describe_studio`). Exports record the save path and the run files (`save_path`, `run_files`); loading one where
+  files are missing names them.
+- **Lines over a swept parameter or time** (Plot tab, *Lines* and *Line Values*; `studio_set!(:line_target => …,
+  :line_values => …)`): 1D plots draw one line per method and value, labelled in the legend, e.g. the initial
+  conditions of a study in one panel or profiles at several times. With the methods compared (one subplot each) the
+  lines are named and coloured by their value, the same in every subplot, and the legend lists the values. The Plot
+  tab shows its legend and lines rows for the 1D line and scatter styles only.
+
+### Changed
+- **One configuration per studio is a documented design contract:** the studio binds exactly one `SimulationConfig`
+  (sliders, caches, comparisons, lines, CSV state and the agent API assume one sweep and one method list); this will
+  not change. Results of other configurations are combined into one, brought in as External Series or plotted
+  separately (see the README and the docs home page).
+
+## 0.7.4
+
+### New
+- **Joint sweeps** (`joint_sweep` of PDEStudioCore 0.6.2: several parameters changing together, e.g. `N` and a cell
+  width `6/N`) are shown over their first parameter: one numeric slider named by it, usable as a plot axis. Scripts
+  name it by its first parameter (sliders, axis and compare menus); titles name all of its parameters
+  (`N = 80, IC Cell = 0.075`).
+- **Statistics on references:** a reference evaluates the registered statistics that need no reference and runs the
+  configuration's post-processor, so derived fields (primitive variables, …) can be drawn against it. A
+  post-processor that fails on reference data is reported once; the reference is then drawn without its fields.
+- **Compare Values** (Plot tab, `studio_set!(:compare_values => …)`): a comparison shows the values listed, e.g.
+  `1e-5, 1e-3` (the nearest swept values or times), `1, 4` (components) or method names; `all` as before. It is a
+  layout option, so presets and exported CSV files keep it.
+- **Reference slopes** (`:reference`) are labelled (`slope −2`) and run just below the curve whose log-log slope is
+  closest to them, instead of from an axis corner across the whole plot.
+- **`studio_export(name; formats, dpi, fps, duration)`:** the *Export* button for scripts and agents. It writes the
+  figure (or an animation for a name ending in `.mp4`, `.gif`, …) and the CSV state, and returns the paths.
+
+### Fixed
+- **Labels of reference slopes keep apart**, also for several slopes next to one curve: each goes to the first of a few
+  places along its line (and on either side of it) that is clear of the other labels, slopes and curves.
+- **Compare Values goes back to `all`** when a configuration with other swept values is bound or launched (a relaunch
+  of the same sweep keeps it); the values it named may not exist there.
+- **Titles:** a tuple value shows its elements (`jitter = 0.200`, was `(0.2,)`), and the values of one parameter or
+  comparison use one notation (`1e-5, 1e-4, 1e-3`, was `1e-5, 0.0001, 0.001`).
+- **A grid of subplots shows the axis labels once** per row and column (they repeated on every subplot).
+- **References of 1-D data are drawn at 1000 points** in space by default (were 200), so shocks stay sharp; a
+  resolution set with `set_resolution!(…; is_ref = true)` or on the Resolution page is kept.
+- **Log-axis ticks fit the panel:** narrow panels get decades or every k-th decade instead of overlapping 1-2-5
+  labels such as `2×10⁻⁵` (the label sizes are estimated from the axis size and the tick label size), and the
+  axis option `tick_count` limits the number of log ticks (it was ignored on log axes).
+- **Exports in a headless studio no longer hang:** the export ended with `display` of the window, which with
+  CairoMakie opened the image in a viewer (`xdg-open`) that never returned. `studio_headless!` also turns that
+  viewer off (`CairoMakie.activate!(visible = false)`).
+- **An animation export leaves the view as it was:** the animated slider is put back after recording (it stayed at
+  its last value), and a locked camera's view is no longer skipped once after an export without a lock.
+
+## 0.7.3
+
+### Fixed
+- **Log-axis labels** are plain numbers if all ticks lie in [0.001, 10⁵) and powers of ten (10⁻⁶, 2×10⁻⁶) otherwise,
+  instead of decimals such as `0.000001`. A custom tick format or scale offset is kept.
+- **Small and large values in titles** are written as `1e-5` and `2.5e6`, in compare titles (were `1.0e-5`) and in
+  the other titles (were `1e-05`, `2.5e+06`).
+- **Lines with markers:** the docs of the lines styles and of `studio_set!` point to *Scatter Lines*
+  (`:scatter_lines`), and the scatter page lists its marker options.
+
+## 0.7.2
+
+### New
+- **Exports name the code they can't run again:** solvers, reference, post-processor and statistics (`calc_stat`
+  methods) defined neither in a file of the configuration's `sources` nor in a package are named in the status line
+  and the log, and recorded in the CSV (`Metadata, General, code_outside_sources`). The CSV also lists the registered
+  statistics (`statistics`), and loading it warns about those the session doesn't register.
+
+### Fixed
+- **Titles of statistics** no longer show the slider value of a dimension the statistic doesn't keep (an error over
+  `N` showed "Position (X) = −0.0101").
+- **Log axes** have ticks at 1, 2, 3, 5 × 10ᵏ (as the range allows), written as numbers, instead of ticks like
+  `10^2.5`.
+- **Smaller default markers** (8 px, were 15 px) in the 1-D and particle styles.
+- **Loading the package prints nothing** (the reset of the look at start-up logged an Info line).
+- **Results of earlier source code** (kept after editing a configuration) are still counted in the status line, but no
+  longer turn it orange.
+
+### Changed
+- **`set_label!` is exported:** give parameters, methods, statistics and dimensions display names, e.g.
+  `set_label!(:Grid_Ns__1, "N")` instead of the automatic "Grid Ns[1]".
+
+## 0.7.1
+
+### New
+- **`set_figure_path!` / `get_figure_path`:** the folder for exports (`figures/`, `animations/`) and
+  `studio_snapshot` (`snapshots/`), so figures can be saved on your own computer while the data stays on a server
+  (`set_save_path!`). The default is still the save path; configuration files are also searched for in the figure
+  path's export folders.
+
+## 0.7.0
+
+### Fixed
+- **A reference method first in the plot data hid every statistic** (e.g. methods `(:analytic, :godunov)`: the
+  axis menus lost the errors and `studio_set!(:u_axis => :l2error)` threw). The menus and the agent API now take a
+  non-reference method's data as the template.
+- **Configurations without `methods`** (the shared parameters alone, supported by PDEStudioCore) ran and were drawn
+  as the single method `:default` instead of "No methods selected".
+- **The studio works on a copy of the bound `SimulationConfig`**: edits in the window (methods, parameters, the
+  sweep) no longer change the configuration passed to `set_sim_config!` / `launch_plotter`.
+- `reset_manager!()` with an open window closes it first (it was left without widgets and with its animation running).
+- An animation export stops a playing animation first (its timer moved the slider while the frames were recorded).
+- Display resolutions are limited in total (50 million points of one dataset), not only per axis.
+- Relaunching the window after Run (more dimensions, a structural CSV) no longer calls `display` in a browser session.
+- Uploads over the size limit are refused by the server as well, not only by the page.
+- The load confirmation of an export covers every file it may run (the bundled copies wherever they are found and
+  their originals).
+- `studio_set!(:plot_style => :particles)` picks the particle style of the data's dimension (it chose the 1D style).
+- CSV files keep small integer types (`Int32(5)`), `missing` and empty strings inside containers; `_needs_type`
+  writes integers other than `Int` with their type.
+- Preset names cannot contain path separators or `..` (a preset file is only looked up inside the preset folder).
+- Colour ranges must be finite and ordered (`[hi, lo]`, `[a, a]` and `NaN` were accepted).
+- The docstring of `save_params_to_csv` described the old `<name>_source_<i>.jl` layout; a `:None` typo in the
+  title helper.
+
+### Changed
+- The `:publication` look preset no longer sets the plot size (it set 500×400); it only places the legend.
+
+### Removed
+- The `:convergence` look preset: it was listed in the menu but changed nothing.
+
+## 0.6.1
+
+### Fixed
+- **`particles_lines` joins the particles along the axis**, not in storage order: particle management stores inserted
+  particles last, so the lines ran back and forth across the plot.
+- **`studio_set!` makes the changes of one call in the order the controls depend on each other** (style, methods,
+  layout and comparison, axes, dependent field, then the sliders after the rest is applied): ending a comparison and
+  setting the slider it held, or setting the x axis and a statistic it offers, works in one call. Every name is
+  checked before anything is set (and so are the values of the sliders that are usable), and a slider the same call
+  puts on an axis or into the comparison is left as it is.
+- **Small and large values in titles, slider labels and descriptions** have 3 significant digits (`τ = 1e-05`, was
+  `0.000`; `0.0125`, was `0.013`); values from 0.1 to 10⁵ keep 3 decimals.
+- **Names of parameters without a label:** an entry of a tuple parameter is shown in brackets (`Grid_Ns__1` is
+  "Grid Ns[1]", was "Grid Ns  1"; `__all` is "(all)"), and words written with capitals keep them (`PDE_tau` is
+  "PDE Tau", was "Pde Tau").
+- **Long method names in the titles of compared methods** are broken into lines at spaces or underscores (a word
+  wider than the plot is shortened in its middle with "…", and the start compared names share is left out, so they
+  stay distinct; at most two lines, one line on 3D axes) instead of running into the next plot.
+
+### Changed
+- **Statistics for agents:** the `:u_axis` entry of `studio_controls` / `describe_studio` and the error of an
+  unavailable `:u_axis` value name the statistics the current axes don't offer and the call that plots them (e.g.
+  `studio_set!(:x_axis => :t, :u_axis => :l1error)`, with `:plot_style => :lines` in 2D/3D and particle styles).
+  `studio_state` reports titles as one line of text.
 
 ## 0.6.0
 

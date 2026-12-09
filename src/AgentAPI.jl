@@ -36,6 +36,7 @@ function _studio_window()
     (manager.is_open && !isnothing(manager.master_fig)) ||
         throw(ArgumentError("no studio window is open: start one with `launch_plotter(config; style)` " *
                             "(after `studio_headless!()` to run without a display)"))
+    _run_time_axis_rebuild!()   # (scheduled by a slider move: a script sees the rebuilt comparison / lines over time)
     return manager.master_fig
 end
 
@@ -390,7 +391,11 @@ resolution. `dpi` (PNG/JPEG and animations), `fps` and `duration` (animations, i
 settings for this export, and so does `rasterize`: `true` draws the plots (heatmaps, lines, contours, …) as images
 inside vector formats (PDF/SVG: much smaller files for fine grids; the text and axes stay vectors), an integer sets the
 resolution factor of those images (`rasterize = 3`), `false` draws everything as vectors (Files → Settings →
-Rasterization). A failed export throws an `ErrorException` with the status line.
+Rasterization). A name ending in `.md`, `.txt` or `.csv` writes the plotted numbers instead of a figure
+([`studio_export_data`](@ref)); `"table.csv"` writes `table_data.csv`, since `table.csv` is the state CSV of the
+export `table`. A failed export throws an `ErrorException` with the status line, also an export while *Run
+Simulation* is pending (the plots would show the previous data while the CSV holds the new configuration; nothing is
+written): press `:run` (or reset the simulation) first.
 
 ```julia
 studio_export("profiles")                          # profiles.png and profiles.csv (the default settings)
@@ -423,9 +428,11 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
         throw(ArgumentError("studio_export: rasterize = $(repr(rasterize)): true, false or an integer resolution factor ≥ 1"))
     raster = rasterize isa Integer && !(rasterize isa Bool) ?
              (rasterize >= 1 || throw(ArgumentError("studio_export: rasterize = $rasterize: a resolution factor ≥ 1, or true/false"));
-              [:rasterization_enabled => true, :rasterization_quality => Int(rasterize)]) :
-             rasterize isa Bool ? [:rasterization_enabled => rasterize] : Pair{Symbol, Any}[]
-    given = filter(p -> !isnothing(p[2]), [:dpi => dpi, :animation_FPS => fps, :animation_time => duration, raster...])
+              # (typed pairs: `[:a => true, :b => 3]` would promote `true` to the Int 1, which the renderer can't take)
+              Pair{Symbol, Any}[:rasterization_enabled => true, :rasterization_quality => Int(rasterize)]) :
+             rasterize isa Bool ? Pair{Symbol, Any}[:rasterization_enabled => rasterize] : Pair{Symbol, Any}[]
+    given = filter(p -> !isnothing(p[2]),
+                   Pair{Symbol, Any}[:dpi => dpi, :animation_FPS => fps, :animation_time => duration, raster...])
     saved = [k => get(settings, k, nothing) for (k, _) in given]
     empty!(manager.last_export)
     manager.export_request = (name = String(name), formats = fmts)
@@ -915,6 +922,7 @@ function studio_set!(changes::Pair...; apply::Bool = true)
         _restore_controls!(saved, !isnothing(pressed))
         rethrow()
     end
+    _run_time_axis_rebuild!()   # (a slider moved to a run with other times: the comparison / lines over time follow)
     note = isempty(skipped) ? "" : "; not set: $(join(repr.(skipped), ", ")) (disabled by this call: a plot axis, the " *
                                     "compare target, or not kept by the dependent field)"
     reported = _status_text() != before || manager.render_failures != failures ?
@@ -1265,6 +1273,8 @@ function studio_option!(scope::Symbol, key::Symbol, value)
     _studio_window()
     _check_ui_scope(scope)
     target = manager.ui[scope]
+    _is_removed_ui_option(scope, key) &&
+        throw(ArgumentError("the option :$key of scope :$scope was removed (it did nothing); see `REMOVED_UI_OPTIONS`"))
     haskey(target, key) || throw(ArgumentError("scope :$scope has no option :$key; options: " *
                                                join(repr.(sort!(collect(keys(target)))), ", ")))
     default = _option_default(scope, key, target[key])
@@ -1293,7 +1303,7 @@ function _option_default(scope, key, current)
 end
 
 # Options that count something: whole numbers only
-const _WHOLE_NUMBER_OPTIONS = (:levels, :tick_count, :method_index, :bottom_margin, :animation_FPS, :dpi,
+const _WHOLE_NUMBER_OPTIONS = (:levels, :tick_count, :method_index, :animation_FPS, :dpi,
                                :rasterization_quality, :mp4_compression)
 
 # Why `val` doesn't fit the option `key` whose default is `default` (the types the UI tab keeps), or `nothing`;

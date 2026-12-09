@@ -26,7 +26,7 @@ These styles are optimized for single-axis data projections, often used to compa
 
 | Style | Description | Additional Dependencies |
 | :--- | :--- | :--- |
-| **1D Scatter** (`:scatter_1d`) | Discrete points bound to a continuous scalar colormap, displaying a single method. | `:color_map`, `:color_range`, `:bottom_margin`, `:method_index`. |
+| **1D Scatter** (`:scatter_1d`) | Discrete points bound to a continuous scalar colormap, displaying a single method. | `:color_map`, `:color_range`, `:method_index`. |
 | **Scatter Colors** (`:scatter_colors`) | Categorically colored points that support overlaying multiple numerical methods simultaneously. | `:colors`. |
 | **Scatter Lines** (`:scatter_lines`) | Discrete markers connected by continuous strokes, merging point tracking with line aesthetics. | `:colors`, `:line_width`, `:line_styles`, `:dashed_lines`, `:markers`, `:marker_size`, `:reference`. |
 
@@ -35,6 +35,6 @@ These styles handle complex 2D domains and 3D volumetric point clouds, relying e
 
 | Style | Description | Additional Dependencies |
 | :--- | :--- | :--- |
-| **2D Scatter** (`:scatter_2d`) | 2D particle grids or moving tracking points, tied directly to the Colorbar system. | `:color_map`, `:color_range`, `:bottom_margin`, `:method_index`. |
+| **2D Scatter** (`:scatter_2d`) | 2D particle grids or moving tracking points, tied directly to the Colorbar system. | `:color_map`, `:color_range`, `:method_index`. |
 | **2D Scatter Surface** (`:scatter_surface`) | Projects 2D points into an `Axis3` bounding box, elevating them along the Z-axis based on their scalar magnitude. | `:color_map`, `:color_range`, `:method_index`. |
 | **3D Scatter** (`:scatter_3d`) | True volumetric point clouds floating in 3D space, perfect for Lagrangian simulations. | `:color_map`, `:color_range`, `:method_index`. |

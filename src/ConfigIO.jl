@@ -925,6 +925,10 @@ function load_and_apply_csv!(parsed::Dict, raw = nothing; config = nothing, sour
         scope = Symbol(scope_str)
         for (k_str, v) in dict
             key = Symbol(k_str)
+            if _is_removed_ui_option(scope, key)   # (an option of an older version: ignored)
+                @debug "Ignoring UI, $scope_str, $k_str from the file: the option was removed."
+                continue
+            end
             val = _coerce_ui_value(scope, key, v, _raw_value(raw, "UI", scope_str, k_str))
             # values the plot can't be drawn with are refused, as in the editor (the current value stays)
             reason = _invalid_ui_reason(key, val)
