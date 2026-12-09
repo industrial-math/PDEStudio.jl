@@ -2761,6 +2761,19 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
     end
     @test isnothing(studio_clear_series!()) && isnothing(studio_clear_insets!())
     @test (!haskey(manager.ui, :series) || isempty(manager.ui[:series][:data])) && isempty(PDEStudio._ui_insets())
+
+    # 6. Without statistics in the data the dependent field's hint (and its error) says how to get them
+    registry = deepcopy(get_stat_registry())
+    reset_stat_registry!()
+    launch_plotter(test_heat_1d(); style = :lines)
+    label = only(c for c in studio_controls() if c.name === :u_axis).label
+    @test occursin("no statistics are registered", label) && occursin("set_stat_preset!(\"hyperbolic\")", label)
+    err = try studio_set!(:x_axis => :t, :u_axis => :l1error); "" catch e; sprint(showerror, e) end
+    @test occursin("u_axis has no option :l1error", err) && occursin("No statistics are registered", err)
+    register_stat!(:mass, :time)   # (registered after the run: a new run computes it)
+    @test occursin("computed by a new run", only(c for c in studio_controls() if c.name === :u_axis).label)
+    set_stat_registry!(registry)
+    reset_plotter!()
 end
 
 ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin

@@ -51,7 +51,7 @@ schemes. Other built-in examples:
 
 | Example | Equation | Tip |
 | :--- | :--- | :--- |
-| `test_burgers_1d()` | inviscid Burgers: a shock, conservative vs non-conservative schemes | X-Axis → Time, U-Axis → Mass |
+| `test_burgers_1d()` | inviscid Burgers: a shock, conservative vs non-conservative schemes | `set_stat_preset!("hyperbolic")` before `@launch` (the run computes the statistics), then X-Axis → Time, U-Axis → Mass |
 | `test_heat_1d()` | heat equation: explicit (unstable at `r = 0.6`), implicit, Crank–Nicolson | slider R |
 | `test_heat_2d()` | heat equation in 2D: explicit vs ADI | `@launch heatmap test_heat_2d()` |
 | `test_poisson_2d()` | Poisson equation: Jacobi, Gauss–Seidel, SOR; time = iterations | `@launch heatmap test_poisson_2d()` |

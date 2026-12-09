@@ -142,11 +142,15 @@ is). Every name is checked before anything is set. A name or value that doesn't 
 ones, so an agent can correct itself.
 
 **Statistics** (errors, mass, …) are dependent fields (`:u_axis`) over the dimensions they keep or over swept
-parameters, in a 1D grid style such as `lines` (particle data is converted):
+parameters, in a 1D grid style such as `lines` (particle data is converted). A run computes the statistics registered
+before it, so register them first (`set_stat_preset!("hyperbolic")`: errors, mass, norms; or `register_stat!`), then
+run; without statistics the solution is the only dependent field:
 
 ```julia
+set_stat_preset!("hyperbolic")                                           # before the run (in an open studio: then studio_press!(:run))
+launch_plotter(test_advection_1d())
 studio_set!(:plot_style => :lines, :x_axis => :t, :u_axis => :l1error)   # the error over time
-studio_set!(:x_axis => :N, :u_axis => :l1error, :t => 1.0)               # the error over a swept parameter, at t = 1
+studio_set!(:x_axis => :cfl, :u_axis => :l1error, :t => 1.0)             # the error over a swept parameter, at t = 1
 ```
 
 For lines with markers (a convergence plot), use the style `:scatter_lines` (*Scatter Lines*) instead of `:lines`;
@@ -159,7 +163,7 @@ over the axis of the run with the largest extent along it: each run shows its va
 is blank where its own axis ends.
 
 The `:u_axis` entry of `studio_controls` (and `describe_studio`) names the statistics the current axes don't offer and
-how to get them. An x-axis entry `:l1error|t` is something else: it puts the statistic on the x axis, against the
+how to get them, or, when the data has none, how to compute them. An x-axis entry `:l1error|t` is something else: it puts the statistic on the x axis, against the
 dependent field.
 
 The look (the *UI* tab) is changed with [`studio_option!`](@ref); [`studio_options`](@ref) lists the scopes and keys:

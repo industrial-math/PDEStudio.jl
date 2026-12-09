@@ -850,10 +850,13 @@ value each control has now (for a dimension slider the time or coordinate of the
 nearest to the slider, as in [`studio_controls`](@ref)) and the status line.
 
 Statistics are dependent fields (`:u_axis`) over the dimensions they keep or over swept parameters, in a 1D grid style
-(particle data is converted): an error over time is `studio_set!(:plot_style => :lines, :x_axis => :t, :u_axis =>
-:l1error)`, over a swept parameter `studio_set!(:x_axis => :N, :u_axis => :l1error)`. The latter takes each run at its
-stored time nearest to the `:t` slider (runs with other time steps can differ there; for convergence studies use a
-common output time or a statistic of the final state). For lines with markers use `:plot_style => :scatter_lines`.
+(particle data is converted). They are computed by the run for the statistics registered before it: call
+`set_stat_preset!("hyperbolic")` (errors, mass, norms) or `register_stat!` first, then run (`launch_plotter` or
+`studio_press!(:run)`); without statistics, the solution is the only dependent field. Then an error over time is
+`studio_set!(:plot_style => :lines, :x_axis => :t, :u_axis => :l1error)`, over a swept parameter
+`studio_set!(:x_axis => :N, :u_axis => :l1error)`. The latter takes each run at its stored time nearest to the `:t`
+slider (runs with other time steps can differ there; for convergence studies use a common output time or a statistic
+of the final state). For lines with markers use `:plot_style => :scatter_lines`.
 
 ```julia
 studio_set!(:plot_style => :heatmap, :x_axis => :x, :y_axis => :t)
@@ -1066,13 +1069,24 @@ function _set_menu_control!(name, menu, value)
 end
 
 # The statistics of the data the dependent field doesn't offer with the current axes (or only `stat`), and how to get
-# them: statistics are fields over the dimensions they keep and over swept parameters, plotted with a grid style
+# them: statistics are fields over the dimensions they keep and over swept parameters, plotted with a grid style; for
+# data without statistics, how to compute them
 function _statistics_hint(stat = nothing)
     data = manager.plot_data[]
     isempty(data) && return ""
     pd = _primary_sweep(data)
     sim = _get_first_valid(pd)
     isnothing(sim) && return ""
+    # (no statistics in the data: they are computed by a run, for the statistics registered before it)
+    if all(==(:Solution), keys(sim.stats))
+        registered = sort!(Symbol[k for k in keys(get_stat_registry()) if k !== :Solution])
+        isempty(registered) &&
+            return "no statistics are registered, so the solution is the only dependent field: register some before " *
+                   "the run that computes them, e.g. set_stat_preset!(\"hyperbolic\") (errors, mass, norms) or " *
+                   "register_stat!, then studio_press!(:run)"
+        return "the data has no statistics: the registered ones ($(_short(join(repr.(registered), ", "), 120))) are " *
+               "computed by a new run, studio_press!(:run)"
+    end
     offered = Set(o[2] for o in manager.widgets[:u_axis].options[])
     params = Symbol.(pd.active_param_keys)
     kept(k) = PDEStudioCore.get_kept_dims(k, sim.domain)
