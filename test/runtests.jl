@@ -331,8 +331,7 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         typed = Dict{Symbol, Any}(:f32 => 1.5f0, :f16 => Float16(0.1), :inf32 => Inf32, :svec => SVector(1.0, 2.0),
                                   :sv32 => SVector(0.1f0, 2.0f0), :tup => (1.5f0, 2), :anyv => Any[1.5f0, "a"],
                                   :vec_sv => [SVector(1.0, 2.0)], :f64 => 0.1, :text => "SA{Float64}[1.0]",
-                                  # (`val2str` writes a pair as struct text: written as a literal)
-                                  :pair => :a => 1, :d32 => Dict(:a => 1.5f0))
+                                  :d32 => Dict(:a => 1.5f0))
         cfg = SimulationConfig(ParamDict(typed...), create_method_dict(:m => create_param_dict(:dt => 0.5f0)), [:m];
                                varied = create_varied_dict(:cfl => Any[0.2f0, 0.4f0]))
         rows = PDEStudio._CSVRows()
@@ -346,7 +345,9 @@ ingroup("helpers") && @testset "PDEStudio: Helpers" begin
         @test back.methods[:m][:dt] === 0.5f0 && isequal(back.varied[:cfl], Any[0.2f0, 0.4f0])
         # `nothing` / `missing` inside a container (which PDEStudioCore refuses as parameter values, with an error that
         # says why) read back as they are: data, not text (and not objects the editors refuse)
-        for v in Any[(nothing, 1.0), Any[nothing, :minmod], Dict(:a => nothing), Any[missing, 1]]
+        # (and a pair, which `val2str` writes as struct text: written as a literal. PDEStudioCore versions that refuse
+        # pairs as parameter values still read the cell back)
+        for v in Any[(nothing, 1.0), Any[nothing, :minmod], Dict(:a => nothing), Any[missing, 1], :a => 1]
             back_v = PDEStudio._csv_readback(PDEStudio._csv_text(v))
             @test isequal(back_v, v) && typeof(back_v) == typeof(v) && !PDEStudio._csv_object(v)
         end
