@@ -36,6 +36,7 @@ function _studio_window()
     (manager.is_open && !isnothing(manager.master_fig)) ||
         throw(ArgumentError("no studio window is open: start one with `launch_plotter(config; style)` " *
                             "(after `studio_headless!()` to run without a display)"))
+    _run_time_axis_rebuild!()   # (scheduled by a slider move: a script sees the rebuilt comparison / lines over time)
     return manager.master_fig
 end
 
@@ -922,6 +923,7 @@ function studio_set!(changes::Pair...; apply::Bool = true)
         _restore_controls!(saved, !isnothing(pressed))
         rethrow()
     end
+    _run_time_axis_rebuild!()   # (a slider moved to a run with other times: the comparison / lines over time follow)
     note = isempty(skipped) ? "" : "; not set: $(join(repr.(skipped), ", ")) (disabled by this call: a plot axis, the " *
                                     "compare target, or not kept by the dependent field)"
     reported = _status_text() != before || manager.render_failures != failures ?

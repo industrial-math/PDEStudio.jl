@@ -3001,6 +3001,102 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot data (headless)" begin
     reset_plotter!()
 end
 
+ingroup("agent") && @testset "Bug hunt 2026-12-08: times of compare and lines over time (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    # A sweep over the final time changes the time axis (T_end = 0.5: 8 snapshots up to 0.55, T_end = 4: 52 up to
+    # 4.0); `tag` doesn't (the solver ignores it). Comparisons and lines over time are at the selected run's times.
+    tcfg = SimulationConfig(create_param_dict(:cfl => 0.5, :N => 40, :T_end => 0.5, :tag => 1,
+                                              :sim_func_name => :exact_transport_1d),
+                            create_method_dict(:transport => create_param_dict()), [:transport];
+                            varied = create_varied_dict(:T_end => [0.5, 4.0], :tag => [1, 2]))
+    launch_plotter(tcfg; style = :lines)
+    pd = manager.plot_data[][:transport]
+    run_at(T) = pd.data[PDEStudio._build_param_indices(pd, Any[k === :T_end ? T : 1 for k in pd.active_param_keys])...]
+    t_short, t_long = run_at(0.5).axes[2], run_at(4.0).axes[2]
+    @test length(t_short) == 8 && last(t_long) > 3.9
+    # the time of the snapshot of run `d` a curve `u` shows (its values are the run's at that time)
+    shown_time(d, u) = (k = findfirst(k -> [v[1] for v in d.u[:, k]] == u, eachindex(d.axes[2]));
+                        isnothing(k) ? nothing : d.axes[2][k])
+    texts(name, ts) = ["$name = $(PDEStudio._fmt_compare(t; sci = PDEStudio._sci_set(ts)))" for t in ts]
+    nearest(ts, v) = ts[argmin(abs.(ts .- v))]
+    function check_compare(T, ts)
+        st = studio_state()
+        @test manager.compare_state[4] == ts
+        @test st.compare.plots == texts("t", ts) && [p.title for p in st.plots] == texts("t", ts)
+        @test [shown_time(run_at(T), studio_data(i).methods[:transport].u) for i in eachindex(ts)] == ts
+    end
+    function check_lines(T, ts)
+        @test manager.line_state[1] === :time && manager.line_state[4] == ts
+        dd = studio_data(1)
+        keys_drawn = [Symbol("transport##$j") for j in eachindex(ts)]
+        @test sort(collect(keys(dd.methods))) == sort(keys_drawn)
+        @test [manager.series_labels[k] for k in keys_drawn] == texts(PDEStudio.frontend_key(:t), ts)
+        @test [shown_time(run_at(T), dd.methods[k].u) for k in keys_drawn] == ts
+    end
+    long_picks = t_long[PDEStudio._compare_picks(length(t_long))]   # (12 evenly spaced, the first and the last)
+    @test first(long_picks) == 0.0 && last(long_picks) == last(t_long)
+
+    # 1. Compare: time over the selected run's times, rebuilt when the slider moves to a run with other times
+    studio_set!(:compare_target => :time)
+    check_compare(0.5, t_short)
+    studio_set!(:T_end => 4.0)
+    check_compare(4.0, long_picks)
+    @test !manager.time_rebuild_scheduled
+    # a slider moved in the window (no scripting call): the rebuild runs after the slider step, by itself
+    slider = manager.widgets[manager.reverse_map[:T_end]]
+    set_close_to!(slider, 0.5)
+    @test manager.time_rebuild_scheduled && manager.compare_state[4] == long_picks   # (not inside the slider step)
+    @test timedwait(() -> !manager.time_rebuild_scheduled, 10.0) === :ok
+    @test manager.compare_state[4] == t_short && length(manager.compare_state[3]) == length(t_short)
+    check_compare(0.5, t_short)
+    studio_set!(:T_end => 4.0)
+    check_compare(4.0, long_picks)
+    # a run with the same times: nothing is rebuilt (the axes stay)
+    ax = PDEStudio._plot_axes()[1]
+    set_close_to!(manager.widgets[manager.reverse_map[:tag]], 2)
+    @test !manager.time_rebuild_scheduled && PDEStudio._plot_axes()[1] === ax
+    check_compare(4.0, long_picks)
+    studio_set!(:tag => 1)
+    # typed times are kept: each subplot draws (and is titled with) the selected run's nearest snapshot
+    studio_set!(:compare_values => [0.3, 2.0, 9.0])
+    check_compare(4.0, [nearest(t_long, v) for v in (0.3, 2.0, 9.0)])
+    studio_set!(:T_end => 0.5)
+    check_compare(0.5, unique([nearest(t_short, v) for v in (0.3, 2.0, 9.0)]))   # (2 and 9: both the last one)
+    @test only(c.value for c in studio_controls() if c.name === :compare_values) == "0.3, 2.0, 9.0"
+    studio_set!(:T_end => 4.0)
+    csv_compare = studio_export("compare_time"; formats = [:png])[end]
+
+    # 2. Lines over time, the same
+    studio_set!(:compare_target => :none, :compare_values => :all)
+    studio_set!(:line_target => :time)
+    check_lines(4.0, long_picks)
+    studio_set!(:T_end => 0.5)
+    check_lines(0.5, t_short)
+    set_close_to!(slider, 4.0)
+    @test timedwait(() -> !manager.time_rebuild_scheduled, 10.0) === :ok
+    check_lines(4.0, long_picks)
+    studio_set!(:line_values => "0.3, 2.0")
+    check_lines(4.0, [nearest(t_long, v) for v in (0.3, 2.0)])
+    studio_set!(:T_end => 0.5)
+    check_lines(0.5, [nearest(t_short, v) for v in (0.3, 2.0)])
+    studio_set!(:T_end => 4.0)
+    csv_lines = studio_export("lines_time"; formats = [:png])[end]
+
+    # 3. The exports load back with the values as typed and the times of their run
+    for (csv, check) in ((csv_compare, () -> check_compare(4.0, [nearest(t_long, v) for v in (0.3, 2.0, 9.0)])),
+                         (csv_lines, () -> check_lines(4.0, [nearest(t_long, v) for v in (0.3, 2.0)])))
+        reset_plotter!()
+        launch_plotter(tcfg; style = :lines)
+        set_sim_config!(csv)
+        studio_press!(:run)
+        check()
+    end
+    reset_plotter!()
+end
+
 any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" begin
     # 0. Setup Temporary Environment & 3D Simulation Sweep
     set_stat_preset!("hyperbolic")

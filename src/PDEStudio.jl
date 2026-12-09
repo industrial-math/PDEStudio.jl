@@ -199,6 +199,12 @@ Base.@kwdef mutable struct PlotManager
     series::Vector{Symbol} = Symbol[]                                  # the series keys in drawing order (colours, legend)
     series_labels::Dict{Symbol, String} = Dict{Symbol, String}()       # series key => legend label
     series_style::Dict{Symbol, Int} = Dict{Symbol, Int}()              # series key => colour / marker index (`_style_index`)
+    # The times a comparison over time or lines over time were built from (the selected run's, `_selected_times`;
+    # `nothing` when neither runs over time), whether a rebuild for another run's times is scheduled, and the times the
+    # last one was for (`_check_time_axis!`)
+    time_axis::Any = nothing
+    time_rebuild_scheduled::Bool = false
+    time_rebuild_target::Any = nothing
     inset_axes::Dict{UInt, Vector{Any}} = Dict{UInt, Vector{Any}}()    # the inset axes drawn, per plot layout
     plot_titles::Vector{String} = String[]
     launch_run::Any = nothing                                          # (RunSummary, seconds) of the run before a launch
