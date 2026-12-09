@@ -423,12 +423,15 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
         throw(ArgumentError("studio_export: rasterize = $(repr(rasterize)): true, false or an integer resolution factor ≥ 1"))
     raster = rasterize isa Integer && !(rasterize isa Bool) ?
              (rasterize >= 1 || throw(ArgumentError("studio_export: rasterize = $rasterize: a resolution factor ≥ 1, or true/false"));
-              [:rasterization_enabled => true, :rasterization_quality => Int(rasterize)]) :
-             rasterize isa Bool ? [:rasterization_enabled => rasterize] : Pair{Symbol, Any}[]
-    given = filter(p -> !isnothing(p[2]), [:dpi => dpi, :animation_FPS => fps, :animation_time => duration, raster...])
+              # (typed pairs: `[:a => true, :b => 3]` would promote `true` to the Int 1, which the renderer can't take)
+              Pair{Symbol, Any}[:rasterization_enabled => true, :rasterization_quality => Int(rasterize)]) :
+             rasterize isa Bool ? Pair{Symbol, Any}[:rasterization_enabled => rasterize] : Pair{Symbol, Any}[]
+    given = filter(p -> !isnothing(p[2]),
+                   Pair{Symbol, Any}[:dpi => dpi, :animation_FPS => fps, :animation_time => duration, raster...])
     saved = [k => get(settings, k, nothing) for (k, _) in given]
     empty!(manager.last_export)
     manager.export_request = (name = String(name), formats = fmts)
+    failures = manager.render_failures
     try
         for (k, v) in given; settings[k] = v; end   # (checked by the export, which reports invalid ones)
         manager.widgets[:export_button].clicks[] += 1
@@ -437,6 +440,10 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
         for (k, v) in saved; settings[k] = v; end
     end
     isempty(manager.last_export) && throw(ErrorException("studio_export: nothing was exported: " * _status_text()))
+    # (a figure whose plots could not be drawn is not what was asked for, although its files exist)
+    manager.render_failures == failures ||
+        throw(ErrorException("studio_export: drawing failed during the export, the files written don't show the plot (" *
+                             join(basename.(manager.last_export), ", ") * "): " * _status_text()))
     isempty(manager.export_error) || throw(ErrorException("studio_export: " * manager.export_error))
     return copy(manager.last_export)
 end

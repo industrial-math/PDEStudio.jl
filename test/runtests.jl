@@ -1774,7 +1774,10 @@ ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" beg
     @test_throws ArgumentError studio_export("adv"; formats = String[])
     # plots drawn as images inside vector formats for this export only (the setting stays)
     @test basename.(studio_export("adv_r"; formats = :pdf, rasterize = true)) == ["adv_r.pdf", "adv_r.csv"]
+    failures = manager.render_failures
     @test basename.(studio_export("adv_r3"; formats = :pdf, rasterize = 3)) == ["adv_r3.pdf", "adv_r3.csv"]
+    @test manager.render_failures == failures   # (the factor was stored as `true => 1`: the export's plots weren't drawn)
+    @test filesize(joinpath(figdir, "figures", "adv_r3.pdf")) > 0.5 * filesize(joinpath(figdir, "figures", "adv_r.pdf"))
     @test manager.ui[:export][:rasterization_enabled] === false && manager.ui[:export][:rasterization_quality] == 2
     @test_throws ArgumentError studio_export("adv_r0"; formats = :pdf, rasterize = 0)
     studio_set!(:anim_target => :cfl)
