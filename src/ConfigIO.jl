@@ -734,9 +734,10 @@ structural rebuild is pending.
 function load_and_apply_csv!(filepath::AbstractString)
     @info "Loading configuration from CSV: $filepath"
     parsed, raw = _read_csv(filepath)
-    # (a file that can't be loaded leaves the note, the bound configuration and a staged file as they were; code its
-    # blueprint ran can't be undone)
+    # (the note says what this file misses; a file that can't be loaded leaves the note, the bound configuration and a
+    # staged file as they were; code its blueprint ran can't be undone)
     note = manager.source_note
+    manager.source_note = ""
     config, blueprint, included = try
         _csv_config(parsed, raw, filepath)
     catch

@@ -2291,6 +2291,24 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configura
     reset_plotter!(); reset_manager!()
     launch_plotter(heatN; style = :lines)
     @test bound == view() && bound.axes.x === :x
+
+    # 3. The note of a loaded export (run files it misses here) belongs to that load: the next CSV load starts without
+    #    it; a load that fails keeps it
+    old_csv = exports[3][2]                                          # (its run files are in the save path used before)
+    set_save_path!(mktempdir())
+    clean = joinpath(mktempdir(), "clean.csv")
+    write(clean, "Category,Scope,Parameter,Value\nSimulation,Shared,N,32\nSimulation,Shared,sim_func_name,:solve_advection_1d\n")
+    broken = joinpath(mktempdir(), "broken.csv")                     # (names a blueprint folder that isn't there)
+    write(broken, "Category,Scope,Parameter,Value\nMetadata,General,blueprint,gone-12345678\nSimulation,Shared,N,32\n")
+    set_sim_config!(old_csv)
+    note = manager.source_note
+    @test occursin("run files the export used are not in", note)
+    set_sim_config!(clean)
+    @test manager.source_note == ""
+    set_sim_config!(old_csv)
+    @test manager.source_note == note                                # (once, not once per load)
+    @test_throws Exception set_sim_config!(broken)
+    @test manager.source_note == note
     reset_plotter!()
 end
 
