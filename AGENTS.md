@@ -1,0 +1,109 @@
+# PDEStudio.jl
+
+Makie-based interactive frontend for PDE simulations run with PDEStudioCore.jl (which it
+reexports): an interactive plotter for Eulerian and Lagrangian data in 1–3 D, a
+tabbed control panel with editor pages for the simulation config (and a raw `SimulationConfig` editor), visual and simulation presets, CSV
+config files, and static/animated exports. Works with GLMakie (local) or WGLMakie +
+Bonito (served from a compute node); CairoMakie is used for exports.
+
+## Commands
+
+```bash
+julia --project -e 'using Pkg; Pkg.test()'                 # full suite (needs the X display; the container has Xvfb on :99)
+julia --project=test -e 'using Pkg; Pkg.instantiate()'      # once
+julia -t 8 --project=test test/runtests.jl                  # same suite, faster to iterate
+PDESTUDIO_TEST_GROUP=editors julia --project=test test/runtests.jl   # one test group (helpers, plots-1, plots-2, editors, browser)
+julia --project=docs docs/make.jl                           # docs (instantiate docs env first)
+pipx run aisignoff report --html docs/src/assets/aisignoff.html --with-source  # optional, before make.jl: the AI Signoff Report page (CI does it)
+(cd test/browser && npm ci)                                 # once: playwright-core for the browser tests
+```
+
+The suite is compile-bound (~30 s per process for the first window, simulation and plot), so `runtests.jl` runs it
+as test groups in parallel child processes (`PDESTUDIO_TEST_JOBS`, default: CPU threads / free memory, at most the
+number of groups; `1` runs everything in one process). Each new `@testset` in the UI testset needs an
+`ingroup("<group>") &&` in front (keep the groups balanced); every UI group runs the shared setup first.
+
+The suite ends with browser tests (`test/browser/`): the studio served with WGLMakie, driven in headless
+Chromium by `upload.js` (real clicks, file chooser, drops). They run when node, `test/browser/node_modules` and a
+Chromium (`chromium` on the PATH, `PDESTUDIO_CHROMIUM`, or Playwright's) are there, and are skipped otherwise;
+`PDESTUDIO_BROWSER_TESTS=true` (set in CI) makes them required, `false` skips them. Playwright's `evaluate` counts
+as a user gesture in the page, which matters for anything gated on user activation (file pickers).
+
+The window is invisible in the container. To check what a change looks like, export a
+frame (or `save("x.png", fig)`) and view the PNG with the Read tool; don't claim a visual
+fix without having looked at the result.
+
+## Layout
+
+| Path | Contents |
+|:-----|:---------|
+| `src/PDEStudio.jl` | Module, plot caches, `PlotManager` (the single `manager`), `LOCK_HIERARCHY`, `@with_lock` |
+| `src/UILogic.jl`, `src/Controls.jl`, `src/UIStyles.jl` | Window layout, tabs and editor pages (fixed widgets, parked off-screen when hidden), menus, sliders, styles |
+| `src/PlottingLogic.jl`, `src/MakiePlotting.jl`, `src/Render.jl`, `src/PlottingUtils.jl` | Building and updating plots, render primitives (lines, heatmap, contour, scatter, volume) |
+| `src/DataHandler.jl` | Loading sweep data from PDEStudioCore into `PlotSweepData` |
+| `src/ConfigIO.jl` | CSV config read/write, provenance (git commit, package versions), exports |
+| `src/Presets.jl` | Visual and simulation presets (stored under `<save path>/Presets/`) |
+| `ext/PDEStudioWGLMakieExt.jl` | Browser uploads (Browse… picker, drag & drop) via the Bonito session of each WGLMakie screen; `receive_upload!` in `src/UILogic.jl` does the rest |
+
+## Reactive architecture (read before touching UI code)
+
+- State lives in the typed `PlotManager` (`PDEStudio.manager`); `reset_manager!` rebuilds it
+  from the field defaults, so new state is a new field with a default, not a dictionary key.
+- Updates flow through observables in tiers:
+  `:Simulation → :Data → :Layout → :Plot → :Slider → :PlotData → :UI`.
+  Tier work is wrapped in `@with_lock :Tier begin … end`. The locks are re-entrancy
+  guards for synchronous observable cascades, not thread locks: the body is **silently
+  skipped** if the same tier or any higher tier is currently held (except with
+  `manager.bypass_locks`, used for headless exports). So code that "does nothing" is
+  often running inside a higher tier's cascade; put the work in the right tier instead of
+  removing the lock.
+- Listeners are stored in `manager.listeners` (one per key) or `main_render_observers`;
+  reuse those so they're replaced and cleaned up on rebuilds rather than stacking up.
+- Keep the frontend backend-agnostic: no GLMakie- or WGLMakie-only calls in `src/`
+  (only `Makie`/`CairoMakie`); backend-specific code goes into a package extension
+  (`ext/`) behind a hook with a generic fallback in `src/` (e.g. `_open_upload_picker(screen) = false`).
+
+## Conventions
+
+- Requires Julia 1.12.
+- **One configuration per studio (1.0 contract).** The studio binds exactly one `SimulationConfig`
+  (`set_sim_config!`): sliders, caches, comparisons, lines, the CSV state and the agent API all
+  assume one sweep and one method list. Never add features that make the studio hold a second
+  configuration (panels or lines from another config, several bound sweeps). Results of different
+  configurations are combined into one (methods, a swept parameter), brought in as data (External
+  Series) or plotted separately. Documented in `docs/src/index.md`.
+- **CSV config format is a user-facing file format.** Changing categories or keys
+  (`Simulation, Sweep`, `Simulation, Config`, …) breaks users' saved files; only when asked,
+  and documented in the CHANGELOG under "Breaking". CSV files store backend keys, never
+  display labels.
+- Update `CHANGELOG.md` (the "Unreleased" section: New / Changed / Fixed / Breaking) for
+  every user-visible change.
+- Tests open the real plotter (`launch_plotter()` on GLMakie/WGLMakie, Xvfb display) and
+  drive it through the manager, widgets and observables. New UI features need such a test,
+  not only a manual check.
+- Tests and experiments use a temporary save path (`set_save_path!(mktempdir())`).
+- Every export needs a docstring; docs build with `checkdocs = :exports` (warnings only for
+  missing docs and cross references, but don't add new ones). UI changes: update the
+  matching page in `docs/src/` (the plot styles: `docs/src/render/`).
+- Commit subjects: short and imperative, describing the user-visible change.
+
+<!-- aisignoff:begin -->
+## AI signoff
+
+This repository declares AI use with [aisignoff](https://www.industrial-mathematics.org/aisignoff/).
+Before you commit or open a pull request, run `aisignoff guide --role dev` and follow it.
+If you are reviewing a change instead, run `aisignoff guide --role review`: a reviewer only reviews and changes nothing.
+<!-- aisignoff:end -->
+
+## Orchestration
+
+State lives in files, not in any agent's memory: `.agents/state/` (tasks, decisions,
+handoff) and `.agents/runs/` (worker output). Read and change it through the `agents`
+MCP server (or the `agents` command), so that any model can take over at any time.
+
+- Start a session as orchestrator with `get_briefing`; end it with `write_handoff`.
+- Route work, don't do it: create tasks, `dispatch` them to the aliases in
+  `.agents/config.json`, check the runs, review, mark tasks done.
+- Record every decision that a later orchestrator must not undo with `add_decision`.
+- Your own memory or notes system is a cache. If it disagrees with `.agents/state/`,
+  the files win.
