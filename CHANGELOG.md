@@ -21,6 +21,17 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 - **Why a registered statistic is not offered:** `describe_studio`, `studio_controls` and the error of
   `studio_set!(:u_axis => :mass_error)` say that statistics comparing with a reference (`mass_error`, `relative_mass`,
   the errors) need a configuration with a reference, and that statistics of the data alone are computed by a run.
+- **Open stored runs** (needs the PDEStudioCore release with `config_from_files`, after 0.12.3):
+  `launch_plotter(files; labels, style)` and `set_sim_config!(files; labels)` bind one configuration built from run
+  files of the store, one method per file (`labels`, default `run_1`, `run_2`, …), with computing off while they are
+  shown (nothing is written into the run files; the compute setting from before comes back with the next
+  configuration). In the window: **Load** of `.jld2` files (paths or names in the store, several separated by `;`),
+  *Browse…*, drag and drop, and browser uploads of runs the store holds. Files outside the data folder of the save path
+  are refused with PDEStudioCore's remedy in the status line, never copied. `set_sim_config!("x.jld2")` opens one run.
+  Exports of such a studio record the files and labels (new rows `Metadata, General, opened_files` and
+  `opened_labels`): the CSV, alone or dropped together with the run files, rebuilds the configuration from the files
+  in the store with the exported view. `studio_state()` has the field `opened_files`, `describe_studio` lists them.
+  With an older PDEStudioCore PDEStudio still loads, and these functions say that a newer one is needed.
 
 ### Fixed
 
