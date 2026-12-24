@@ -1,17 +1,28 @@
 # Changelog
 
-What has changed since the last release. Released versions are described in the
-[releases](https://github.com/industrial-math/PDEStudio.jl/releases) and the git history.
+All notable changes to PDEStudio.jl are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the package uses [semantic versioning](https://semver.org/); before 1.0, a minor release may break. Changes to the CSV config format and other breaking changes are listed under *Breaking*. PDEStudio builds on [PDEStudioCore.jl](https://github.com/industrial-math/PDEStudioCore.jl), which it reexports. Short notes on what to check before upgrading are in the [release notes](RELEASE_NOTES.md).
 
-## Unreleased
+## [Unreleased]
 
-### New
+## 0.9.4 - 2026-12-09
+
+### Added
+
 - **Scripting API:** the slider entries of `studio_state()` have the field `drawn` (the time or coordinate of the
   data drawn; `value` stays the slider position), and `studio_data(p)` and the plots of `studio_state()` have `labels`
   (curve key => legend label), so the curves of *Lines* (`Symbol("explicit##2")`) can be told apart;
   `describe_studio` prints the label next to the key.
 
+### Changed
+
+- **An export while *Run Simulation* is pending is refused** (nothing is written, the status line says so,
+  `studio_export` throws): the figure would show the data of the previous configuration next to the CSV of the new
+  one. Run (or *Reset Simulation*) first.
+- **Exporting a name ending in `.csv`** writes the plotted numbers to `<name>_data.csv`, as the format list does, no
+  longer over the state CSV `<name>.csv` of the export `<name>`.
+
 ### Fixed
+
 - **Bug hunt of 2026-12-08** (and the open findings of the review of 2026-12-06):
   - **Loading and binding:** an export loaded into a studio that shows another configuration keeps its axes, field,
     compare and line targets and slider values (they wait for the data of its run; before, a heatmap over x–y came
@@ -54,28 +65,24 @@ What has changed since the last release. Released versions are described in the
   - **`studio_export(...; rasterize = 3)`** draws its plots (an integer factor stored `true` as 1, and the export wrote
     an almost empty figure); `studio_export` throws when drawing fails during an export.
 
-### Changed
-- **An export while *Run Simulation* is pending is refused** (nothing is written, the status line says so,
-  `studio_export` throws): the figure would show the data of the previous configuration next to the CSV of the new
-  one. Run (or *Reset Simulation*) first.
-- **Exporting a name ending in `.csv`** writes the plotted numbers to `<name>_data.csv`, as the format list does, no
-  longer over the state CSV `<name>.csv` of the export `<name>`.
-
 ### Removed
+
 - **Options that did nothing:** `bottom_margin`, `show_lines`, `show_scatter` (plot style) and `sort_legend`
   (general), and the `legend_pos` entry of the `compact3d` preset (no such option existed). CSV files and look presets
   that still name them load as before, with the keys ignored; `studio_option!` on one is an `ArgumentError` that says
   it was removed.
 
-## 0.9.3
+## 0.9.3 - 2026-12-02
 
-### New
+### Added
+
 - **Colours of External Series:** `studio_add_series!(label, x, y; color = …)` and the option `series_colors` of *UI →
   External Series* (`label => colour or method name`) give a series its own colour, or the colour of a method (e.g.
   the Euler limit in the colour of the kinetic method it belongs to). Series without one continue the methods' colours
   as before.
 
 ### Fixed
+
 - **Axis labels of 2D heatmaps and contours** sit as close to the tick labels as those of the 1D plots (a gap of 15
   instead of 40): the 2D/3D axis pages (`x_axis_nd`, `y_axis_nd`) used the distance of the 3D axes for both. Their
   `label_offset` is now the gap of the 2D axes, the new `label_offset_3d` (default 40) the distance of the labels from
@@ -91,13 +98,15 @@ What has changed since the last release. Released versions are described in the
   the studio set the limits (always on a log axis) a reversed axis was drawn unreversed again, although the option
   was set and saved. The studio now sets limits in the axis's direction.
 
-## 0.9.2
+## 0.9.2 - 2026-11-30
 
-### New
+### Added
+
 - **Log axes over a swept parameter** (a convergence plot over `N`) have their ticks at the swept values (all of them,
   or every k-th that fits), instead of at decades.
 
 ### Fixed
+
 - **Runs that can't be shown are reported:** a display resolution above the limit (x × y × t points over 5 × 10⁷)
   left the plots empty while the status line said "finished"; now the status line shows the error with its reason,
   and an export is refused instead of writing a blank figure.
@@ -107,19 +116,10 @@ What has changed since the last release. Released versions are described in the
   a loaded configuration file: runs include it after the helpers, and its blueprint folder is named after it (before:
   after whichever source was listed last).
 
-## 0.9.1
-
-### Fixed
-- **Stat presets in a blueprint:** `set_stat_preset!` in a source included a file of PDEStudioCore, which an export
-  recorded (the blueprint folder got machine paths) and a load refused. Files a package includes into itself are
-  no longer recorded nor refused (PDEStudioCore).
-- **A blueprint that loads a package that sets the target module** (`using HyperCloud`) in a session without it: the
-  builder it defines is looked up where the blueprint's files ran, then in the target module (before: "isn't a
-  function that the target module HyperCloud defines").
-- **`launch_plotter()` with computing off** after a CSV was loaded shows what is stored and lists the missing runs, as
-  *Run Simulation* does (before: "Ready.", nothing listed).
+## 0.9.1 - 2026-11-28
 
 ### Breaking
+
 - **Blueprints and realizations.** An export is a *realization* (the CSV: values, sweep, active methods) of a
   *blueprint* (the code that builds the configuration), which several CSV files can share:
   - the code is copied into a folder named after the configuration file and its content, `<config>-<8 digits of
@@ -149,26 +149,21 @@ What has changed since the last release. Released versions are described in the
     objects;
   - in the window, the question before code runs is asked once per blueprint and session.
 
-## 0.9.0
-
 ### Fixed
-- **CSV files: pairs, and `Dict`s of `Float32`, `SVector`s etc.** (`:a => 1`, `Dict(:a => 1.5f0)`) are written as
-  literals that read back with value and type (before, a pair as `Pair(first=…, second=…)`, which read back as text,
-  and such `Dict`s with other value types). The data hash is unchanged. `nothing` and `missing` inside a container
-  read back as they are, too (PDEStudioCore refuses them as parameter values and says why when they run).
 
-### Changed
-- **Reloading an export applies the CSV to the blueprint's configuration, objects from the blueprint:** the shared
-  parameters, the sweep, the active methods, their parameters, the reference and the post-processor are the CSV's
-  (see *Blueprints and realizations* under Breaking). Parameters the CSV can only hold as text (*objects*: structs,
-  enums, containers holding one; `Object` rows) are taken from the blueprint's configuration, at the same parameter
-  and with that text; a missing or different one is an error naming the parameter. Simulation presets take their
-  objects from the bound configuration in the same way, and the editors (Shared, Methods, Advanced) refuse to
-  overwrite an object: change it in the configuration file.
-- **Exports of configurations PDEStudioCore can't run** (e.g. a function as a parameter) warn that the CSV can't run
-  either.
+- **Stat presets in a blueprint:** `set_stat_preset!` in a source included a file of PDEStudioCore, which an export
+  recorded (the blueprint folder got machine paths) and a load refused. Files a package includes into itself are
+  no longer recorded nor refused (PDEStudioCore).
+- **A blueprint that loads a package that sets the target module** (`using HyperCloud`) in a session without it: the
+  builder it defines is looked up where the blueprint's files ran, then in the target module (before: "isn't a
+  function that the target module HyperCloud defines").
+- **`launch_plotter()` with computing off** after a CSV was loaded shows what is stored and lists the missing runs, as
+  *Run Simulation* does (before: "Ready.", nothing listed).
+
+## 0.9.0 - 2026-11-27
 
 ### Breaking
+
 - **An export fails if one of the configuration's `sources` is missing** (before: it was skipped with a warning, and
   the CSV couldn't run).
 - **Needs PDEStudioCore with configuration files and source bundles** (`load_config_file`, `load_config_function`,
@@ -186,38 +181,63 @@ What has changed since the last release. Released versions are described in the
 - **No more support for PDEStudioCore without `load_sources`** (the compat is 0.12) and for exports that bundled
   their sources as `<export>_source_<i>.jl`.
 
-## 0.8.0
+### Changed
 
-### New
-- `studio_export(...; rasterize = true)` (or a resolution factor, `rasterize = 3`) draws the plots as images inside
-  PDF/SVG for one export (Files → Settings → Rasterization): a heatmap of a fine grid becomes a small file.
+- **Reloading an export applies the CSV to the blueprint's configuration, objects from the blueprint:** the shared
+  parameters, the sweep, the active methods, their parameters, the reference and the post-processor are the CSV's
+  (see *Blueprints and realizations* under Breaking). Parameters the CSV can only hold as text (*objects*: structs,
+  enums, containers holding one; `Object` rows) are taken from the blueprint's configuration, at the same parameter
+  and with that text; a missing or different one is an error naming the parameter. Simulation presets take their
+  objects from the bound configuration in the same way, and the editors (Shared, Methods, Advanced) refuse to
+  overwrite an object: change it in the configuration file.
+- **Exports of configurations PDEStudioCore can't run** (e.g. a function as a parameter) warn that the CSV can't run
+  either.
 
 ### Fixed
-- A label equal to its key (e.g. `set_label!(:t, "t")`) is exported and reloaded (it was dropped and came back as
-  the default "Time (T)").
 
-### Changed
-- **Log axes keep their scale:** values of a line or scatter plot that aren't positive are left out (a gap, no
-  marker) instead of switching the axis to a linear scale; gridded plots still fall back when their data leaves the
-  positive range.
+- **CSV files: pairs, and `Dict`s of `Float32`, `SVector`s etc.** (`:a => 1`, `Dict(:a => 1.5f0)`) are written as
+  literals that read back with value and type (before, a pair as `Pair(first=…, second=…)`, which read back as text,
+  and such `Dict`s with other value types). The data hash is unchanged. `nothing` and `missing` inside a container
+  read back as they are, too (PDEStudioCore refuses them as parameter values and says why when they run).
+
+## 0.8.0 - 2026-11-26
 
 ### Breaking
+
 - **A configuration file ends with a `SimulationConfig` or a function without arguments** that returns one
   (`load_config_file!`, `set_sim_config!("file.jl")`, the bundled sources of a CSV). A function with arguments,
   also optional (`get_config(N = 12)`) or keyword ones, is refused with an error instead of being called with its
   defaults.
 
-## 0.7.6
+### Added
+
+- `studio_export(...; rasterize = true)` (or a resolution factor, `rasterize = 3`) draws the plots as images inside
+  PDF/SVG for one export (Files → Settings → Rasterization): a heatmap of a fine grid becomes a small file.
 
 ### Changed
+
+- **Log axes keep their scale:** values of a line or scatter plot that aren't positive are left out (a gap, no
+  marker) instead of switching the axis to a linear scale; gridded plots still fall back when their data leaves the
+  positive range.
+
+### Fixed
+
+- A label equal to its key (e.g. `set_label!(:t, "t")`) is exported and reloaded (it was dropped and came back as
+  the default "Time (T)").
+
+## 0.7.6 - 2026-11-26
+
+### Changed
+
 - **The configuration's own file is the last source:** loading a `.jl` configuration moves the file to the end of
   `sources` if the configuration lists it elsewhere (before, it stayed in place, and was only appended when missing),
   and reloading an export keeps the file that returned the configuration last. Runs include it after the helper
   files, so it may use and override what they define (PDEStudioCore's sources contract).
 
-## 0.7.5
+## 0.7.5 - 2026-11-24
 
-### New
+### Added
+
 - **Zoom insets:** `studio_inset!(xlims, ylims; plot, position, size)` shows a region of a 1D subplot in a corner
   axis (with a box marking it), also in exports; `studio_clear_insets!()` removes them. The insets are the UI option
   page *UI → Zoom Inset*, saved with the look: the first has `x_lims`, `y_lims`, `visible`, `position`, `size`,
@@ -254,14 +274,16 @@ What has changed since the last release. Released versions are described in the
   tab shows its legend and lines rows for the 1D line and scatter styles only.
 
 ### Changed
+
 - **One configuration per studio is a documented design contract:** the studio binds exactly one `SimulationConfig`
   (sliders, caches, comparisons, lines, CSV state and the agent API assume one sweep and one method list); this will
   not change. Results of other configurations are combined into one, brought in as External Series or plotted
   separately (see the README and the docs home page).
 
-## 0.7.4
+## 0.7.4 - 2026-11-23
 
-### New
+### Added
+
 - **Joint sweeps** (`joint_sweep` of PDEStudioCore 0.6.2: several parameters changing together, e.g. `N` and a cell
   width `6/N`) are shown over their first parameter: one numeric slider named by it, usable as a plot axis. Scripts
   name it by its first parameter (sliders, axis and compare menus); titles name all of its parameters
@@ -278,6 +300,7 @@ What has changed since the last release. Released versions are described in the
   figure (or an animation for a name ending in `.mp4`, `.gif`, …) and the CSV state, and returns the paths.
 
 ### Fixed
+
 - **Labels of reference slopes keep apart**, also for several slopes next to one curve: each goes to the first of a few
   places along its line (and on either side of it) that is clear of the other labels, slopes and curves.
 - **Compare Values goes back to `all`** when a configuration with other swept values is bound or launched (a relaunch
@@ -296,9 +319,10 @@ What has changed since the last release. Released versions are described in the
 - **An animation export leaves the view as it was:** the animated slider is put back after recording (it stayed at
   its last value), and a locked camera's view is no longer skipped once after an export without a lock.
 
-## 0.7.3
+## 0.7.3 - 2026-11-23
 
 ### Fixed
+
 - **Log-axis labels** are plain numbers if all ticks lie in [0.001, 10⁵) and powers of ten (10⁻⁶, 2×10⁻⁶) otherwise,
   instead of decimals such as `0.000001`. A custom tick format or scale offset is kept.
 - **Small and large values in titles** are written as `1e-5` and `2.5e6`, in compare titles (were `1.0e-5`) and in
@@ -306,15 +330,22 @@ What has changed since the last release. Released versions are described in the
 - **Lines with markers:** the docs of the lines styles and of `studio_set!` point to *Scatter Lines*
   (`:scatter_lines`), and the scatter page lists its marker options.
 
-## 0.7.2
+## 0.7.2 - 2026-11-20
 
-### New
+### Added
+
 - **Exports name the code they can't run again:** solvers, reference, post-processor and statistics (`calc_stat`
   methods) defined neither in a file of the configuration's `sources` nor in a package are named in the status line
   and the log, and recorded in the CSV (`Metadata, General, code_outside_sources`). The CSV also lists the registered
   statistics (`statistics`), and loading it warns about those the session doesn't register.
 
+### Changed
+
+- **`set_label!` is exported:** give parameters, methods, statistics and dimensions display names, e.g.
+  `set_label!(:Grid_Ns__1, "N")` instead of the automatic "Grid Ns[1]".
+
 ### Fixed
+
 - **Titles of statistics** no longer show the slider value of a dimension the statistic doesn't keep (an error over
   `N` showed "Position (X) = −0.0101").
 - **Log axes** have ticks at 1, 2, 3, 5 × 10ᵏ (as the range allows), written as numbers, instead of ticks like
@@ -324,21 +355,23 @@ What has changed since the last release. Released versions are described in the
 - **Results of earlier source code** (kept after editing a configuration) are still counted in the status line, but no
   longer turn it orange.
 
-### Changed
-- **`set_label!` is exported:** give parameters, methods, statistics and dimensions display names, e.g.
-  `set_label!(:Grid_Ns__1, "N")` instead of the automatic "Grid Ns[1]".
+## 0.7.1 - 2026-11-20
 
-## 0.7.1
+### Added
 
-### New
 - **`set_figure_path!` / `get_figure_path`:** the folder for exports (`figures/`, `animations/`) and
   `studio_snapshot` (`snapshots/`), so figures can be saved on your own computer while the data stays on a server
   (`set_save_path!`). The default is still the save path; configuration files are also searched for in the figure
   path's export folders.
 
-## 0.7.0
+## 0.7.0 - 2026-11-16
+
+### Changed
+
+- The `:publication` look preset no longer sets the plot size (it set 500×400); it only places the legend.
 
 ### Fixed
+
 - **A reference method first in the plot data hid every statistic** (e.g. methods `(:analytic, :godunov)`: the
   axis menus lost the errors and `studio_set!(:u_axis => :l2error)` threw). The menus and the agent API now take a
   non-reference method's data as the template.
@@ -361,15 +394,21 @@ What has changed since the last release. Released versions are described in the
 - The docstring of `save_params_to_csv` described the old `<name>_source_<i>.jl` layout; a `:None` typo in the
   title helper.
 
-### Changed
-- The `:publication` look preset no longer sets the plot size (it set 500×400); it only places the legend.
-
 ### Removed
+
 - The `:convergence` look preset: it was listed in the menu but changed nothing.
 
-## 0.6.1
+## 0.6.1 - 2026-11-10
+
+### Changed
+
+- **Statistics for agents:** the `:u_axis` entry of `studio_controls` / `describe_studio` and the error of an
+  unavailable `:u_axis` value name the statistics the current axes don't offer and the call that plots them (e.g.
+  `studio_set!(:x_axis => :t, :u_axis => :l1error)`, with `:plot_style => :lines` in 2D/3D and particle styles).
+  `studio_state` reports titles as one line of text.
 
 ### Fixed
+
 - **`particles_lines` joins the particles along the axis**, not in storage order: particle management stores inserted
   particles last, so the lines ran back and forth across the plot.
 - **`studio_set!` makes the changes of one call in the order the controls depend on each other** (style, methods,
@@ -386,15 +425,10 @@ What has changed since the last release. Released versions are described in the
   wider than the plot is shortened in its middle with "…", and the start compared names share is left out, so they
   stay distinct; at most two lines, one line on 3D axes) instead of running into the next plot.
 
-### Changed
-- **Statistics for agents:** the `:u_axis` entry of `studio_controls` / `describe_studio` and the error of an
-  unavailable `:u_axis` value name the statistics the current axes don't offer and the call that plots them (e.g.
-  `studio_set!(:x_axis => :t, :u_axis => :l1error)`, with `:plot_style => :lines` in 2D/3D and particle styles).
-  `studio_state` reports titles as one line of text.
+## 0.6.0 - 2026-11-10
 
-## 0.6.0
+### Added
 
-### New
 - **`@launch [style] [config]`**: runs a configuration and opens the studio with it, optionally in a plot style:
   `@launch heatmap test_heat_2d()`. A style is a group (`lines`, `scatter`, `contour`, `heatmap`, `volume`,
   `particles`: its first style) or a style (`heatmap_surface`, `contour_3d`, `particles_2d`, …); the axes follow
@@ -422,7 +456,37 @@ What has changed since the last release. Released versions are described in the
   older versions it shows the time only). After `launch_plotter(config)` it reports the run made before the window
   opened.
 
+### Changed
+
+- **Shorter plot titles:** a title lists only the variables that are not on an axis (`R = 0.100 | Time (T) = 0.000`;
+  the `Position (X) = [Axis]` parts are gone, the axis labels name them), broken into lines where it would be wider
+  than the plot. The breaks are chosen for the widest value of each part, so they stay while the sliders move.
+  `studio_state` / `describe_studio` report a title in one line.
+- **Default display resolutions in space: 100 points for the data, 200 for references** (were 200 and 400; time
+  stays at 50 and 100): 3-D data with time was infeasible with the old defaults. Raise them in *Files → Resolution ›*
+  or with `set_resolution!` where needed.
+- **Time axis of data drawn with a grid style** (grid data, particle data scattered to the grid): the display
+  resolution of a time axis (*Files → Resolution ›*, `set_resolution!`) is the most stored snapshots shown; the data is
+  no longer interpolated in time. All snapshots are shown up to it, otherwise that many, evenly spread. Cost: the
+  first display of a data file reads its stored data once to count the snapshots (twice when PDEStudioCore's
+  conversion cache, `enable_cache!(true)`, writes to the file then). Data with more snapshots than the time resolution
+  is read in full and converted on every reload (each *Run*, each sweep point) instead of coming from the cached
+  conversion, so with the cache on, large data with many snapshots reloads slower (for a 256² × 401 grid: 266 MiB and
+  ~50 ms per dataset instead of 16 MiB and 2 ms); raising the time resolution to the number of snapshots uses the
+  cache again. With the cache off (the default) loading costs less than before.
+- **Reference resolution in time:** references are evaluated at the time values of the numerical data they are drawn
+  with, at most the time entry of the reference resolution (*Files → Resolution ›*) of them; in space the reference
+  resolution is used as before.
+- **Lagrangian layout presets and CSV files** store the particle style names (`particles_2d`). Files with the
+  `Config, Dimensions, mode` row open their particles as before; older files with a scatter style saved in a
+  Lagrangian session open it on a grid (choose the particle style again).
+- **Quick start with the built-in examples of PDEStudioCore:** `set_sim_config!(test_advection_1d())` (or
+  `test_burgers_1d`, `test_heat_1d`, `test_heat_2d`, `test_poisson_2d`, `test_particles_2d`) shows a ready example;
+  README and docs start with them. `examples/advection_1d.jl` is removed: the example solvers are maintained in one
+  place, PDEStudioCore's `src/Examples/` (needs a PDEStudioCore release that has them).
+
 ### Fixed
+
 - **`launch_plotter(config)` after another configuration** started with the view of the old one: its plotted axes,
   slider positions and methods (e.g. the heat equation in 2D opened with `y = t`). A configuration with other swept
   parameters or solvers now starts with its default view (also while an animation plays); launching the same setup
@@ -532,31 +596,3 @@ What has changed since the last release. Released versions are described in the
 - **Exports of a reloaded export** didn't bundle the configuration file again (a file returning the configuration
   doesn't list itself), so function parameters came back as the text `"Closure"` from the second export on; the
   bundled files are now sources of the loaded configuration.
-
-### Changed
-- **Shorter plot titles:** a title lists only the variables that are not on an axis (`R = 0.100 | Time (T) = 0.000`;
-  the `Position (X) = [Axis]` parts are gone, the axis labels name them), broken into lines where it would be wider
-  than the plot. The breaks are chosen for the widest value of each part, so they stay while the sliders move.
-  `studio_state` / `describe_studio` report a title in one line.
-- **Default display resolutions in space: 100 points for the data, 200 for references** (were 200 and 400; time
-  stays at 50 and 100): 3-D data with time was infeasible with the old defaults. Raise them in *Files → Resolution ›*
-  or with `set_resolution!` where needed.
-- **Time axis of data drawn with a grid style** (grid data, particle data scattered to the grid): the display
-  resolution of a time axis (*Files → Resolution ›*, `set_resolution!`) is the most stored snapshots shown; the data is
-  no longer interpolated in time. All snapshots are shown up to it, otherwise that many, evenly spread. Cost: the
-  first display of a data file reads its stored data once to count the snapshots (twice when PDEStudioCore's
-  conversion cache, `enable_cache!(true)`, writes to the file then). Data with more snapshots than the time resolution
-  is read in full and converted on every reload (each *Run*, each sweep point) instead of coming from the cached
-  conversion, so with the cache on, large data with many snapshots reloads slower (for a 256² × 401 grid: 266 MiB and
-  ~50 ms per dataset instead of 16 MiB and 2 ms); raising the time resolution to the number of snapshots uses the
-  cache again. With the cache off (the default) loading costs less than before.
-- **Reference resolution in time:** references are evaluated at the time values of the numerical data they are drawn
-  with, at most the time entry of the reference resolution (*Files → Resolution ›*) of them; in space the reference
-  resolution is used as before.
-- **Lagrangian layout presets and CSV files** store the particle style names (`particles_2d`). Files with the
-  `Config, Dimensions, mode` row open their particles as before; older files with a scatter style saved in a
-  Lagrangian session open it on a grid (choose the particle style again).
-- **Quick start with the built-in examples of PDEStudioCore:** `set_sim_config!(test_advection_1d())` (or
-  `test_burgers_1d`, `test_heat_1d`, `test_heat_2d`, `test_poisson_2d`, `test_particles_2d`) shows a ready example;
-  README and docs start with them. `examples/advection_1d.jl` is removed: the example solvers are maintained in one
-  place, PDEStudioCore's `src/Examples/` (needs a PDEStudioCore release that has them).
