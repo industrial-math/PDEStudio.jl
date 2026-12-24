@@ -5375,5 +5375,186 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" be
     @test occursin("upwind", csv) && !occursin("Exact", csv)
 end
 
+ingroup("agent") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    # A solution whose mass drifts by a known amount: M(t) = M(0)(1 + a t²); `:conserved` keeps it exactly
+    src = mktempdir()
+    write(joinpath(src, "drift_solver.jl"), """
+        function drift_solver(p)
+            N, a = p[:N], p[:a]
+            x = collect(range(0.0, step = 2π / N, length = N))
+            t = collect(range(0.0, 1.0, length = 11))
+            u = [SVector{1, Float64}((sin(xi) + 2) * (1 + a * tj^2)) for xi in x, tj in t]
+            return create_sim_data(x, u, t, p; time_dim = :t, dims = :x)
+        end
+        """)
+    write(joinpath(src, "drift_cfg.jl"), """
+        include("drift_solver.jl")
+        SimulationConfig(create_param_dict(:N => 32, :sim_func_name => :drift_solver),
+                         create_method_dict(:small => create_param_dict(:a => 1e-6), :large => create_param_dict(:a => 1e-3),
+                                            :conserved => create_param_dict(:a => 0.0)),
+                         [:small, :large, :conserved]; sources = [@__FILE__, joinpath(@__DIR__, "drift_solver.jl")])
+        """)
+    Base.include(Main, joinpath(src, "drift_solver.jl"))
+    set_stat_preset!("hyperbolic")
+    PDEStudio.load_config_file!(joinpath(src, "drift_cfg.jl"))
+    launch_plotter(manager.active_config; style = :scatter_lines)
+    studio_set!(:x_axis => :t, :u_axis => :mass)
+    tdata(m) = studio_data(1).methods[m]
+    ylabel() = studio_state().plots[1].ylabel
+    @test manager.ui[:y_axis_1d][:transform] === :none && ylabel() == "Mass"
+    t = tdata(:large).x
+    M = Dict(m => copy(tdata(m).u) for m in (:small, :large, :conserved))
+    @test M[:large][end] / M[:large][1] - 1 ≈ 1e-3 rtol = 1e-6
+    datafiles() = Dict(f => read(f) for (root, _, fs) in walkdir(get_save_path()) for f in joinpath.(root, fs) if endswith(f, ".jld2"))
+    stored = datafiles()
+    @test !isempty(stored)
+
+    @testset "the values drawn, studied and exported are the transformed ones" begin
+        expect = Dict(:abs => m -> abs.(m), :change => m -> m .- m[1], :relative_change => m -> m ./ m[1] .- 1,
+                      :abs_relative_change => m -> abs.(m ./ m[1] .- 1), :diff => m -> [NaN; diff(m)],
+                      :ratio_to => m -> m ./ M[:large])
+        labels = Dict(:abs => "|Mass|", :change => "Mass − Mass₀", :relative_change => "Mass / Mass₀ − 1",
+                      :abs_relative_change => "|Mass / Mass₀ − 1|", :diff => "ΔMass", :ratio_to => "Mass / Mass (large)")
+        studio_option!(:y_axis_1d, :transform_reference, :large)
+        for (kind, f) in expect
+            studio_option!(:y_axis_1d, :transform, kind)
+            for m in (:small, :large, :conserved)
+                @test isequal(tdata(m).u, f(M[m])) || all(isapprox.(filter(isfinite, tdata(m).u), filter(isfinite, f(M[m])); atol = 1e-14))
+                @test tdata(m).x == t   # (the x values are untouched)
+            end
+            @test ylabel() == labels[kind]
+            st = studio_state().transform
+            @test st.kind === kind && st.applied && isempty(st.notes)
+            @test occursin("Transform of the 1D curves (y_axis_1d.transform): $(repr(kind))", sprint(describe_studio))
+            kind === :ratio_to && @test all(≈(1.0), tdata(:large).u)
+        end
+        # the exported numbers and the observed rates: of the drift, whose order in t is 2
+        studio_option!(:y_axis_1d, :transform, :abs_relative_change)
+        rates = studio_rates(1)
+        @test all(r -> isapprox(r, 2.0; atol = 1e-4), rates[:large][2:end]) && isnan(rates[:large][1])
+        md = read(studio_export_data(joinpath(mktempdir(), "drift.md")), String)
+        @test occursin("Values: |Mass / Mass₀ − 1| (display transform", md)
+        csv = readlines(studio_export_data(joinpath(mktempdir(), "drift.csv")))
+        row = split(only(filter(l -> startswith(l, "1,,large,1.0,"), csv)), ",")
+        @test parse(Float64, row[5]) ≈ 1e-3 rtol = 1e-6
+        # nothing was written into the runs
+        @test datafiles() == stored
+    end
+
+    @testset "log axis: the zeros are left out, the axis stays logarithmic" begin
+        studio_option!(:y_axis_1d, :transform, :abs_relative_change)
+        studio_option!(:y_axis_1d, :log_scale, true)
+        ax = first(PDEStudio._plot_axes())
+        @test ax.yscale[] == log10
+        @test isnan(tdata(:large).u[1]) && all(isfinite, tdata(:large).u[2:end])
+        @test !any(isfinite, tdata(:conserved).u)                       # exactly conserved: nothing to draw
+        legend = last(PDEStudio._collect_legend_elements(manager.ui[:plot_style]))
+        @test "large" in legend && "small" in legend && !("conserved" in legend)
+        lo, hi = ax.finallimits[].origin[2], ax.finallimits[].origin[2] + ax.finallimits[].widths[2]
+        @test lo < 1e-8 < 1e-3 < hi && lo > 1e-10                  # (the limits follow the drawn drift, not the mass)
+        studio_option!(:y_axis_1d, :log_scale, false)
+    end
+
+    @testset "what can't be drawn is said; invalid values are refused" begin
+        @test_throws ArgumentError studio_option!(:y_axis_1d, :transform, :log)
+        @test_throws ArgumentError studio_option!(:y_axis_1d, :transform, "abs")
+        @test_throws ArgumentError studio_option!(:y_axis_1d, :transform_reference, :nope)
+        studio_option!(:y_axis_1d, :transform_reference, :none)
+        studio_option!(:y_axis_1d, :transform, :ratio_to)
+        @test occursin("ratio_to needs a method", only(unique(values(studio_state().transform.notes))))
+        @test !any(isfinite, tdata(:large).u) && occursin("ratio_to needs a method", studio_state().status.text)
+        v, note = PDEStudio._transform_values(:relative_change, [0.0, 1.0, 2.0], [0.0, 1.0, 2.0])
+        @test all(isnan, v) && occursin("first value is 0", note)
+        # the first value is the one at the smallest x, whatever the order of the points
+        @test PDEStudio._transform_values(:change, [2.0, 0.0, 1.0], [5.0, 1.0, 3.0])[1] == [4.0, 0.0, 2.0]
+        @test isequal(PDEStudio._transform_values(:diff, [2.0, 0.0, 1.0], [5.0, 1.0, 3.0])[1], [2.0, NaN, 2.0])
+        # other styles draw the data as it is
+        studio_option!(:y_axis_1d, :transform, :abs_relative_change)
+        studio_set!(:plot_style => :heatmap_flat, :x_axis => :x, :y_axis => :t, :u_axis => :Solution)
+        studio_press!(:apply_layout); studio_press!(:update_plot)
+        @test !studio_state().transform.applied && minimum(filter(isfinite, only(values(studio_data(1).methods)).u)) > 0.9
+        @test occursin("not applied", sprint(describe_studio))
+        studio_set!(:plot_style => :scatter_lines, :x_axis => :t, :y_axis => :none, :u_axis => :mass)
+        studio_press!(:apply_layout); studio_press!(:update_plot)
+        @test studio_state().transform.applied && isapprox(tdata(:large).u[end], 1e-3; rtol = 1e-6)
+    end
+
+    @testset "the window: UI → Y Axis (1D), the button steps through the transforms, typing sets one" begin
+        studio_option!(:y_axis_1d, :transform, :none)
+        show_tab!(:ui)
+        show_editor_page!(:ui, :y_axis_1d)
+        i = findfirst(==(:transform), manager.editor_row_keys)
+        @test !isnothing(i)
+        btn = manager.widgets[Symbol("editor_row_", i, "_button")]
+        @test btn.label[] == "›"
+        btn.clicks[] += 1
+        @test manager.ui[:y_axis_1d][:transform] === :abs && ylabel() == "|Mass|"
+        for _ in 1:3; btn.clicks[] += 1; end
+        @test manager.ui[:y_axis_1d][:transform] === :abs_relative_change && isapprox(tdata(:large).u[end], 1e-3; rtol = 1e-6)
+        manager.widgets[Symbol("editor_row_", i, "_text")].stored_string[] = ":diff"
+        @test manager.ui[:y_axis_1d][:transform] === :diff && ylabel() == "ΔMass"
+        manager.widgets[Symbol("editor_row_", i, "_text")].stored_string[] = ":wavy"   # refused
+        @test manager.ui[:y_axis_1d][:transform] === :diff
+        j = findfirst(==(:transform_reference), manager.editor_row_keys)
+        rbtn = manager.widgets[Symbol("editor_row_", j, "_button")]
+        rbtn.clicks[] += 1
+        @test manager.ui[:y_axis_1d][:transform_reference] === :small
+        studio_option!(:y_axis_1d, :transform_reference, :none)
+    end
+
+    @testset "the state CSV reproduces the plot; files without the keys load unchanged" begin
+        studio_option!(:y_axis_1d, :transform, :abs_relative_change)
+        studio_option!(:y_axis_1d, :log_scale, true)
+        out1 = studio_export("rt1")
+        csv1 = only(filter(endswith(".csv"), out1))
+        @test occursin("UI,y_axis_1d,transform,:abs_relative_change", read(csv1, String))
+        d1 = read(studio_export_data(joinpath(mktempdir(), "rt1.csv")), String)
+        u1 = copy(tdata(:large).u)
+        # a reset look, then the export loaded again (the Load button / a drop of the CSV with its blueprint)
+        set_plot_preset!()
+        @test manager.ui[:y_axis_1d][:transform] === :none
+        PDEStudio.load_and_apply_csv!(csv1)
+        @test :Simulation in studio_state().pending   # (as the Load button: Run Simulation shows it, from the stored runs)
+        studio_press!(:run)
+        @test manager.ui[:y_axis_1d][:transform] === :abs_relative_change && isequal(tdata(:large).u, u1)
+        @test ylabel() == "|Mass / Mass₀ − 1|" && first(PDEStudio._plot_axes()).yscale[] == log10
+        out2 = studio_export("rt2")
+        csv2 = only(filter(endswith(".csv"), out2))
+        rows(f) = sort(filter(l -> startswith(l, "UI,") || startswith(l, "Scene,"), readlines(f)))
+        @test rows(csv1) == rows(csv2)
+        @test read(studio_export_data(joinpath(mktempdir(), "rt2.csv")), String) == d1
+        # a CSV of an earlier version (no transform rows) loads as before: the data as it is
+        old = joinpath(dirname(csv1), "old.csv")   # (next to its blueprint folder)
+        write(old, join(filter(l -> !occursin(r"^UI,y_axis_1d,transform", l), readlines(csv1)), "\n") * "\n")
+        studio_option!(:y_axis_1d, :transform, :abs)   # (an export is the whole view: it draws without one, also here)
+        PDEStudio.load_and_apply_csv!(old)
+        studio_press!(:run)
+        @test manager.ui[:y_axis_1d][:transform] === :none && ylabel() == "Mass" && tdata(:large).u ≈ M[:large]
+        # look presets keep it too, and an older look without the keys applies as before
+        studio_option!(:y_axis_1d, :transform, :abs)
+        save_plot_preset("t12_look")
+        studio_option!(:y_axis_1d, :transform, :none)
+        set_plot_preset!(:t12_look)
+        @test manager.ui[:y_axis_1d][:transform] === :abs
+        look = joinpath(preset_dir(), "t12_look.csv")
+        write(look, join(filter(l -> !occursin("transform", l), readlines(look)), "\n") * "\n")
+        set_plot_preset!()
+        set_plot_preset!(:t12_look)
+        @test manager.ui[:y_axis_1d][:transform] === :none
+        @test datafiles() == stored
+    end
+
+    @testset "why a registered statistic is not offered" begin
+        err = try studio_set!(:u_axis => :mass_error); nothing catch e; sprint(showerror, e) end
+        @test occursin(":mass_error is a registered statistic that compares with the reference", err)
+        @test occursin("the configuration has no reference", err) && occursin(":abs_relative_change", err)
+        @test occursin(":mass_error", only(c.label for c in studio_controls() if c.name === :u_axis))
+    end
+end
+
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")
