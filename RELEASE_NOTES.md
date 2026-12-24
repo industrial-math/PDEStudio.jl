@@ -1,0 +1,96 @@
+# Release notes
+
+Short notes for each release: what to check before upgrading and what is new. The [changelog](CHANGELOG.md) has the
+full list. PDEStudio reexports [PDEStudioCore.jl](https://github.com/industrial-math/PDEStudioCore.jl), which runs and
+stores the simulations; each note says when a release needs a newer one. Before 1.0 a minor release may break.
+
+## Unreleased
+
+## 0.9.4 - 2026-12-09
+
+- An export while *Run Simulation* is pending is refused, and an export whose CSV can't be written or whose plots
+  can't be drawn fails: `studio_export` throws instead of writing an incomplete export.
+- Exporting a name ending in `.csv` writes the plotted numbers to `<name>_data.csv`; it no longer overwrites the
+  state CSV of the export `<name>`.
+- Scripts: for dimension sliders, `studio_state`, `studio_controls`, `describe_studio` and `studio_set!` report the
+  time or coordinate of the drawn snapshot (new field `drawn`); `value` stays the slider position. Plots report the
+  legend `labels` of their curves.
+- The options `bottom_margin`, `show_lines`, `show_scatter` and `sort_legend` are removed (they did nothing); files
+  that name them still load, `studio_option!` on them is an error.
+- Stricter options: axis `lims`, line styles, line widths and marker sizes are checked when set.
+- Many fixes of loading, exports, plots and editors; see the changelog.
+
+## 0.9.3 - 2026-12-02
+
+- The labels of 2D heatmap and contour axes sit closer to the ticks (gap 15, was 40); the new option
+  `label_offset_3d` sets the distance on 3D axes. Looks saved before keep the gap 40 on 2D axes until you set
+  `label_offset` to 15 or reapply a preset.
+- External Series take their own colour or that of a method (`studio_add_series!(…; color)`, `series_colors`).
+
+## 0.9.2 - 2026-11-30
+
+- Log axes over a swept parameter put their ticks at the swept values.
+- A run above the display resolution limit is reported as an error, and its export is refused (before: empty plots).
+
+## 0.9.1 - 2026-11-28
+
+- **Breaking, file format:** an export is a CSV (the realization) next to a blueprint folder
+  `<config>-<8 digits of its digest>/` that holds the code and is shared by exports of the same code. CSV files with
+  the rows `bundled_sources` or `source_origins`, and blueprint folders of 0.9.0 that name their function, are
+  refused: export them again.
+- Loading a CSV that names a blueprint checks the folder and always runs its code; files included by an absolute
+  path or data read next to the original no longer work from a loaded export.
+- A reloaded export keeps the blueprint's other methods as inactive methods.
+
+## 0.9.0 - 2026-11-27
+
+- Needs PDEStudioCore 0.12.
+- **Breaking, file format:** objects (structs, enums) are written as `Object` rows. Files of PDEStudio 0.8.0 with a
+  row `Simulation, Objects, entries` are refused: export them again.
+- Loading a CSV is all or nothing, an export fails if a configuration source is missing, and a CSV can't replace an
+  object of the configuration; objects come from the configuration's code.
+- Pairs and typed `Dict`s in CSV files read back with their type; the data hash is unchanged.
+
+## 0.8.0 - 2026-11-26
+
+- Needs PDEStudioCore 0.11.
+- **Breaking:** a configuration file must end with a `SimulationConfig` or a function without arguments that
+  returns one; a function with arguments, also optional ones, is refused.
+- Log axes of line and scatter plots keep their log scale; values that aren't positive are left out.
+- New: `studio_export(…; rasterize = true)` draws the plots as images inside PDF/SVG.
+
+## 0.7.6 - 2026-11-26
+
+- Works with PDEStudioCore 0.6.2 to 0.10.
+- A `.jl` configuration's own file is the last of its `sources`, so runs include it after the helper files.
+
+## 0.7.5 - 2026-11-24
+
+- New: zoom insets (`studio_inset!`), External Series, *Compare: fields*, the error field *u − u_ref*
+  (`set_error_field!`), reversed axes, names for swept values (`set_value_label!`), convergence rates and number
+  tables (`studio_rates`, `studio_export_data`), a no-compute mode (`set_compute!(false)`) and lines over a swept
+  parameter or time.
+- Works with PDEStudioCore 0.6.2 to 0.8.
+
+## 0.7.4 - 2026-11-23
+
+- Needs PDEStudioCore 0.6.2; joint sweeps are shown over their first parameter.
+- New: `studio_export` for scripts, *Compare Values*, statistics on references, labelled reference slopes.
+- References of 1-D data are drawn at 1000 points by default (were 200).
+
+## 0.7.2 - 2026-11-20
+
+- `set_label!` is exported; exports name the code outside the configuration's sources that they can't run again.
+- Smaller default markers (8 px, were 15 px) and log ticks at 1, 2, 3, 5 × 10ᵏ.
+
+## 0.7.1 - 2026-11-20
+
+- New: `set_figure_path!` / `get_figure_path` to save exports and snapshots apart from the data.
+
+## 0.7.0 - 2026-11-16
+
+- Needs PDEStudioCore 0.6.
+- The studio works on a copy of the bound `SimulationConfig`: edits in the window no longer change the object passed
+  to `set_sim_config!` / `launch_plotter`.
+- The `:publication` look preset no longer sets the plot size; the `:convergence` preset is removed.
+- Stricter inputs: preset names without path separators, finite and ordered colour ranges.
