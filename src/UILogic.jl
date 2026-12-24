@@ -1226,6 +1226,9 @@ function _invalid_ui_reason(key::Symbol, val)
         return "range of the inset: [] (none) or [lo, hi] with lo < hi"
     key === :lims && !(val isa Union{AbstractVector, Tuple} && (isempty(val) || _valid_lims(val))) &&
         return "range of the axis: [] (automatic) or [lo, hi] with two different finite numbers"
+    key === :transform && !(val isa Symbol && val in CURVE_TRANSFORMS) &&
+        return "transform of the 1D curves: " * join(repr.(CURVE_TRANSFORMS), ", ")
+    key === :transform_reference && !(val isa Symbol) && return "method of :ratio_to (a name, e.g. :upwind; :none for none)"
     key === :position && !(val in keys(_INSET_ALIGN)) && return "corner of the inset: :rt, :lt, :rb or :lb"
     key === :size && !(val isa Real && 0.1 <= val <= 0.9) && return "size of the inset: a fraction of the subplot from 0.1 to 0.9"
     key === :plot && !(val isa Integer && val >= 1) && return "subplot number (1, 2, …)"
@@ -1584,10 +1587,20 @@ function _scope_button_label(cat, scope)
     return "$(_scope_label(cat, scope)) ($(length(_editor_keys(cat, scope))))"
 end
 
-# What the button of a row does: toggle a Bool, or restore the default.
+# What the button of a row does: toggle a Bool, step through the choices of an option with a fixed list (`_row_choices`),
+# or restore the default.
 function _row_action(cat, scope, target, key)
     haskey(target, key) && target[key] isa Bool && return :toggle
+    cat === :ui && key isa Symbol && !isnothing(_row_choices(key)) && return :cycle
     return :reset
+end
+
+# The choices the button of a UI row steps through (`nothing`: the row has no fixed list): the display transforms of
+# the 1D curves, and the method of `:ratio_to` (none, or one of the drawn methods)
+function _row_choices(key::Symbol)
+    key === :transform && return collect(Symbol, CURVE_TRANSFORMS)
+    key === :transform_reference && return Symbol[:none; filter(!is_reference_method, manager.methods[]); filter(is_reference_method, manager.methods[])]
+    return nothing
 end
 
 function _style_row_button!(btn, action, target, key)
@@ -1598,6 +1611,9 @@ function _style_row_button!(btn, action, target, key)
     elseif action === :apply
         btn.label[] = "Apply"
         btn.buttoncolor[] = RGBf(0.56, 0.93, 0.56)
+    elseif action === :cycle
+        btn.label[] = "›"
+        btn.buttoncolor[] = RGBf(0.80, 0.88, 0.97)
     elseif action === :reset
         btn.label[] = "↺"
         btn.buttoncolor[] = RGBf(0.92, 0.92, 0.92)
@@ -2431,6 +2447,11 @@ function _change_message(cat, scope, key, target)
     cat === :labels && return "Label of $key: $(_short(get(manager.labels, key, "")))"
     val = haskey(target, key) ? _short(_editor_text(target, key)) : ""
     where = "$(_scope_label(cat, scope)) → $key = $val"
+    # (a display transform that can't draw some curves says why: its warning would be replaced by this message)
+    if cat === :ui && key in (:transform, :transform_reference)
+        tf = _transform_state()
+        isempty(tf.notes) || return "$where; " * _short(join(unique(string(k, ": ", v) for (k, v) in sort!(collect(tf.notes), by = first)), "; "), 200)
+    end
     return cat === :simulation ? "$where. Run Simulation to apply." : where
 end
 
@@ -2447,6 +2468,11 @@ function _editor_row_action!(cat, scope, key, target, tb)
             failures = manager.render_failures
             _after_editor_change!(cat, scope, key, target)
             manager.render_failures == failures && _status!(_change_message(cat, scope, key, target), :ok)
+        elseif action === :cycle   # the next choice (after the last one: the first)
+            choices = _row_choices(key)
+            i = findfirst(isequal(get(target, key, nothing)), choices)
+            _apply_editor_input!(cat, scope, key, target, repr(choices[mod1(something(i, 0) + 1, length(choices))]), tb) ||
+                return nothing
         elseif action === :reset
             _apply_editor_input!(cat, scope, key, target, "default", tb) || return nothing
         end

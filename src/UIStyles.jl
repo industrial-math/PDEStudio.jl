@@ -4,7 +4,7 @@
 
 const LEGEND_SUPPORTED_PLOTS = (:lines_1d, :scatter_colors, :scatter_lines, :contour_colors, :contour_surface)
 const COLORBAR_SUPPORTED_PLOTS = (:heatmap_flat, :scatter_1d, :scatter_2d, :scatter_surface, :contour_f, :contour_3d, :scatter_3d, :heatmap_surface, :volume_3d, :contour_cmap, :lines_2d, :lines_3d)
-const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data, :markers, :labels)
+const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data, :markers, :labels, :transform, :transform_reference)
 const LAYOUT_OPTIONS = (:plot_style, :compare_target, :compare_columns, :compare_values, :compare_link, :line_target, :line_values, :legend_base, :legend_add, :plot_width, :plot_height)
 const PLOT_AXIS_OPTIONS = (:x_axis, :y_axis, :z_axis, :u_axis, :component)
 const EXPLORATION_OPTIONS = (:anim_target, :component)
@@ -330,7 +330,10 @@ function create_master_ui_dict()
     )
 
     master[:x_axis_1d] = axis_dict(0.0, 15.0)
-    master[:y_axis_1d] = axis_dict(0.05, 15.0)
+    # (the vertical axis of 1D plots also takes a display transform of the plotted curves, see `CURVE_TRANSFORMS`:
+    # applied when they are drawn and exported, never stored in the data; `transform_reference` is the method of
+    # `:ratio_to`)
+    master[:y_axis_1d] = merge(axis_dict(0.05, 15.0), Dict{Symbol, Any}(:transform => :none, :transform_reference => :none))
     
     # 2D and 3D plots share these: `label_offset` is the gap between tick labels and axis label of the 2D axes
     # (heatmaps, contours, as in 1D), `label_offset_3d` the distance of the label from the axis line in 3D (Axis3)

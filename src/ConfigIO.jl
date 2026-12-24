@@ -857,6 +857,9 @@ from the `Simulation` category alone, which then can't hold objects: see `csv_to
 the plot style, UI overrides, layout, axes and slider positions, camera, labels and exploration options.
 `raw` holds the raw cell texts (see `_read_csv`); `sources` replaces the configuration's source files.
 """
+# Options of `y_axis_1d` newer than the CSV format: what an export without them meant
+const _ADDED_UI_DEFAULTS = (:transform => :none, :transform_reference => :none)
+
 # Categories and scopes of the studio CSV format (other categories, e.g. of a newer version, are ignored).
 const _CSV_SCOPES = Dict("Metadata" => ("General", "Preset"), "Git" => nothing, "Julia" => nothing,
                          "Scene" => ("Plot", "Layout", "Camera", "Labels", "Exploration", "Value_Labels"), "UI" => nothing,
@@ -937,6 +940,15 @@ function load_and_apply_csv!(parsed::Dict, raw = nothing; config = nothing, sour
                 continue
             end
             set_ui_opt!(scope, key, val)
+        end
+    end
+
+    # (a whole realization, an export, written before the display transform of 1D curves existed: drawn without one,
+    # as it was then, also into a studio that shows one; files written by hand change only what they list)
+    if haskey(parsed, "UI") && !isnothing(raw) && _realization_mode(raw) === :replace
+        y1 = get(parsed["UI"], "y_axis_1d", Dict())
+        for (k, v) in _ADDED_UI_DEFAULTS
+            haskey(y1, String(k)) || set_ui_opt!(:y_axis_1d, k, v)
         end
     end
 

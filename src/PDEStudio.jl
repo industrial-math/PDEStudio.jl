@@ -215,6 +215,7 @@ Base.@kwdef mutable struct PlotManager
     csv_cache::Union{Nothing, NamedTuple} = nothing                  # structural CSV staged until "Run Simulation"
     pending_domain::Any = nothing                                    # data with axes the window lacks (rebuilt on "Run")
     is_exporting::Bool = false
+    transform_notes::Dict{Symbol, String} = Dict{Symbol, String}()    # curves a display transform can't draw, and why
     missing_runs::Vector{ParamDict} = ParamDict[]                    # runs the last dry run (set_compute!(false)) didn't find
     load_failures::Vector{String} = String[]                         # why stored runs couldn't be loaded for display (status line)
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button

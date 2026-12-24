@@ -87,7 +87,7 @@ function _handle_plot_trigger!(
             local_methods = _subplot_methods(is_compare && target == :methods, i)
             
             u_obs = _subplot_field(u_sel, i)   # (Compare: fields)
-        data_tuples, valid_methods = _fetch_series(Val(manager.mode[]), data, local_methods, _build_param_indices, mutated_sel_vals, x_sel, y_sel, z_sel, u_obs, target_c_int)
+        data_tuples, valid_methods = _fetch_series(Val(manager.mode[]), data, local_methods, _build_param_indices, mutated_sel_vals, x_sel, y_sel, z_sel, u_obs, target_c_int; style = T)
             isempty(valid_methods) && continue
             
             data_tuples = apply_outlier_mask(axes[i], data_tuples, valid_methods, is_3d_axis)
@@ -329,7 +329,7 @@ function _handle_data_trigger!(
         local_methods = _subplot_methods(is_compare && target == :methods, i)
         
         u_obs = _subplot_field(u_sel, i)   # (Compare: fields)
-            data_tuples, valid_methods = _fetch_series(Val(manager.mode[]), data, local_methods, _build_param_indices, mutated_sel_vals, x_sel, y_sel, z_sel, u_obs, target_c_int)
+            data_tuples, valid_methods = _fetch_series(Val(manager.mode[]), data, local_methods, _build_param_indices, mutated_sel_vals, x_sel, y_sel, z_sel, u_obs, target_c_int; style = T)
         isempty(valid_methods) && continue
         
         data_tuples = apply_outlier_mask(axes[i], data_tuples, valid_methods, is_3d_axis)
@@ -821,16 +821,23 @@ end
 _series_key(m::Symbol, j::Int) = Symbol(m, "##", j)
 
 # The data of the lines of a subplot: `fetch_pipeline_tuples` for the methods, or, with *Lines* over a parameter or time,
-# for every method and chosen value (its slider position set to that value), keyed by the series keys
-function _fetch_series(mode, data, local_methods, build_idx, sel_vals, x_sel, y_sel, z_sel, u_sel, c_int)
+# for every method and chosen value (its slider position set to that value), keyed by the series keys. The curves of
+# a 1D plot of style `style` get the display transform of `y_axis_1d.transform` (`_transform_tuples`).
+function _fetch_series(mode, data, local_methods, build_idx, sel_vals, x_sel, y_sel, z_sel, u_sel, c_int; style::Symbol = :none)
+    tf = _curve_transform(style)
+    function fetch(sv, key_of)
+        tuples, valid = fetch_pipeline_tuples(mode, data, local_methods, build_idx, sv, x_sel, y_sel, z_sel, u_sel, c_int)
+        isnothing(tf) && return tuples, valid
+        ref_fetch = () -> fetch_pipeline_tuples(mode, data, [tf[2]], build_idx, sv, x_sel, y_sel, z_sel, u_sel, c_int)
+        return _transform_tuples(tuples, Symbol[key_of(m) for m in valid], tf, ref_fetch), valid
+    end
     _, idx, _, vals = manager.line_state
-    (isnothing(idx) || isempty(vals)) &&
-        return fetch_pipeline_tuples(mode, data, local_methods, build_idx, sel_vals, x_sel, y_sel, z_sel, u_sel, c_int)
+    (isnothing(idx) || isempty(vals)) && return fetch(sel_vals, identity)
     cols, keys = nothing, Symbol[]
     for (j, v) in enumerate(vals)
         sv = collect(sel_vals)
         sv[idx] = v
-        tuples, valid = fetch_pipeline_tuples(mode, data, local_methods, build_idx, sv, x_sel, y_sel, z_sel, u_sel, c_int)
+        tuples, valid = fetch(sv, m -> _series_key(m, j))
         isnothing(cols) && (cols = [Any[] for _ in tuples])
         for (m_i, m) in enumerate(valid)
             for c in eachindex(tuples)
