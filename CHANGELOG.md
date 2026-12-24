@@ -4,6 +4,13 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Component names on the colourbar and the y label:** a name given with `set_label!(:component_i, name)` (or on the
+  *Labels* → *Components* page) replaces "Solution" on the colourbar and on the y axis of 1D plots while that
+  component is shown, in each subplot of *Compare: component* as well. `set_label!(:Solution, …)` and explicit
+  `colorbar_label` / `y_label` options still win; saved looks and state CSV files load unchanged.
+
 ## 0.9.4 - 2026-12-09
 
 ### Added
