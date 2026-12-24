@@ -76,8 +76,12 @@ fix without having looked at the result.
   (`Simulation, Sweep`, `Simulation, Config`, …) breaks users' saved files; only when asked,
   and documented in the CHANGELOG under "Breaking". CSV files store backend keys, never
   display labels.
-- Update `CHANGELOG.md` (the "Unreleased" section: New / Changed / Fixed / Breaking) for
-  every user-visible change.
+- Every user-visible change gets a line in `CHANGELOG.md` under "[Unreleased]" (Breaking / Added /
+  Changed / Fixed / Removed; the full description) and, if a user has to act on it or would
+  notice it (breaking change, CSV format, changed results or hashes, stricter inputs, new API,
+  a newer PDEStudioCore, big speed change), a short line in `RELEASE_NOTES.md` under
+  "Unreleased". At a release (the bump PR, on the user's request) both sections become the
+  version's heading (`## X.Y.Z - YYYY-MM-DD`). Keep the notes short; link to the changelog.
 - Tests open the real plotter (`launch_plotter()` on GLMakie/WGLMakie, Xvfb display) and
   drive it through the manager, widgets and observables. New UI features need such a test,
   not only a manual check.
