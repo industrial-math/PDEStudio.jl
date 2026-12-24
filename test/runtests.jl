@@ -5375,5 +5375,54 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" be
     @test occursin("upwind", csv) && !occursin("Exact", csv)
 end
 
+ingroup("agent") && @testset "External Series with line width 0 (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    figs = mktempdir()
+    set_figure_path!(figs)
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    launch_plotter(test_advection_1d())
+    studio_add_series!("paper", [0.1, 0.2, 0.5], [2.0, 2.5, 2.2])
+    studio_option!(:labels, :title, "Zero width")
+    series_plots(ax) = [p for p in ax.scene.plots if haskey(p, :label) && p.label[] == "External Series"]
+    dark(img, rows, cols) = count(c -> Makie.Colors.Gray(c) < 0.5, img[rows, cols])
+    function shot(name)
+        files = quiet(() -> studio_export(name; formats = [:png]))
+        return Makie.FileIO.load(first(files))
+    end
+
+    # a dashed series of width 0 used to make Cairo drop the series, the legend texts and the axis frame
+    imgs = Dict{Symbol, Any}()
+    for style in (:dash, :solid)
+        studio_option!(:series, :line_style, style)
+        studio_option!(:series, :line_width, 0.0)
+        ps = series_plots(first(PDEStudio._plot_axes()))
+        @test length(ps) == 1 && only(ps) isa Makie.Scatter      # markers only, no line
+        img = shot("zero_$style")
+        h, w = size(img)
+        @test dark(img, 1:(h ÷ 8), 1:w) > 200                     # the title
+        @test dark(img, 1:h, (3w ÷ 4):w) > 500                    # legend texts and frame
+        @test dark(img, (h ÷ 2):h, 1:(w ÷ 8)) > 200               # axis label and ticks
+        imgs[style] = img
+    end
+    @test imgs[:dash] == imgs[:solid]                            # (whatever the line style)
+    labels = PDEStudio._collect_legend_elements(manager.ui[:plot_style])[2]
+    @test "paper" in labels
+
+    # width > 0 still draws the line, and the width can go back and forth
+    studio_option!(:series, :line_style, :dash)
+    studio_option!(:series, :line_width, 2.0)
+    @test only(series_plots(first(PDEStudio._plot_axes()))) isa Makie.Plot && !(only(series_plots(first(PDEStudio._plot_axes()))) isa Makie.Scatter)
+    @test size(shot("two")) == size(imgs[:dash])
+
+    # a method line with a dashed style and width 0 doesn't break the drawing either
+    studio_option!(:plot_style, :dashed_lines, true)
+    studio_option!(:plot_style, :line_width, 0.0)
+    img = shot("method0")
+    h, w = size(img)
+    @test dark(img, 1:(h ÷ 8), 1:w) > 200 && dark(img, 1:h, (3w ÷ 4):w) > 500
+end
+
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")

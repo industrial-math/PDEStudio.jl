@@ -1591,7 +1591,12 @@ function plot_series!(ax::Axis, u_field)
         color = _series_color(label, k)
         mrk, ms = _marker_and_size(ui_app, k)
         lw, ls = Float32(ui[:line_width]), ui[:line_style]
-        p = if ms > 0 && !_no_marker(mrk)
+        has_marker = ms > 0 && !_no_marker(mrk)
+        # (a width of 0 draws no line at all, whatever the style: Cairo can't stroke a dashed line of width 0)
+        p = if lw <= 0
+            has_marker || continue
+            scatter!(ax, x, u; color, marker = mrk, markersize = Float32(ui[:marker_size]), label = "External Series")
+        elseif has_marker
             scatterlines!(ax, x, u; color, linewidth = lw, linestyle = ls, marker = mrk, markersize = Float32(ui[:marker_size]),
                           label = "External Series")
         else
@@ -1703,7 +1708,7 @@ function _collect_legend_elements(ui_app::Dict)
                 end
                 
                 if :line_width in deps && :colors in deps
-                    ls = (ui_app[:dashed_lines] && :dashed_lines in deps) ? ui_app[:line_styles][mod1(m_idx, end)] : nothing 
+                    ls = (ui_app[:dashed_lines] && :dashed_lines in deps && ui_app[:line_width] > 0) ? ui_app[:line_styles][mod1(m_idx, end)] : nothing 
                     push!(group, Makie.LineElement(color=color, linewidth=ui_app[:line_width], linestyle=ls)) 
                 end
                 
@@ -1726,7 +1731,8 @@ function _collect_legend_elements(ui_app::Dict)
     for (j, (label, _, _)) in enumerate(_shown_series())
         k = _series_style_index(j)
         c = _series_color(label, k)
-        group = Any[Makie.LineElement(color = c, linewidth = Float32(ui[:line_width]), linestyle = ui[:line_style])]
+        group = Any[]
+        ui[:line_width] > 0 && push!(group, Makie.LineElement(color = c, linewidth = Float32(ui[:line_width]), linestyle = ui[:line_style]))
         mrk, ms = _marker_and_size(ui_app, k)
         (ms > 0 && !_no_marker(mrk)) && push!(group, Makie.MarkerElement(color = c, marker = mrk, markersize = Float32(ui[:marker_size])))
         push!(plotted_objects, group)

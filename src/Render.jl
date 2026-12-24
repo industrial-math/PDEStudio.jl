@@ -126,7 +126,7 @@ function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data
         
         s_idx = something(_style_index(label), m_idx)   # (the legend's index: counts methods without data too)
         c  = Makie.to_color(ui_app[:colors][mod1(s_idx, end)])
-        ls = ui_app[:dashed_lines] ? ui_app[:line_styles][mod1(s_idx, end)] : nothing 
+        ls = _method_line_style(ui_app, s_idx)
         lw = ui_app[:line_width] 
 
         raster = manager.ui[:export][:rasterization_enabled] ?  manager.ui[:export][:rasterization_quality] : false
@@ -611,7 +611,7 @@ function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data
         
         s_idx = something(_style_index(label), m_idx)   # (the legend's index: counts methods without data too)
         c   = Makie.to_color(ui_app[:colors][mod1(s_idx, end)])
-        ls  = ui_app[:dashed_lines] ? ui_app[:line_styles][mod1(s_idx, end)] : nothing 
+        ls  = _method_line_style(ui_app, s_idx)
         lw  = ui_app[:line_width] 
         mrk, ms = _marker_and_size(ui_app, s_idx)   # (`:none`: no marker)
         raster = manager.ui[:export][:rasterization_enabled] ?  manager.ui[:export][:rasterization_quality] : false

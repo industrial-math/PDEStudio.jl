@@ -4,6 +4,13 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- A line width of 0 together with a dashed line style no longer breaks the drawing (the export lost the series, the
+  legend texts and the axis frame): an External Series of width 0 draws its markers only, whatever its line style,
+  and has no line in the legend; dashed method lines of width 0 are drawn solid (invisible), also when the width is
+  changed live.
+
 ## 0.9.4 - 2026-12-09
 
 ### Added
