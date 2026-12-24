@@ -1186,10 +1186,57 @@ function _statistics_hint(stat = nothing)
     offered = Set(o[2] for o in manager.widgets[:u_axis].options[])
     params = Symbol.(pd.active_param_keys)
     kept(k) = PDEStudioCore.get_kept_dims(k, sim.domain)
+    # (registered statistics the data lacks: why they aren't offered)
+    missing_hint = _missing_statistics_hint(sim, stat)
     # (a statistic that keeps no dimension needs a swept parameter to be plotted over)
     stats = sort!(Symbol[k for k in keys(sim.stats) if k !== :Solution && !(k in offered) && (isnothing(stat) || k === stat) &&
                          (!isempty(kept(k)) || !isempty(params))])
-    isempty(stats) && return ""
+    isempty(stats) && return missing_hint
+    isempty(missing_hint) || return _offered_hint(stats, sim, pd, kept, params) * "; " * missing_hint
+    return _offered_hint(stats, sim, pd, kept, params)
+end
+
+# The kind of a registered statistic by its `calc_stat` methods: `:data`, `:reference` (it takes the reference's
+# values) or `:none` (PDEStudioCore's own test where it has one)
+function _registered_stat_kind(name::Symbol)
+    isdefined(PDEStudioCore, :_stat_kind) && return PDEStudioCore._stat_kind(name)
+    calc = PDEStudioCore.calc_stat
+    return Base.invokelatest() do
+        !isempty(methods(calc, Tuple{Val{name}, Any, Any, PDEStudioCore.DomainInfo})) ? :data :
+        !isempty(methods(calc, Tuple{Val{name}, Any, Any, Any, PDEStudioCore.DomainInfo})) ? :reference : :none
+    end
+end
+
+# Why registered statistics the data `sim` lacks (only `stat`, if given) aren't offered as dependent fields: those that
+# compare with a reference need a configuration with one, those of the data alone a run that computes them
+function _missing_statistics_hint(sim, stat = nothing)
+    registered = Symbol[k for k in keys(get_stat_registry()) if k !== :Solution && !haskey(sim.stats, k) &&
+                                                                 (isnothing(stat) || k === stat)]
+    isempty(registered) && return ""
+    sort!(registered)
+    config = manager.active_config
+    has_ref = !isnothing(config) && !isnothing(config.reference)
+    kinds = Dict(k => _registered_stat_kind(k) for k in registered)
+    ref = filter(k -> kinds[k] === :reference, registered)
+    data = filter(k -> kinds[k] === :data, registered)
+    names(v) = _short(join(repr.(v), ", "), 120)
+    parts = String[]
+    isempty(ref) || push!(parts,
+        "$(names(ref)) $(length(ref) == 1 ? "is a registered statistic" : "are registered statistics") that " *
+        "compare$(length(ref) == 1 ? "s" : "") with the reference (reference layer), not in the data: " *
+        (has_ref ? "the runs were stored without them; set_compute!(true) and studio_press!(:run) evaluate them" :
+                   "the configuration has no reference, so they are never evaluated") *
+        " (a change of a stored statistic relative to its first value, e.g. the drift of :mass, is a display " *
+        "transform: studio_option!(:y_axis_1d, :transform, :abs_relative_change))")
+    isempty(data) || push!(parts,
+        "$(names(data)) $(length(data) == 1 ? "is" : "are") registered but not in the data: the runs were computed " *
+        "without $(length(data) == 1 ? "it" : "them"); set_compute!(true) and studio_press!(:run) compute " *
+        (length(data) == 1 ? "it" : "them"))
+    return join(parts, "; ")
+end
+
+# How to plot the statistics `stats` the data has but the dependent field doesn't offer with the current axes
+function _offered_hint(stats, sim, pd, kept, params)
     s1 = first(stats)
     axis = !isempty(kept(s1)) ? first(kept(s1)) : first(params)
     over(k) = join([isempty(kept(k)) ? String[] : ["over $(join(repr.(kept(k)), ", "))"];
