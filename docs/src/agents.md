@@ -181,6 +181,19 @@ left out of the drawing; the axis stays logarithmic. A log-scaled x axis over a 
 `N`) has its ticks at the swept values (20, 40, 80, …; every second or third one if the labels don't fit), other log
 axes at decades.
 
+1D curves can be drawn transformed, without changing the data: `studio_option!(:y_axis_1d, :transform, kind)` with
+`kind` one of `:none`, `:abs`, `:change` (`u − u₀`), `:relative_change` (`u / u₀ − 1`), `:abs_relative_change`,
+`:diff` (`u[i] − u[i−1]`) or `:ratio_to` (`u / u_ref`, the method set with `studio_option!(:y_axis_1d,
+:transform_reference, :upwind)`); `u₀` is the curve's first value. `studio_data`, `studio_rates`,
+`studio_export_data` and `describe_studio` report the transformed values, `studio_state().transform` the transform and
+what it can't draw. The export's CSV stores it (see *Display Transforms* in the rendering guide):
+
+```julia
+studio_set!(:plot_style => :scatter_lines, :x_axis => :t, :u_axis => :mass)
+studio_option!(:y_axis_1d, :transform, :abs_relative_change)    # |M / M₀ − 1|, the drift of the mass
+studio_option!(:y_axis_1d, :log_scale, true)                     # (the 0 at t = 0 is left out)
+```
+
 Lines (`:line_target`) over the variable that is on a plot axis are off (the status line says so): they would draw
 the same curve once per value. Stored runs that can't be shown, e.g. because the display resolution needs more than
 5 × 10⁷ points (x × y × t), are reported in the status line as an error, and `studio_export` refuses to write a
