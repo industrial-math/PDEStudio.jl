@@ -1439,6 +1439,10 @@ function _invalid_ui_reason(key::Symbol, val)
     key === :transform && !(val isa Symbol && val in CURVE_TRANSFORMS) &&
         return "transform of the 1D curves: " * join(repr.(CURVE_TRANSFORMS), ", ")
     key === :transform_reference && !(val isa Symbol) && return "method of :ratio_to (a name, e.g. :upwind; :none for none)"
+    key === :linthresh && !(val isa Real && !(val isa Bool) && isfinite(val) && val >= 0) &&
+        return "linear range of the symlog scale (a number > 0, or 0 for automatic: the smallest non-zero magnitude drawn)"
+    key === :log_floor && !(val isa Real && !(val isa Bool) && isfinite(val) && val >= 0) &&
+        return "floor of the log scale (a number > 0, or 0 for none)"
     key === :position && !(val in keys(_INSET_ALIGN)) && return "corner of the inset: :rt, :lt, :rb or :lb"
     key === :size && !(val isa Real && 0.1 <= val <= 0.9) && return "size of the inset: a fraction of the subplot from 0.1 to 0.9"
     key === :plot && !(val isa Integer && val >= 1) && return "subplot number (1, 2, …)"
@@ -1673,6 +1677,9 @@ function _after_editor_change!(cat, scope, key, target)
     if cat === :simulation
         manager.flags[:Simulation][] = true
     elseif cat === :ui
+        # (an axis is either logarithmic or symlog: switching one on switches the other off)
+        key === :symlog && target[key] === true && haskey(target, :log_scale) && (target[:log_scale] = false)
+        key === :log_scale && target[key] === true && haskey(target, :symlog) && (target[:symlog] = false)
         if key in REPLOT_OPTIONS
             manager.triggers[:Plot][] += 1
         else

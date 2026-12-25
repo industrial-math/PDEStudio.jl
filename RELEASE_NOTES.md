@@ -13,6 +13,13 @@ stores the simulations; each note says when a release needs a newer one. Before 
 - Particle pictures: markers in particle spacings (`marker_unit = :spacing`), categorical colours with a legend
   (`categorical = true`, names by `set_value_label!`) and a clip of 3D particle plots (`studio_clip!`). New look keys
   in `UI, plot_style`; files written before load as they were drawn.
+- 3D plots: the axis labels sit further from their axes (60 px for x and y, 65 for z) so they no longer cover the
+  tick labels, and the colourbar is 30 px closer to the plot. The new option `axis_general.colorbar_gap` sets that
+  space (also negative). Looks saved before keep their label distances; set `label_offset_3d` (and the z axis'
+  `label_offset`) to the new values to get them.
+- New: zeros on log axes of 1D plots can be shown with a floor (`studio_option!(:y_axis_1d, :log_floor, 1e-16)`) or
+  a symlog scale (`:symlog => true`, `:linthresh`), also on *UI → X/Y Axis (1D)*. State CSV files get three new rows
+  per 1D axis (`log_floor`, `symlog`, `linthresh`); files without them draw as before.
 - External Series can have their own look (markers only, line only, marker, sizes, line style) and error bars, and
   a CSV table's columns can be chosen by name (`studio_add_series!(path; x = :t, y = :CD_cv, errors = :err)`, or the
   `csv_*` rows of *UI → External Series* before **Load**). The look stores them in new keys of the UI scope `series`;

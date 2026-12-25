@@ -5,7 +5,7 @@
 const LEGEND_SUPPORTED_PLOTS = (:lines_1d, :scatter_colors, :scatter_lines, :contour_colors, :contour_surface)
 const COLORBAR_SUPPORTED_PLOTS = (:heatmap_flat, :scatter_1d, :scatter_2d, :scatter_surface, :contour_f, :contour_3d, :scatter_3d, :heatmap_surface, :volume_3d, :contour_cmap, :lines_2d, :lines_3d)
 const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data, :markers, :labels, :transform, :transform_reference,
-                         :font, :marker_unit, :categorical, :clip_axis, :clip_value, :clip_side, :clip_thickness)
+                         :font, :marker_unit, :categorical, :clip_axis, :clip_value, :clip_side, :clip_thickness, :symlog, :linthresh, :log_floor)
 const LAYOUT_OPTIONS = (:plot_style, :compare_target, :compare_columns, :compare_values, :compare_link, :line_target, :line_values, :legend_base, :legend_add, :plot_width, :plot_height)
 const PLOT_AXIS_OPTIONS = (:x_axis, :y_axis, :z_axis, :u_axis, :component)
 const EXPLORATION_OPTIONS = (:anim_target, :component)
@@ -237,6 +237,10 @@ const PRESET_DESCRIPTIONS = Dict{Symbol, String}(
 )
 
 # --- 2. MASTER UI TEMPLATES ---
+# The default distances of the 3D axis labels from their axes (px; Makie's defaults are 40 for x and y, 50 for z)
+const AXIS3_LABEL_OFFSET = 60.0
+const AXIS3_Z_LABEL_OFFSET = 65.0
+
 """
     create_master_ui_dict()
 
@@ -252,6 +256,9 @@ function create_master_ui_dict()
         :title_size     => 26, 
         :label_size     => 24, 
         :ticklabel_size => 22,
+        # the space between a plot and its colourbar in px (measured from the plot's cell; 3D axes: from the box the
+        # axis is fitted into, its label margin not counted); negative values move the colourbar into the plot's area
+        :colorbar_gap   => 16.0,
         # the font of all text of the plots (labels, ticks, legend, title, colourbar): "default" (Makie's TeX Gyre
         # Heros), a font name installed on the machine ("Liberation Serif") or the path of a font file (`_plot_fonts`)
         :font           => "default",
@@ -349,17 +356,24 @@ function create_master_ui_dict()
         :lims              => Any[]
     )
 
-    master[:x_axis_1d] = axis_dict(0.0, 15.0)
+    # (the axes of 1D plots also take values that a log scale can't draw, see `_axis_kind`: `symlog`, a scale linear
+    # around zero up to `linthresh` (0: automatic) and logarithmic beyond, instead of `log_scale`; `log_floor`, on a
+    # log scale the values at or below it drawn at it (0: none, those values are left out))
+    log_zero() = Dict{Symbol, Any}(:symlog => false, :linthresh => 0.0, :log_floor => 0.0)
+    master[:x_axis_1d] = merge(axis_dict(0.0, 15.0), log_zero())
     # (the vertical axis of 1D plots also takes a display transform of the plotted curves, see `CURVE_TRANSFORMS`:
     # applied when they are drawn and exported, never stored in the data; `transform_reference` is the method of
     # `:ratio_to`)
-    master[:y_axis_1d] = merge(axis_dict(0.05, 15.0), Dict{Symbol, Any}(:transform => :none, :transform_reference => :none))
+    master[:y_axis_1d] = merge(axis_dict(0.05, 15.0), log_zero(),
+                               Dict{Symbol, Any}(:transform => :none, :transform_reference => :none))
     
     # 2D and 3D plots share these: `label_offset` is the gap between tick labels and axis label of the 2D axes
-    # (heatmaps, contours, as in 1D), `label_offset_3d` the distance of the label from the axis line in 3D (Axis3)
-    master[:x_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => 40.0))
-    master[:y_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => 40.0))
-    master[:z_axis_3d] = axis_dict(0.05, 50.0)
+    # (heatmaps, contours, as in 1D), `label_offset_3d` the distance of the label from the axis line in 3D (Axis3).
+    # The 3D distances leave room for tick labels of four or five characters at the default tick label size (Makie's
+    # own 40 and 50 put the x and y labels onto tick labels like "−0.1"); see `_axis3_protrusions`
+    master[:x_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => AXIS3_LABEL_OFFSET))
+    master[:y_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => AXIS3_LABEL_OFFSET))
+    master[:z_axis_3d] = axis_dict(0.05, AXIS3_Z_LABEL_OFFSET)
     
     master[:plot_style] = Dict{Symbol, Any}(
         :colors          => [(:black,.8), :blue, :green, :orange, :purple, :yellow],

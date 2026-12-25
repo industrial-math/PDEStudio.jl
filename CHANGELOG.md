@@ -18,6 +18,15 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   `studio_state().transform` name the transform. Nothing is written into the data: the transform is a look option,
   stored in the state CSV (`UI, y_axis_1d, transform` and `transform_reference`, new optional keys) and in look
   presets, so an export loaded again draws the same figure. Exports written before load unchanged (untransformed).
+- **Log axes with zeros: floor and symlog scale.** The axes of 1D plots take `log_floor` (on a log axis the values at
+  or below the floor are drawn at it, e.g. an exactly conserved mass drift, marked by a dotted line and a tick label
+  `≤ floor`; `studio_rates` and the export's slopes leave those points out) and `symlog` with `linthresh` (a scale linear
+  for `|v| ≤ linthresh`, automatic by default, and logarithmic beyond, with ticks at 0 and the decades; `symlog` and
+  `log_scale` switch each other off). Set with `studio_option!(:y_axis_1d, :log_floor, 1e-16)` /
+  `studio_option!(:y_axis_1d, :symlog, true)` or on *UI → X/Y Axis (1D)*; they work with display transforms, External
+  Series, insets, manual and reversed limits, zoom and pan. `studio_state().plots[i].scales` and `describe_studio`
+  report the scale, linear range and floor. Stored in the state CSV and looks (`UI, x_axis_1d / y_axis_1d, log_floor`,
+  `symlog`, `linthresh`, new optional keys); exports and looks written before load unchanged.
 - **Why a registered statistic is not offered:** `describe_studio`, `studio_controls` and the error of
   `studio_set!(:u_axis => :mass_error)` say that statistics comparing with a reference (`mass_error`, `relative_mass`,
   the errors) need a configuration with a reference, and that statistics of the data alone are computed by a run.
@@ -32,6 +41,16 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
     on one side of a plane or within a slab, `studio_clear_clip!()` removes it (options `clip_axis`, `clip_value`,
     `clip_side`, `clip_thickness`). The axis box keeps the extent of all particles; `studio_data` returns the particles
     drawn. `describe_studio` names the categories and the clip.
+- **Colourbar gap:** the option `axis_general.colorbar_gap` (UI tab *Axis General*, `studio_option!`, stored in the
+  state CSV) sets the space between a plot and its colourbar in px (default 16; negative values move the colourbar
+  closer). For 3D plots it is measured from the box the axis is fitted into: Makie's empty 30 px label margin on the
+  right is no longer added, so the colourbar of a 3D plot sits 30 px closer by default.
+
+### Changed
+
+- **3D axis labels clear the tick labels:** the default distances of the 3D axis labels are 60 px for x and y
+  (`label_offset_3d` of `x_axis_nd`, `y_axis_nd`, was 40) and 65 px for z (`z_axis_3d.label_offset`, was 50); with
+  the old ones the x and y labels lay on tick labels like `−0.1`. Looks saved before keep their distances.
 - **External Series: a look and error bars per series, CSV columns by name.** `studio_add_series!` takes `style`
   (`:lines`, `:markers`, `:markers_lines`), `marker`, `marker_size`, `line_style`, `line_width` and `errors` (a
   vector for `y ± e`, or `(down, up)`), and reads a CSV table with `studio_add_series!([label,] path; x = :t,
@@ -68,6 +87,10 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   legend texts and the axis frame): an External Series of width 0 draws its markers only, whatever its line style,
   and has no line in the legend; dashed method lines of width 0 are drawn solid (invisible), also when the width is
   changed live.
+- **3D axis labels are no longer cut off or drawn over the colourbar:** labels moved further out than Makie's
+  distances get that much more margin outside the plot area, on the side where they are (x and y below the box, or
+  above for a camera from below; z on the left); when the camera turns the z axis to the right of the box, the margin
+  there holds the whole z label and the window grows, so the label no longer runs into the colourbar.
 - **LaTeX labels through the CSV:** a label of *Labels → Plot* enclosed in dollar signs (`$\delta$`, as an export CSV or
   look preset stores `L"\delta"`, or typed into the text box) is drawn as math; after loading a CSV it was drawn as
   text with its dollar signs. Labels with dollar signs inside a text stay text.

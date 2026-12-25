@@ -482,7 +482,7 @@ function _slope_label_place(ax, xs, ys, falling::Bool, nchars::Int, placed, othe
     W, H = Makie.widths(ax.layoutobservables.computedbbox[])
     W, H = W > 0 && H > 0 ? (W, H) : (500.0, 400.0)   # (before the first layout)
     frac(v, a, b, scale) = scale === log10 ? (v > 0 && a > 0 ? (log10(v) - log10(a)) / (log10(b) - log10(a)) : 0.5) :
-                                             (v - a) / (b - a)
+                           scale isa Makie.Symlog10 ? (scale(v) - scale(a)) / (scale(b) - scale(a)) : (v - a) / (b - a)
     fs = Float64(ax.xticklabelsize[])
     w, h = 0.55 * fs * nchars, 1.2 * fs
     px(x, y) = (frac(x, lo[1], hi[1], ax.xscale[]) * W, frac(y, lo[2], hi[2], ax.yscale[]) * H)
@@ -715,10 +715,14 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
     
     raw_xlims = _safe_extrema(xs)
     raw_ylims = _safe_extrema(us)
-    manager.axis_data_extrema[ax] = (xs = (collect(raw_xlims),), us = (collect(raw_ylims),), precision = precision)
+    # (with the value of the smallest magnitude that isn't zero: the automatic linear range of a symlog scale)
+    small_x, small_y = _smallest_nonzero(xs), _smallest_nonzero(us)
+    manager.axis_data_extrema[ax] = (xs = (collect(raw_xlims), filter(isfinite, [small_x])),
+                                     us = (collect(raw_ylims), filter(isfinite, [small_y])), precision = precision)
 
-    use_log_x = ui_x[:log_scale] 
-    use_log_y = ui_y[:log_scale] 
+    kind_x, kind_y = _axis_kind(ui_x), _axis_kind(ui_y)
+    use_log_x = kind_x === :log
+    use_log_y = kind_y === :log
 
     # (line and scatter plots are drawn without their non-positive values, `apply_log_mask`; gridded plots, or data
     # without a positive value, fall back to a linear scale)
@@ -731,15 +735,16 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
         @warn "Y-Axis data has no positive values to draw on a logarithmic scale (or is a gridded plot): log_scale temporarily disabled."
     end
 
-    new_xscale = use_log_x ? log10 : identity
-    new_yscale = use_log_y ? log10 : identity
+    # (a symlog scale draws any value: linear up to `linthresh`, by default the decade of the smallest magnitude drawn)
+    new_xscale = kind_x === :symlog ? _symlog_scale(ui_x, small_x) : use_log_x ? log10 : identity
+    new_yscale = kind_y === :symlog ? _symlog_scale(ui_y, small_y) : use_log_y ? log10 : identity
 
     # Calculate and apply the valid padded limits before changing the scale
     is_locked = manager.camera_locked[]
     
     if !is_locked
-        final_xlims = calculate_padded_axis_range(raw_xlims, ui_x[:padding], use_log_x; precision, fine_labels = _fine_labels(ui_x))
-        final_ylims = calculate_padded_axis_range(raw_ylims, ui_y[:padding], use_log_y; precision, fine_labels = _fine_labels(ui_y))
+        final_xlims = _padded_range(raw_xlims, ui_x, use_log_x, new_xscale, precision)
+        final_ylims = _padded_range(raw_ylims, ui_y, use_log_y, new_yscale, precision)
         try _limits!(ax, final_xlims..., final_ylims...; xrev = get(ui_x, :reversed, false) === true,
                      yrev = get(ui_y, :reversed, false) === true) catch; end
     else
@@ -755,12 +760,89 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
     end
 
     # NOW update the scales safely
-    if ax.xscale[] !== new_xscale; ax.xscale[] = new_xscale; end
-    if ax.yscale[] !== new_yscale; ax.yscale[] = new_yscale; end
+    _same_scale(ax.xscale[], new_xscale) || (ax.xscale[] = new_xscale)
+    _same_scale(ax.yscale[], new_yscale) || (ax.yscale[] = new_yscale)
     _set_ticks!(ax, ui_x, ui_y)
 
     return
 end
+
+# --- Log axes with zeros: the symlog scale and the floor of a log scale ---
+
+# The scale an axis page asks for (`:linear`, `:log` or `:symlog`; `symlog` wins over `log_scale`, the window and
+# `studio_option!` keep only one of them on)
+_axis_kind(ui) = get(ui, :symlog, false) === true ? :symlog : get(ui, :log_scale, false) === true ? :log : :linear
+
+# The floor of a log axis (`log_floor`): values at or below it are drawn at it; 0.0 for none (or another scale)
+function _log_floor(ui)
+    _axis_kind(ui) === :log || return 0.0
+    f = get(ui, :log_floor, 0.0)
+    return f isa Real && !(f isa Bool) && isfinite(f) && f > 0 ? Float64(f) : 0.0
+end
+
+# The value of the smallest magnitude that isn't zero in the slices (signed, so it lies inside their range), or NaN
+function _smallest_nonzero(slices)
+    best = NaN
+    for slice in slices, v in slice
+        v isa Real && isfinite(v) && v != 0 && !(abs(v) >= abs(best)) && (best = Float64(v))
+    end
+    return best
+end
+
+# The linear range of a symlog axis: `linthresh` of the page, or (0: automatic) the smallest
+# magnitude drawn that isn't zero, rounded down to a power of ten (`small`, NaN for none: 1)
+function _linthresh(ui, small = NaN)
+    t = get(ui, :linthresh, 0.0)
+    t isa Real && !(t isa Bool) && isfinite(t) && t > 0 && return Float64(t)
+    return isfinite(small) && small != 0 ? exp10(floor(log10(abs(small)))) : 1.0
+end
+_symlog_scale(ui, small = NaN) = Makie.Symlog10(_linthresh(ui, small))
+
+# The linear range of a symlog scale (`nothing` for other scales)
+_scale_linthresh(s) = s isa Makie.Symlog10 ? s.upper : nothing
+
+# (a new scale object every time: the same scale if its parameters are the same)
+_same_scale(a, b) = a === b || (a isa Makie.Symlog10 && b isa Makie.Symlog10 && (a.lower, a.upper, a.linscale) == (b.lower, b.upper, b.linscale))
+
+# The padded limits of an axis with the data range `raw` on the scale `scale` (a symlog scale pads on its own scale)
+function _padded_range(raw, ui, use_log, scale, precision)
+    scale isa Makie.Symlog10 || return calculate_padded_axis_range(raw, ui[:padding], use_log; precision, fine_labels = _fine_labels(ui))
+    lo, hi = raw
+    (isfinite(lo) && isfinite(hi)) || return (-scale.upper, scale.upper)
+    a, b = scale(lo), scale(hi)
+    w = b - a
+    w <= 0 && (w = 1.0; a -= 0.5; b += 0.5)   # (one value: a decade around it on the scale)
+    pad = w * ui[:padding] / 2
+    inv = Makie.inverse_transform(scale)
+    return (inv(a - pad), inv(b + pad))
+end
+
+# The value an axis draws for a coordinate `a` (`floor`: `_log_floor`, `log`: the axis is logarithmic): on a log axis
+# values that aren't positive are left out (NaN), or with a floor, values at or below it are drawn at it
+function _log_value(a, log::Bool, floor::Float64)
+    log || return a
+    fa = float(a)
+    floor > 0 && isfinite(fa) && fa <= floor && return oftype(fa, floor)
+    return fa > 0 ? fa : oftype(fa, NaN)
+end
+
+"""
+    _plot_log_floor!(ax)
+
+Marks the floor of a log axis (`log_floor`) as a dotted line across the plot, tagged "Log Floor" (replaced on every UI
+step): the values drawn on it are at or below it, not equal to it (its tick label says `≤`).
+"""
+function _plot_log_floor!(ax::Axis)
+    delete_plots_by_label!(ax, "Log Floor")
+    for (ui, scale, line!) in ((_axis_ui(:x_axis), ax.xscale[], vlines!), (_axis_ui(:y_axis), ax.yscale[], hlines!))
+        f = _log_floor(ui)
+        (f > 0 && scale === log10) || continue
+        p = line!(ax, [f]; color = (:gray35, 0.9), linestyle = :dot, linewidth = 1.5, label = "Log Floor")
+        translate!(p, 0, 0, 40)
+    end
+    return nothing
+end
+_plot_log_floor!(ax) = nothing
 
 # The ticks of an axis: on a log10 axis decades with 2, 3 or 5 between them as the range and the size of the axis allow
 # (`_Log10Ticks`), labelled as plain numbers or powers of ten (Makie's defaults give ticks like 10^2.5 and labels like
@@ -771,7 +853,9 @@ function _set_ticks!(ax::Axis, ui_x, ui_y)
                                                    (ui_y, ax.ytickformat, ax.yticks, ax.yscale[], false))
         # (formatter first, and both only on a change: every assignment redraws the ticks)
         if get(ui, :scale_offset, 0.0) == 0.0 && get(ui, :tick_format, "default") == "default"
-            f = scale === log10 ? _log10_labels : Makie.automatic
+            floor = _log_floor(ui)
+            f = scale === log10 ? (floor > 0 ? _FloorLabels(floor) : _log10_labels) :
+                scale isa Makie.Symlog10 ? _symlog_labels : Makie.automatic
             format[] === f || (format[] = f)
         end
         t = _axis_ticks(ax, ui, scale, horizontal)
@@ -783,9 +867,10 @@ end
 function _axis_ticks(ax, ui, scale, horizontal)
     count = get(ui, :tick_count, 0)
     # (a horizontal axis over a swept parameter gets its ticks at the swept values)
-    scale === log10 && return _Log10Ticks(ax.layoutobservables.computedbbox, horizontal, max(count, 0),
-                                         Float64((horizontal ? ax.xticklabelsize : ax.yticklabelsize)[]),
-                                         horizontal ? _swept_axis_values() : nothing)
+    labelsize = Float64((horizontal ? ax.xticklabelsize : ax.yticklabelsize)[])
+    scale === log10 && return _Log10Ticks(ax.layoutobservables.computedbbox, horizontal, max(count, 0), labelsize,
+                                         horizontal ? _swept_axis_values() : nothing, _log_floor(ui))
+    scale isa Makie.Symlog10 && return _SymlogTicks(ax.layoutobservables.computedbbox, horizontal, max(count, 0), labelsize)
     return count > 0 ? LinearTicks(count) : Makie.automatic
 end
 
@@ -823,16 +908,19 @@ struct _Log10Ticks
     count::Int
     labelsize::Float64
     values::Union{Nothing, Vector{Float64}}
+    floor::Float64   # (`log_floor`: a tick at the floor, labelled `≤ floor`, and none below it; 0: none)
 end
-_Log10Ticks(box, horizontal, count, labelsize) = _Log10Ticks(box, horizontal, count, labelsize, nothing)
+_Log10Ticks(box, horizontal, count, labelsize, values = nothing) = _Log10Ticks(box, horizontal, count, labelsize, values, 0.0)
 
 # (an axis's ticks are set again only if they change: every assignment redraws them)
 _same_ticks(a, b) = a === b
 _same_ticks(a::_Log10Ticks, b::_Log10Ticks) =
-    a.box === b.box && a.horizontal == b.horizontal && a.count == b.count && a.labelsize == b.labelsize && isequal(a.values, b.values)
+    a.box === b.box && a.horizontal == b.horizontal && a.count == b.count && a.labelsize == b.labelsize &&
+    isequal(a.values, b.values) && a.floor == b.floor
 
 
 function Makie.get_tickvalues(t::_Log10Ticks, vmin, vmax)
+    t.floor > 0 && return _floor_ticks(t, vmin, vmax)
     length_px = Float64(Makie.widths(t.box[])[t.horizontal ? 1 : 2])
     fits = ticks -> _log_labels_fit(ticks, vmin, vmax, length_px, t.horizontal, t.labelsize)
     max_ticks = t.count > 0 ? t.count : 10
@@ -841,6 +929,114 @@ function Makie.get_tickvalues(t::_Log10Ticks, vmin, vmax)
         isnothing(swept) || return swept
     end
     return _log10_ticks(vmin, vmax; max_ticks = max_ticks, fits = fits)
+end
+
+# The ticks of a log axis with a floor: the floor (when it is shown) and the ticks above it whose labels keep apart
+# from each other and from the floor's
+function _floor_ticks(t::_Log10Ticks, vmin, vmax)
+    f = t.floor
+    # (the floor out of the range, or limits of another scale while the scale changes: the ticks without a floor)
+    (0 < vmin <= f * (1 + 1e-9) && f <= vmax) || return Makie.get_tickvalues(_Log10Ticks(t.box, t.horizontal, t.count, t.labelsize, t.values), vmin, vmax)
+    length_px = Float64(Makie.widths(t.box[])[t.horizontal ? 1 : 2])
+    above(ticks) = filter(v -> v > f * (1 + 1e-6), ticks)
+    with_floor(ticks) = [f; above(ticks)]
+    fits = ticks -> _log_labels_fit(with_floor(ticks), vmin, vmax, length_px, t.horizontal, t.labelsize; floor = f)
+    max_ticks = max((t.count > 0 ? t.count : 10) - 1, 1)
+    ticks = if !isnothing(t.values) && !isnothing(_swept_ticks(t.values, f, vmax; max_ticks, fits))
+        _swept_ticks(t.values, f, vmax; max_ticks, fits)
+    else
+        _log10_ticks(f, vmax; max_ticks, fits)
+    end
+    ticks = with_floor(ticks)
+    # (a tick too close to the floor for its label: left out)
+    while length(ticks) > 1 && !_log_labels_fit(ticks[1:2], vmin, vmax, length_px, t.horizontal, t.labelsize; floor = f)
+        deleteat!(ticks, 2)
+    end
+    return ticks
+end
+
+"""
+    _FloorLabels(floor)
+
+The labels of the ticks of a log axis with a floor: as `_log10_labels`, the floor's with `≤` in front (the values drawn
+there are at or below it).
+"""
+struct _FloorLabels <: Function
+    floor::Float64
+end
+function (f::_FloorLabels)(values)
+    labels = Any[l for l in _log10_labels(values)]
+    for (i, v) in enumerate(values)
+        isapprox(v, f.floor; rtol = 1e-6) || continue
+        labels[i] = labels[i] isa AbstractString ? "≤ " * labels[i] : rich("≤ ", labels[i])
+    end
+    return labels
+end
+
+"""
+    _SymlogTicks(box, horizontal, count, labelsize)
+
+The ticks of a symlog axis: zero and the decades (or every k-th decade) beyond its linear range, the densest whose
+labels don't overlap and that has at most `count` ticks (`0`: up to 10); a range on one side of the linear range gets
+the ticks of a log axis (with 2 and 5 between the decades if few decades are shown), a range inside it linear ticks.
+"""
+struct _SymlogTicks
+    box::Any
+    horizontal::Bool
+    count::Int
+    labelsize::Float64
+end
+_same_ticks(a::_SymlogTicks, b::_SymlogTicks) =
+    a.box === b.box && a.horizontal == b.horizontal && a.count == b.count && a.labelsize == b.labelsize
+
+function Makie.get_tickvalues(t::_SymlogTicks, scale, vmin, vmax)
+    T = _scale_linthresh(scale)
+    linear() = Makie.get_tickvalues(WilkinsonTicks(5, k_min = 3), vmin, vmax)
+    (isnothing(T) || !(isfinite(vmin) && isfinite(vmax)) || vmin >= vmax) && return linear()
+    length_px = Float64(Makie.widths(t.box[])[t.horizontal ? 1 : 2])
+    max_ticks = t.count > 0 ? t.count : 10
+    fits = ticks -> _symlog_labels_fit(ticks, scale, vmin, vmax, length_px, t.horizontal, t.labelsize)
+    # (on one side of the linear range: a log axis, mirrored for negative values)
+    vmin >= T && return _log10_ticks(vmin, vmax; max_ticks, fits)
+    vmax <= -T && return reverse!(-_log10_ticks(-vmax, -vmin; max_ticks, fits = ticks -> fits(reverse(-ticks))))
+    k0 = ceil(Int, log10(T) - 1e-9)   # (the first decade beyond the linear range)
+    kpos = vmax >= exp10(k0) ? floor(Int, log10(vmax) + 1e-9) : k0 - 1
+    kneg = vmin <= -exp10(k0) ? floor(Int, log10(-vmin) + 1e-9) : k0 - 1
+    max(kpos, kneg) >= k0 || return linear()   # (inside the linear range)
+    zero = vmin <= 0 <= vmax ? [0.0] : Float64[]
+    candidates = Vector{Float64}[]
+    for k in 1:max(max(kpos, kneg) - k0 + 1, 1)   # (every k-th decade: the multiples of k, from the largest one down)
+        top = max(kpos, kneg)
+        es = [e for e in k0:top if mod(top - e, k) == 0]
+        ticks = sort!([zero; [exp10(e) for e in es if e <= kpos]; [-exp10(e) for e in es if e <= kneg]])
+        length(ticks) >= 2 && push!(candidates, ticks)
+    end
+    isempty(candidates) && return linear()
+    i = findfirst(c -> length(c) <= max_ticks && fits(c), candidates)
+    return isnothing(i) ? candidates[end] : candidates[i]
+end
+
+# Whether the labels of the ticks of a symlog axis keep apart (as `_log_labels_fit`, at their places on the scale)
+function _symlog_labels_fit(ticks, scale, vmin, vmax, length_px, horizontal, labelsize)
+    length_px > 0 || return true
+    a, b = scale(vmin), scale(vmax)
+    pos = (scale.(ticks) .- a) ./ (b - a) .* length_px
+    return _labels_apart(pos, _symlog_labels(ticks), horizontal, labelsize)
+end
+
+# Labels of the ticks of a symlog axis: 0, and the others as `_log10_labels` of their magnitudes, with a minus sign
+function _symlog_labels(values)
+    nonzero = [abs(v) for v in values if v != 0]
+    mags = isempty(nonzero) ? Any[] : Any[l for l in _log10_labels(nonzero)]
+    labels = Any[]
+    j = 0
+    for v in values
+        v == 0 && (push!(labels, "0"); continue)
+        j += 1
+        l = mags[j]
+        push!(labels, v > 0 ? l : l isa AbstractString ? "−" * l : rich("−", l))
+    end
+    return labels
 end
 
 # Ticks at swept values in `[vmin, vmax]`: all of them, or every k-th (from the first), the densest with at most
@@ -879,14 +1075,19 @@ end
 
 # Whether the labels of log10 ticks keep apart on an axis of `length_px` pixels (estimated sizes: digits are about
 # 0.55 em wide, superscripts 0.66 times that); `true` while the axis has no size yet.
-function _log_labels_fit(ticks, vmin, vmax, length_px, horizontal, labelsize)
+function _log_labels_fit(ticks, vmin, vmax, length_px, horizontal, labelsize; floor::Float64 = 0.0)
     length_px > 0 || return true
     pos = (log10.(ticks) .- log10(vmin)) ./ (log10(vmax) - log10(vmin)) .* length_px
-    labels = _log10_labels(ticks)
+    labels = floor > 0 ? _FloorLabels(floor)(ticks) : _log10_labels(ticks)
+    return _labels_apart(pos, labels, horizontal, labelsize)
+end
+
+# Whether tick labels at the positions `pos` (pixels along the axis, increasing) keep apart
+function _labels_apart(pos, labels, horizontal, labelsize)
     sizes = horizontal ? [_label_width(l, labelsize) for l in labels] :
                          [(l isa Makie.RichText ? 1.3 : 1.0) * labelsize for l in labels]
     gap = (horizontal ? 1.2 : 0.3) * labelsize
-    return all(pos[i + 1] - pos[i] >= (sizes[i] + sizes[i + 1]) / 2 + gap for i in 1:length(ticks) - 1)
+    return all(pos[i + 1] - pos[i] >= (sizes[i] + sizes[i + 1]) / 2 + gap for i in 1:length(pos) - 1)
 end
 
 _label_width(l::AbstractString, size) = 0.55 * size * length(l)
@@ -1114,6 +1315,32 @@ function create_or_update_colorbar!(plot_layout::GridLayout, plot_object, color_
     catch e
         @error "Failed to create colorbar." exception=(e, catch_backtrace())
     end
+
+    # (the gap before the colourbar's column, which exists now; a 3D axis keeps a label margin outside its cell, of
+    # which Makie's 30 px are counted in: it is empty unless the z label is on the right, whose margin is larger)
+    ax = _axis_in_cell(plot_layout, is_global ? 1 : plot_idx)
+    margin = ax isa Axis3 ? _AXIS3_PROTRUSION : 0.0
+    cb_col = last(cb_pos)
+    1 < cb_col <= plot_layout.size[2] && colgap!(plot_layout, cb_col - 1, Fixed(_colorbar_gap(ui_gen) - margin))
+end
+
+# The colourbar gap of the look (`axis_general.colorbar_gap`, px; a value that is not a finite number: the default)
+function _colorbar_gap(ui_gen)
+    g = get(ui_gen, :colorbar_gap, MASTER_UI_DICT[:axis_general][:colorbar_gap])
+    return g isa Real && isfinite(g) ? Float64(g) : Float64(MASTER_UI_DICT[:axis_general][:colorbar_gap])
+end
+
+# The axis of subplot `i` of the plot layout (`nothing` if it has none)
+function _axis_in_cell(plot_layout::GridLayout, i::Int)
+    plots = manager.layout_dict[][:Plots]
+    i <= length(plots) || return nothing
+    r, c = plots[i]
+    for gc in plot_layout.content
+        gc.content isa Union{Axis, Axis3} || continue
+        sp = gc.span
+        (r in sp.rows && c in sp.cols) && return gc.content
+    end
+    return nothing
 end
 
 # The smallest relative width of an axis range that Makie's tick labels resolve (below it every label reads the same):
@@ -1318,14 +1545,18 @@ apply_outlier_mask(ax::Axis3, data_tuples, valid_methods, is_3d_axis) = data_tup
 On a logarithmic axis, values that aren't positive can't be drawn: for line and scatter plots (positions and values)
 they are left out (`NaN`: a gap in a line, no marker; for particles of a 2D plot: a particle whose position on a log axis isn't positive,
 the values are left alone), so the axis stays logarithmic and its limits come from the
-positive values. Gridded plots (heatmaps, contours) aren't masked: their axes fall back to linear scales when the data
+positive values. With a floor (`log_floor` of the 1D axis pages) the values at or below it are drawn at it instead,
+so a curve that is zero (exactly conserved) stays visible on the floor's dotted line (`_plot_log_floor!`). A symlog
+scale (`symlog`) draws every value. Gridded plots (heatmaps, contours) aren't masked: their axes fall back to linear scales when the data
 leaves the positive range (see `set_axis_limits_manager!`).
 """
 function apply_log_mask(ax::Axis, data_tuples)
     length(data_tuples) == 2 || return data_tuples
-    log_x, log_y = _axis_ui(:x_axis)[:log_scale] === true, _axis_ui(:y_axis)[:log_scale] === true
+    ui_x, ui_y = _axis_ui(:x_axis), _axis_ui(:y_axis)
+    log_x, log_y = _axis_kind(ui_x) === :log, _axis_kind(ui_y) === :log
     (log_x || log_y) || return data_tuples
-    positive(v) = eltype(v) <: Real ? map(a -> a > 0 ? float(a) : oftype(float(a), NaN), v) : v
+    floor_x, floor_y = _log_floor(ui_x), _log_floor(ui_y)
+    drawn(v, floor) = eltype(v) <: Real ? map(a -> _log_value(a, true, floor), v) : v
     xs, us = data_tuples
     # (particles of a 2D plot: the series are `(points, u)`; a point is left out when its coordinate on a log axis isn't
     # positive, and the values (the colour) are left alone)
@@ -1334,7 +1565,7 @@ function apply_log_mask(ax::Axis, data_tuples)
         mask_point(p) = (log_x && !(p[1] > 0)) || (log_y && !(p[2] > 0)) ? map(a -> oftype(float(a), NaN), p) : p
         return (map(v -> map(mask_point, v), xs), us)
     end
-    return (log_x ? map(positive, xs) : xs, log_y ? map(positive, us) : us)
+    return (log_x ? map(v -> drawn(v, floor_x), xs) : xs, log_y ? map(v -> drawn(v, floor_y), us) : us)
 end
 apply_log_mask(ax::Axis3, data_tuples) = data_tuples
 
@@ -1424,6 +1655,66 @@ function set_axis_styles!(ax::Axis, def_x::String, def_y::String, def_title::Str
     _set_ticks!(ax, x_ui, y_ui)
 end
 
+# Makie's label margin of an `Axis3` (`protrusions`) and the label distances it is made for
+const _AXIS3_PROTRUSION = 30.0
+const _MAKIE_AXIS3_OFFSETS = (40.0, 40.0, 50.0)
+
+"""
+    _axis3_z_on_right(azimuth)
+
+`true` if an `Axis3` seen from `azimuth` (radians) draws its z axis (and the z label) on the right of the box. The z axis
+is the vertical edge Makie picks (`Makie/src/makielayout/blocks/axis3d.jl`, the label of dimension 3), seen along the
+camera's horizontal right vector `(-sin(azimuth), cos(azimuth))`. (A reversed x or y axis picks the other edge of the
+data, which is drawn at the same place: the side doesn't change.)
+"""
+function _axis3_z_on_right(azimuth::Real)
+    az = mod1(Float64(azimuth), 2π)
+    px = !(π / 2 <= az < 3π / 2) ? 1.0 : -1.0   # (the edge at the high end of x, or the low end)
+    py = 0 <= az < π ? -1.0 : 1.0
+    return -sin(az) * px + cos(az) * py > 0
+end
+
+"""
+    _axis3_protrusions(ax::Axis3)
+    _axis3_protrusions(x_offset, y_offset, z_offset, label_size, z_on_right, below)
+
+The label margins `(left, right, bottom, top)` of a 3D axis, outside its cell (the plot area keeps its size; the figure
+grows by the margins). Makie's margin is 30 px on every side. The side of the x and y labels (below the box when the
+camera looks from above, `below`, else above) gets as much more as they are moved further out than Makie's distance of
+40 px. The z label's side: on the left (the default camera) as much more as it is moved further out than Makie's 50 px
+(the box rarely fills the width of its cell, so that is enough); on the right the whole room of the label (its distance
+and size), so that it stays clear of the colourbar. With Makie's distances and the default camera (looks written before
+0.9.5) the margins are Makie's.
+"""
+function _axis3_protrusions(x_offset::Real, y_offset::Real, z_offset::Real, label_size::Real, z_on_right::Bool,
+                            below::Bool = true)
+    m = _AXIS3_PROTRUSION
+    mx, my, mz = _MAKIE_AXIS3_OFFSETS
+    fin(o) = o isa Real && isfinite(o) ? Float64(o) : 0.0
+    xy = m + max(0.0, fin(x_offset) - mx, fin(y_offset) - my)
+    left = z_on_right ? m : m + max(0.0, fin(z_offset) - mz)
+    right = z_on_right ? max(m, fin(z_offset) + fin(label_size) + 6.0) : m
+    return (left, right, below ? xy : m, below ? m : xy)
+end
+function _axis3_protrusions(ax::Axis3)
+    z_right = _axis3_z_on_right(ax.azimuth[])
+    return _axis3_protrusions(ax.xlabeloffset[], ax.ylabeloffset[], ax.zlabeloffset[], ax.zlabelsize[], z_right,
+                              ax.elevation[] >= 0)
+end
+
+# Sets the label margins of a 3D axis (`_axis3_protrusions`); `resize`: the window follows when they change (a turn of
+# the camera that moves the z label to the other side)
+function _update_axis3_protrusions!(ax::Axis3; resize::Bool = false)
+    prot = _axis3_protrusions(ax)
+    ax.protrusions[] == prot && return
+    ax.protrusions = prot
+    if resize && !manager.is_exporting
+        fig = ax.parent
+        fig isa Figure && resize_to_layout!(fig)
+    end
+    return
+end
+
 function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String, def_title::String)
     
     gen = manager.ui[:axis_general]
@@ -1452,6 +1743,7 @@ function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String
     ax.xlabeloffset = get(x_ui, :label_offset_3d, get(x_ui, :label_offset, 40.0))
     ax.ylabeloffset = get(y_ui, :label_offset_3d, get(y_ui, :label_offset, 40.0))
     haskey(z_ui, :label_offset) && (ax.zlabeloffset = z_ui[:label_offset]) 
+    _update_axis3_protrusions!(ax)
 
     ax.perspectiveness = 0.5
     if !manager.camera_locked[]
@@ -1691,11 +1983,15 @@ end
 # The points of a series that a log axis can draw (the others NaN: left out) and the error bars to draw: the indices
 # of the drawn points whose bar fits the axis too (on a log y axis the low end must be positive)
 function _series_on_axes(x, u, errs)
-    log_x, log_y = _axis_ui(:x_axis)[:log_scale] === true, _axis_ui(:y_axis)[:log_scale] === true
-    keep = [(!log_x || xi > 0) && (!log_y || ui > 0) for (xi, ui) in zip(x, u)]
-    xs, us = [k ? v : NaN for (k, v) in zip(keep, x)], [k ? v : NaN for (k, v) in zip(keep, u)]
+    ui_x, ui_y = _axis_ui(:x_axis), _axis_ui(:y_axis)
+    log_x, log_y = _axis_kind(ui_x) === :log, _axis_kind(ui_y) === :log
+    floor_x, floor_y = _log_floor(ui_x), _log_floor(ui_y)
+    keep = [(!log_x || xi > 0 || floor_x > 0) && (!log_y || ui > 0 || floor_y > 0) for (xi, ui) in zip(x, u)]
+    xs = [k ? _log_value(xi, log_x, floor_x) : NaN for (k, xi) in zip(keep, x)]
+    us = [k ? _log_value(ui, log_y, floor_y) : NaN for (k, ui) in zip(keep, u)]
     bars = isnothing(errs) ? Int[] :
-           [i for i in eachindex(x) if keep[i] && (!log_y || u[i] - errs[i][1] > 0) && (errs[i][1] > 0 || errs[i][2] > 0)]
+           [i for i in eachindex(x) if keep[i] && (!log_y || u[i] - errs[i][1] > 0 || floor_y > 0) &&
+                                            (errs[i][1] > 0 || errs[i][2] > 0)]
     return xs, us, bars
 end
 
@@ -1732,7 +2028,11 @@ function plot_series!(ax::Axis, u_field)
         (; lw, ls, marker, ms) = _series_look(label, k)
         xs, us, bars = _series_on_axes(x, u, errs)
         if !isempty(bars)   # (vertical error bars, below the markers, in the series' colour)
-            eb = errorbars!(ax, x[bars], u[bars], [errs[i][1] for i in bars], [errs[i][2] for i in bars]; color,
+            ui_y = _axis_ui(:y_axis)
+            log_y, floor_y = _axis_kind(ui_y) === :log, _log_floor(ui_y)
+            lowers = [max(_log_value(u[i] - errs[i][1], log_y, floor_y), oftype(u[i], 0)) for i in bars]
+            downs = [us[i] - lowers[j] for (j, i) in enumerate(bars)]
+            eb = errorbars!(ax, xs[bars], us[bars], downs, [errs[i][2] for i in bars]; color,
                             linewidth = lw > 0 ? lw : 1.5f0, whiskerwidth = max(ms, 6.0f0) * 0.8f0, label = "External Series")
             translate!(eb, 0, 0, 49)
         end
@@ -1761,8 +2061,15 @@ function _with_series(slices, field::Symbol)
         xs, us, bars = _series_on_axes(x, u, errs)
         push!(extra, field === :x ? xs : us)
         isempty(bars) && continue
-        push!(extra, field === :x ? x[bars] : [u[i] - errs[i][1] for i in bars])
-        push!(extra, field === :x ? x[bars] : [u[i] + errs[i][2] for i in bars])
+        if field === :y
+            ui_y = _axis_ui(:y_axis)
+            log_y, floor_y = _axis_kind(ui_y) === :log, _log_floor(ui_y)
+            push!(extra, [_log_value(u[i] - errs[i][1], log_y, floor_y) for i in bars])
+            push!(extra, [_log_value(u[i] + errs[i][2], log_y, floor_y) for i in bars])
+        else
+            push!(extra, xs[bars])
+            push!(extra, xs[bars])
+        end
     end
     return Any[collect(slices); extra]
 end
@@ -1809,6 +2116,7 @@ function _apply_axis_styles!(ax, T::Symbol; u = nothing, component = nothing)
         set_axis_styles!(ax, x, def_y, def_title)
         plot_HUD!(ax)
         plot_series!(ax, u_field)   # (1D and 2D plots)
+        _plot_log_floor!(ax)
     elseif ax isa Axis3
         def_z = dim == 2 ? u : z
         set_axis_styles!(ax, x, y, def_z, def_title)
