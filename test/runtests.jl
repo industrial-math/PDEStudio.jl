@@ -14,13 +14,20 @@ using StaticArrays
 #   PDESTUDIO_TEST_GROUP=name runs one group in this process (what the parallel runner starts).
 # Each UI group starts with the shared setup of the UI testset (window, sweep simulation, helper functions).
 # The `agent` group tests the scripting / agent API without a display (no DISPLAY: GLMakie can't even load there).
+# CI runs one job per group (`test-groups` in .github/workflows/julia-ci.yml): a new group has to be added there too,
+# else it doesn't run in CI. Names match ^[a-z0-9][a-z0-9._-]*$ (the shared workflow's check).
 const TEST_GROUPS = ["helpers", "plots-1", "plots-2", "editors", "agent", "browser"]
 const UI_TEST_GROUPS = ["plots-1", "plots-2", "editors"]
 const TEST_GROUP = get(ENV, "PDESTUDIO_TEST_GROUP", "")
 TEST_GROUP == "" || TEST_GROUP in TEST_GROUPS ||
     error("PDESTUDIO_TEST_GROUP=$(TEST_GROUP) is not a test group ($(join(TEST_GROUPS, ", ")))")
 ingroup(group) = TEST_GROUP == "" || TEST_GROUP == group
-if TEST_GROUP != "agent"
+if TEST_GROUP == "agent"
+    # The group runs without a display also when it is started on its own with one, as in CI (one job per group,
+    # all of them under xvfb-run): nothing above reads DISPLAY, the file dialog checks it when it is called.
+    delete!(ENV, "DISPLAY")
+    delete!(ENV, "WAYLAND_DISPLAY")
+else
     using GLMakie
 end
 
