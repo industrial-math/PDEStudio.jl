@@ -850,3 +850,146 @@ function fetch_pipeline_tuples(::Val{:lagrangian}, data, local_methods, _build_p
     # Lagrangian is ALWAYS length 2: (Points, U)
     return (pts_col, u_col), valid_methods
 end
+
+# ==============================================================================
+# --- Display transforms of the 1D curves (`y_axis_1d.transform`) ---
+# ==============================================================================
+# A transform changes what a 1D grid plot draws of the dependent field (lines, scatter lines, …), like a log scale: the
+# curves are transformed after the data is taken from the runs and before the masks, limits and caches, so the
+# drawing, the axis limits, the log axis, the legend, `studio_data`, `studio_rates` and `studio_export_data` all see
+# the transformed values. Nothing is written into the data: the transform is an option of the look (state CSV, look
+# presets). The "first value" is the value at the smallest x of the curve as plotted (its first finite one).
+
+"""
+    CURVE_TRANSFORMS
+
+The display transforms of the curves of 1D plots, the values of `studio_option!(:y_axis_1d, :transform, …)`
+(`u₀` is the curve's first finite value, at its smallest x):
+
+| name | drawn |
+|:-----|:------|
+| `:none` | the values (default) |
+| `:abs` | `abs(u)` |
+| `:change` | `u − u₀` |
+| `:relative_change` | `u / u₀ − 1` |
+| `:abs_relative_change` | `abs(u / u₀ − 1)` (e.g. the drift of a conserved mass) |
+| `:diff` | `u[i] − u[i−1]`, the change from the previous point (none at the first) |
+| `:ratio_to` | `u / u_ref`, `u_ref` the curve of the method `y_axis_1d.transform_reference` at the same x values |
+"""
+const CURVE_TRANSFORMS = (:none, :abs, :change, :relative_change, :abs_relative_change, :diff, :ratio_to)
+
+# The active transform of the curves of a plot of style `style` (`(kind, reference method)`), or `nothing`: only grid
+# data in a 1D style
+function _curve_transform(style::Symbol)
+    manager.mode[] === :eulerian || return nothing
+    (get(PLOT_DIM_MAP, style, 0) == 1 && !is_surface(style)) || return nothing
+    ui = get(manager.ui, :y_axis_1d, nothing)
+    isnothing(ui) && return nothing
+    kind = get(ui, :transform, :none)
+    (kind isa Symbol && kind !== :none && kind in CURVE_TRANSFORMS) || return nothing
+    ref = get(ui, :transform_reference, :none)
+    return (kind, ref isa Symbol ? ref : Symbol(ref))
+end
+
+# The label of the vertical axis of a transformed curve of the field named `u` (`kind`, `ref`: `_curve_transform`)
+function _transform_label(u::AbstractString, kind::Symbol, ref::Symbol)
+    kind === :abs && return "|$u|"
+    kind === :change && return "$u − $(u)₀"
+    kind === :relative_change && return "$u / $(u)₀ − 1"
+    kind === :abs_relative_change && return "|$u / $(u)₀ − 1|"
+    kind === :diff && return "Δ$u"
+    kind === :ratio_to && return "$u / $u ($(ref === :none ? "?" : frontend_key(ref)))"
+    return String(u)
+end
+_transform_label(u::AbstractString, ::Nothing) = String(u)
+_transform_label(u::AbstractString, tf::Tuple) = _transform_label(u, tf...)
+
+# The transformed values of a curve `(x, u)` (a new vector; `ref_u`: the reference curve at the same points, for
+# `:ratio_to`), and what went wrong (`nothing` if nothing did)
+function _transform_values(kind::Symbol, x::AbstractVector, u::AbstractVector, ref_u = nothing)
+    v = Float64[w isa Real ? Float64(w) : NaN for w in u]
+    kind === :abs && return abs.(v), nothing
+    order = sortperm(Float64[w isa Real ? Float64(w) : NaN for w in x])   # (NaN last)
+    if kind in (:change, :relative_change, :abs_relative_change)
+        k0 = findfirst(i -> isfinite(v[i]) && x[i] isa Real && isfinite(x[i]), order)
+        isnothing(k0) && return fill(NaN, length(v)), nothing   # (nothing drawn anyway)
+        u0 = v[order[k0]]
+        kind === :change && return v .- u0, nothing
+        u0 == 0 && return fill(NaN, length(v)),
+                          "the first value is 0, so the relative change is not defined (not drawn)"
+        r = v ./ u0 .- 1
+        return kind === :abs_relative_change ? abs.(r) : r, nothing
+    elseif kind === :diff
+        out = fill(NaN, length(v))
+        for k in 2:length(order)
+            out[order[k]] = v[order[k]] - v[order[k - 1]]
+        end
+        return out, nothing
+    elseif kind === :ratio_to
+        isnothing(ref_u) && return fill(NaN, length(v)), nothing
+        return v ./ ref_u, nothing
+    end
+    return v, nothing
+end
+
+# The reference curve `ref = (x, u)` at the points `x` of another curve, or `nothing` if the curves don't share their x
+# values
+function _reference_at(x::AbstractVector, ref)
+    rx, ru = ref
+    out = fill(NaN, length(x))
+    for (i, xi) in enumerate(x)
+        (xi isa Real && isfinite(xi)) || continue
+        j = findfirst(==(xi), rx)
+        isnothing(j) && return nothing
+        out[i] = ru[j] isa Real ? Float64(ru[j]) : NaN
+    end
+    return out
+end
+
+# Transforms the curves of the 1D tuples `(x_col, u_col)` of the curve keys `keys` (`tf`: `_curve_transform`);
+# `fetch_ref()` returns the reference method's tuples and keys at the same slider positions (for `:ratio_to`). What went
+# wrong is kept per curve in `manager.transform_notes` and reported in the status line.
+function _transform_tuples(tuples, keys, tf, fetch_ref)
+    (isnothing(tf) || length(tuples) != 2) && return tuples
+    kind, ref = tf
+    xs, us = tuples
+    ref_curve, ref_note = nothing, nothing
+    if kind === :ratio_to
+        if ref === :none
+            ref_note = "ratio_to needs a method: studio_option!(:y_axis_1d, :transform_reference, :method)"
+        else
+            rt, rk = fetch_ref()
+            i = findfirst(k -> _series_method(k) === ref, rk)
+            if isnothing(i) || length(rt) != 2
+                ref_note = "ratio_to: the method $(frontend_key(ref)) has no data here"
+            else
+                ref_curve = (rt[1][i], rt[2][i])
+            end
+        end
+    end
+    new_us = Any[]
+    for (k, (x, u)) in enumerate(zip(xs, us))
+        if !(x isa AbstractVector && u isa AbstractVector && length(x) == length(u))
+            push!(new_us, u)
+            continue
+        end
+        note = ref_note
+        ref_u = nothing
+        if kind === :ratio_to && !isnothing(ref_curve)
+            ref_u = _reference_at(x, ref_curve)
+            isnothing(ref_u) && (note = "ratio_to: its x values differ from those of $(frontend_key(ref)) (not drawn)")
+        end
+        vals, problem = _transform_values(kind, x, u, ref_u)
+        note = something(problem, Some(note))
+        key = keys[k]
+        isnothing(note) ? delete!(manager.transform_notes, key) : (manager.transform_notes[key] = note)
+        push!(new_us, vals)
+    end
+    notes = [string(frontend_key(keys[k]), ": ", manager.transform_notes[keys[k]]) for k in eachindex(keys)
+             if haskey(manager.transform_notes, keys[k])]
+    isempty(notes) || _status!("Transform $(repr(kind)): " * _short(join(unique!(notes), "; "), 200), :warn)
+    return (xs, new_us)
+end
+
+# The method of a curve key (`method` or `Symbol("method##k")` of *Lines*)
+_series_method(k::Symbol) = (s = String(k); i = findfirst("##", s); isnothing(i) ? k : Symbol(s[1:first(i) - 1]))

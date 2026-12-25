@@ -86,3 +86,38 @@ Statistics that keep a single dimension (e.g. an error per time step) or no dime
 
 #### 4. Vector Components
 If the variable selected in the U-Axis is a multi-dimensional state vector (e.g., a fluid momentum vector $[\ \rho u, \ \rho v]$), the **Component** dropdown will automatically activate, allowing you to quickly scrub through the individual scalar layers of that vector.
+
+#### 5. Display Transforms of 1D Curves
+A 1D grid plot (lines, scatter lines, …) can draw a transform of its curves instead of the values themselves, for
+example the relative drift of a conserved mass, `|M(t) / M(t₀) − 1|`, from the stored statistic `mass`. It is an option of
+the look, *UI → Y Axis (1D) → transform*: the button **›** of the row steps through the transforms, or type one
+(`:abs_relative_change`); from a script `studio_option!(:y_axis_1d, :transform, :abs_relative_change)`.
+
+| Transform | Drawn (`u₀`: the first finite value of the curve, at its smallest x) | Y label |
+|:----------|:-------------------------------------------------------------------|:--------|
+| `:none` | the values (default) | `Mass` |
+| `:abs` | `abs(u)` | `\|Mass\|` |
+| `:change` | `u − u₀` | `Mass − Mass₀` |
+| `:relative_change` | `u / u₀ − 1` | `Mass / Mass₀ − 1` |
+| `:abs_relative_change` | `abs(u / u₀ − 1)` | `\|Mass / Mass₀ − 1\|` |
+| `:diff` | `u[i] − u[i−1]`, the change from the previous point (none at the first) | `ΔMass` |
+| `:ratio_to` | `u / u_ref`: `u_ref` is the curve of the method `transform_reference` at the same x values | `Mass / Mass (upwind)` |
+
+* **What is drawn is what is reported.** The transform acts on the curves before the axis limits, the log axis, the
+  legend and the insets, so `studio_data`, `studio_rates`, `describe_studio` and the exported numbers
+  (`studio_export_data`; the Markdown table names the transform) hold the transformed values. On a log axis, values
+  that aren't positive are left out as always: the drift is 0 at the first point, and a curve that is exactly
+  conserved draws nothing and has no legend entry.
+* **Nothing is stored.** The data files are not changed and no statistic is computed: the transform is part of the look,
+  saved in the state CSV of an export (`UI, y_axis_1d, transform`) and in look presets. Loading the export (with its
+  blueprint folder, or dropping both into the studio) and running it draws the same figure. An export written before
+  the option existed draws its curves untransformed, as it did then.
+* **Limits.** Only 1D grid styles are transformed; 2D and 3D styles and particle styles draw the data as it is (the
+  option stays set). A relative change of a curve whose first value is 0, or a ratio to a method that has no data at
+  those x values, is not drawn; the status line and `describe_studio` say why. External Series are drawn as given.
+* **Not a statistic.** The transform is a fixed list, not a formula, and the transformed curve can't be chosen as a
+  dependent field elsewhere. A derived quantity that should be stored with the runs belongs into a post-processor.
+  Statistics that compare with a reference (`mass_error`, `relative_mass`, the errors of the `hyperbolic` preset) need
+  a configuration with a reference; without one they are never evaluated, and `describe_studio` and the error of
+  `studio_set!(:u_axis => :mass_error)` say so.
+

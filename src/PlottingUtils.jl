@@ -1653,7 +1653,7 @@ function _apply_axis_styles!(ax, T::Symbol; u = nothing, component = nothing)
     def_title = ax.title[]
     
     if ax isa Axis
-        def_y = dim == 1 ? u : y
+        def_y = dim == 1 ? _transform_label(u, _curve_transform(T)) : y   # (a transformed curve says so)
         set_axis_styles!(ax, x, def_y, def_title)
         plot_HUD!(ax)
         plot_series!(ax, u_field)   # (1D and 2D plots)

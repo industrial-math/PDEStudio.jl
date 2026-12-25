@@ -4,6 +4,19 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Display transforms of 1D curves:** `studio_option!(:y_axis_1d, :transform, kind)` and *UI → Y Axis (1D) →
+  transform* (the button › steps through them) draw the curves of 1D grid plots as `:abs`, `:change` (`u − u₀`),
+  `:relative_change` (`u / u₀ − 1`), `:abs_relative_change` (e.g. the drift of a conserved mass), `:diff`
+  (`u[i] − u[i−1]`) or `:ratio_to` a method (`transform_reference`). Limits, log axes (zeros left out), legend, insets,
+  `studio_data`, `studio_rates` and `studio_export_data` use the transformed values; the y label, `describe_studio` and
+  `studio_state().transform` name the transform. Nothing is written into the data: the transform is a look option,
+  stored in the state CSV (`UI, y_axis_1d, transform` and `transform_reference`, new optional keys) and in look
+  presets, so an export loaded again draws the same figure. Exports written before load unchanged (untransformed).
+- **Why a registered statistic is not offered:** `describe_studio`, `studio_controls` and the error of
+  `studio_set!(:u_axis => :mass_error)` say that statistics comparing with a reference (`mass_error`, `relative_mass`,
+  the errors) need a configuration with a reference, and that statistics of the data alone are computed by a run.
 ### Fixed
 
 - A line width of 0 together with a dashed line style no longer breaks the drawing (the export lost the series, the
