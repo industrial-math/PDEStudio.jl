@@ -4,6 +4,8 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.9.5 - 2026-12-25
+
 ### Added
 
 - **Component names on the colourbar and the y label:** a name given with `set_label!(:component_i, name)` (or on the
