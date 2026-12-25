@@ -5369,6 +5369,56 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         press_row!(:categorical)
         @test isempty(studio_categories(1)) && isempty(manager.category_legends) && any(b -> b isa Makie.Colorbar, fig.content)
     end
+
+    ingroup("plots-2") && @testset "External Series: styles, error bars and CSV columns in the window" begin
+        reset_plotter!()
+        fig = launch_plotter()
+        display(fig)
+        set_sim_config!(test_advection_1d())
+        force_simulation()
+        studio_set!(:x_axis => :x, :u_axis => :Solution)
+        sp = manager.ui[:series]
+        series_plots() = [p for p in first(PDEStudio._plot_axes()).scene.plots if haskey(p, :label) && p.label[] == "External Series"]
+        dir = mktempdir()
+        csv = joinpath(dir, "table.csv")
+        write(csv, "case;pos;val;e\nA;0,2;0,5;0,05\nA;0,4;0,6;0,05\nB;0,2;0,3;0,02\nB;0,4;0,35;0,02\n")
+        # the columns are options of the page UI → External Series; Load (or a drop) reads them by name
+        show_editor_page!(:ui, :series)
+        @test all(k -> k in manager.editor_row_keys, (:series_styles, :series_errors, :csv_x, :csv_y, :csv_errors, :csv_group))
+        type_into!(:csv_x, "pos"); type_into!(:csv_y, "val"); type_into!(:csv_errors, "e"); type_into!(:csv_group, "case")
+        @test sp[:csv_x] == "pos" && sp[:csv_group] == "case"
+        PDEStudio._handle_load(csv)
+        @test Set(keys(sp[:data])) == Set(["A", "B"]) && sp[:data]["A"] == [(0.2, 0.5), (0.4, 0.6)]
+        @test sp[:series_errors]["B"] == [(0.02, 0.02), (0.02, 0.02)]
+        @test occursin("columns by name", manager.widgets[:status][])
+        @test count(p -> p isa Makie.Errorbars, series_plots()) == 2
+        # a look and error bars per series, typed into the page
+        show_editor_page!(:ui, :series)
+        type_into!(:series_styles, "Dict(\"A\" => Dict(:style => :markers, :marker => :diamond, :marker_size => 14))")
+        @test sp[:series_styles]["A"][:style] === :markers
+        @test any(p -> p isa Makie.Scatter && p.marker[] == Makie.to_spritemarker(:diamond) && all(==(14), p.markersize[]), series_plots())
+        @test_logs (:warn, r"not a valid looks of series") match_mode = :any type_into!(:series_styles, "Dict(\"A\" => Dict(:style => :bars))")
+        @test sp[:series_styles]["A"][:style] === :markers
+        type_into!(:series_errors, "Dict(\"B\" => [(0.1, 0.2), (0.1, 0.2)])")
+        @test sp[:series_errors] == Dict("B" => [(0.1, 0.2), (0.1, 0.2)]) && count(p -> p isa Makie.Errorbars, series_plots()) == 1
+        # the export carries them; dropped into the studio again it draws the same
+        @test PDEStudio.save_params_to_csv("win", dir, Dict("Save Type" => "Test"))
+        studio_clear_series!()
+        @test isempty(series_plots())
+        PDEStudio._handle_load(joinpath(dir, "win.csv"))
+        force_simulation()
+        @test sp === manager.ui[:series] || (sp = manager.ui[:series]; true)
+        @test manager.ui[:series][:series_errors] == Dict("B" => [(0.1, 0.2), (0.1, 0.2)])
+        @test manager.ui[:series][:series_styles]["A"][:marker] === :diamond
+        @test count(p -> p isa Makie.Errorbars, series_plots()) == 1
+        # empty column options: Load reads the first two numbers of each line, as before
+        show_editor_page!(:ui, :series)
+        for k in (:csv_x, :csv_y, :csv_errors, :csv_group)
+            type_into!(k, "default")
+        end
+        @test manager.ui[:series][:csv_x] == "" && !first(PDEStudio._series_csv_options())
+        studio_clear_series!()
+    end
     reset_plotter!()
 end
 
@@ -5890,6 +5940,456 @@ ingroup("agent") && @testset "Particle pictures: markers in spacings, categories
     @test ps()[:clip_axis] === :y
     studio_clear_clip!()
     reset_plotter!()
+end
+ingroup("agent") && @testset "External Series: style and error bars per series, CSV columns by name (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    launch_plotter(test_advection_1d())
+    studio_set!(:x_axis => :x, :u_axis => :Solution)
+    ui() = manager.ui[:series]
+    series_plots() = [p for p in first(PDEStudio._plot_axes()).scene.plots if haskey(p, :label) && p.label[] == "External Series"]
+    of_type(T) = filter(p -> p isa T, series_plots())
+    legend_of(label) = (r = PDEStudio._collect_legend_elements(manager.ui[:plot_style]); r[1][findfirst(==(label), r[2])])
+    xs = [0.1, 0.3, 0.5, 0.7]
+
+    # 1. a look per series: markers only, line only, both; legend entries follow it
+    studio_add_series!("a", xs, [0.2, 0.4, 0.6, 0.8]; style = :markers, marker = :rect, marker_size = 12, color = :black)
+    studio_add_series!("b", xs, [0.3, 0.3, 0.3, 0.3]; style = :lines, line_style = :dot, line_width = 3)
+    studio_add_series!("c", xs, [0.5, 0.6, 0.7, 0.8]; style = :markers_lines, marker = :utriangle, errors = [0.05, 0.05, 0.1, 0.1])
+    @test length(of_type(Makie.Scatter)) == 1 && length(of_type(Makie.Lines)) == 1 &&
+          length(of_type(Makie.ScatterLines)) == 1 && length(of_type(Makie.Errorbars)) == 1
+    sc = only(of_type(Makie.Scatter))
+    @test sc.marker[] == Makie.to_spritemarker(:rect) && all(==(12), sc.markersize[]) && sc.color[] == Makie.to_color(:black)
+    @test only(of_type(Makie.Lines)).linewidth[] == 3
+    @test only(of_type(Makie.ScatterLines)).marker[] === :utriangle
+    @test only(legend_of("a")) isa Makie.MarkerElement && only(legend_of("b")) isa Makie.LineElement
+    @test length(legend_of("c")) == 2
+    @test ui()[:series_styles]["a"] == Dict(:style => :markers, :marker => :rect, :marker_size => 12.0)
+    @test ui()[:series_errors]["c"] == [(0.05, 0.05), (0.05, 0.05), (0.1, 0.1), (0.1, 0.1)]
+    # the same label again keeps its look (given entries replace those) and has error bars only if given
+    studio_add_series!("c", xs, [0.5, 0.6, 0.7, 0.8]; marker = :diamond)
+    @test ui()[:series_styles]["c"][:marker] === :diamond && ui()[:series_styles]["c"][:style] === :markers_lines
+    @test !haskey(ui()[:series_errors], "c") && isempty(of_type(Makie.Errorbars))
+    studio_add_series!("c", xs, [0.5, 0.6, 0.7, 0.8]; errors = ([0.01, 0.02, 0.03, 0.04], [0.1, 0.1, 0.1, 0.1]))   # asymmetric
+    @test ui()[:series_errors]["c"] == [(0.01, 0.1), (0.02, 0.1), (0.03, 0.1), (0.04, 0.1)]
+    @test only(of_type(Makie.Errorbars))[1][][2] ≈ [0.3, 0.6, 0.02, 0.1]
+    # the bars count for the limits
+    @test maximum(reduce(vcat, PDEStudio._with_series(Any[Float64[]], :y))) ≈ 0.9
+    # what isn't valid is refused, in the API and as UI option
+    for kw in ((; style = :bars), (; marker = :nonsense), (; line_width = -1), (; line_style = :wavy), (; errors = [1.0]),
+               (; errors = [-1.0, 1.0, 1.0, 1.0]), (; errors = ([1.0, 1.0, 1.0, 1.0], [1.0])))
+        @test_throws ArgumentError studio_add_series!("x", xs, xs; kw...)
+    end
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_styles, Dict("a" => Dict(:style => :bars))))
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_styles, Dict("a" => Dict(:colour => :red))))
+    @test isnothing(PDEStudio._invalid_ui_reason(:series_styles, Dict("a" => Dict(:marker => 'x', :line_width => 0))))
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_errors, Dict("a" => [(0.1, -0.2)])))
+    @test isnothing(PDEStudio._invalid_ui_reason(:series_errors, Dict("a" => [(0.1, 0.2)])))
+    @test_throws ArgumentError studio_option!(:series, :series_styles, Dict("a" => Dict(:style => :bars)))
+    # error bars of another count than the points (an edit of the points) are not drawn
+    studio_option!(:series, :series_errors, Dict("c" => [(0.1, 0.1)]))
+    @test isempty(of_type(Makie.Errorbars)) && length(series_plots()) == 3
+
+    # 2. log axis: the points it can't show are left out, and their error bars; a bar reaching ≤ 0 is left out
+    studio_clear_series!()
+    @test isempty(ui()[:series_styles]) && isempty(ui()[:series_errors])
+    studio_option!(:y_axis_1d, :log_scale, true)
+    studio_add_series!("log", xs, [0.5, 0.0, -0.2, 0.4]; style = :markers_lines, errors = ([0.1, 0.1, 0.1, 0.45], fill(0.1, 4)))
+    sl = only(of_type(Makie.ScatterLines))
+    @test count(p -> isnan(p[2]), sl[1][]) == 2
+    eb = only(of_type(Makie.Errorbars))
+    @test length(eb[1][]) == 1 && eb[1][][1][1] == 0.1
+    @test first(PDEStudio._plot_axes()).yscale[] === log10
+    @test all(v -> !(v <= 0), reduce(vcat, PDEStudio._with_series(Any[Float64[]], :y)))
+    @test !isempty(quiet(() -> studio_export("log_series"; formats = [:png])))
+    studio_option!(:y_axis_1d, :log_scale, false)
+    studio_clear_series!()
+
+    # 3. CSV columns by name, groups, error columns (symmetric and asymmetric)
+    dir = mktempdir()
+    csv = joinpath(dir, "forces.csv")
+    write(csv, "label,t,CD_cv,err,lo,hi\nA,0.1,0.5,0.05,0.01,0.02\nA,0.2,0.6,0.05,0.01,0.02\n" *
+               "B,0.1,0.3,0.02,0.01,0.03\nB,0.2,x,0.02,0.01,0.03\nB,0.3,0.35,0.02,0.01,0.03\n")
+    @test studio_add_series!("cd", csv; x = :t, y = :CD_cv, errors = :err) == 1
+    @test ui()[:data]["cd"] == [(0.1, 0.5), (0.2, 0.6), (0.1, 0.3), (0.3, 0.35)]   # (the row with "x" is left out)
+    @test ui()[:series_errors]["cd"] == [(0.05, 0.05), (0.05, 0.05), (0.02, 0.02), (0.02, 0.02)]
+    studio_clear_series!()
+    @test studio_add_series!(csv; x = "t", y = "CD_cv", errors = (:lo, :hi), group = :label, style = :markers) == 2
+    @test Set(keys(ui()[:data])) == Set(["A", "B"]) && ui()[:series_errors]["B"] == [(0.01, 0.03), (0.01, 0.03)]
+    @test ui()[:series_styles]["A"][:style] === :markers && length(of_type(Makie.Scatter)) == 2
+    studio_clear_series!()
+    @test studio_add_series!("ref", csv; group = :label) == 2               # default columns: the first numeric ones
+    @test ui()[:data]["ref: A"] == [(0.1, 0.5), (0.2, 0.6)] && !haskey(ui()[:series_errors], "ref: A")
+    @test studio_add_series!(csv) == 3                                     # like a plain table, named after the file
+    @test ui()[:data]["forces"][1] == (0.1, 0.5)
+    err = try studio_add_series!("bad", csv; y = :nope); nothing catch e; e end
+    @test err isa ArgumentError && occursin("columns: label, t, CD_cv", err.msg)
+    @test_throws ArgumentError studio_add_series!("bad", joinpath(dir, "none.csv"))
+    studio_clear_series!()
+
+    # 4. round trip: export, reset the look, load, export again: the same CSV, the same numbers and the same picture
+    studio_add_series!("paper", xs, [0.2, 0.4, 0.6, 0.8]; style = :markers, marker = :rect, color = :black, errors = fill(0.05, 4))
+    studio_add_series!("fit", xs, [0.25, 0.45, 0.65, 0.85]; style = :lines, line_style = :dash, line_width = 1.5,
+                       errors = ([0.01, 0.02, 0.03, 0.04], [0.05, 0.06, 0.07, 0.08]))
+    ui_rows(path) = filter(l -> startswith(l, "UI,") || startswith(l, "Scene,"), readlines(path))
+    shot(name) = Makie.FileIO.load(only(filter(endswith(".png"), quiet(() -> studio_export(name; formats = [:png])))))
+    before = (; data = deepcopy(ui()[:data]), errors = deepcopy(ui()[:series_errors]), styles = deepcopy(ui()[:series_styles]))
+    img1 = shot("rt1")
+    @test PDEStudio.save_params_to_csv("rt1", dir, Dict("Save Type" => "Test"))
+    set_plot_preset!()                                                    # Look → Reset
+    @test isempty(manager.ui[:series][:data]) && isempty(manager.ui[:series][:series_errors])
+    PDEStudio.load_and_apply_csv!(joinpath(dir, "rt1.csv"))
+    studio_press!(:run)
+    @test ui()[:data] == before.data && ui()[:series_errors] == before.errors && ui()[:series_styles] == before.styles
+    @test PDEStudio.save_params_to_csv("rt2", dir, Dict("Save Type" => "Test"))
+    @test ui_rows(joinpath(dir, "rt2.csv")) == ui_rows(joinpath(dir, "rt1.csv"))
+    @test any(startswith("UI,series,series_errors,"), ui_rows(joinpath(dir, "rt1.csv")))
+    @test shot("rt2") == img1
+
+    # 5. a look written before the new keys loads unchanged: the series with the scope's look, without error bars
+    old = filter(l -> !occursin(r"^UI,series,(series_styles|series_errors|csv_)", l), readlines(joinpath(dir, "rt1.csv")))
+    write(joinpath(dir, "old.csv"), join(old, "\n") * "\n")
+    set_plot_preset!()
+    PDEStudio.load_and_apply_csv!(joinpath(dir, "old.csv"))
+    studio_press!(:run)
+    @test ui()[:data] == before.data && isempty(ui()[:series_styles]) && isempty(ui()[:series_errors])
+    @test isempty(of_type(Makie.Errorbars)) && length(of_type(Makie.ScatterLines)) == 2   # (the default look: line and marker)
+    studio_clear_series!()
+end
+ingroup("agent") && @testset "Publication layout: font, axis size in cm, math labels through the CSV (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    figs = mktempdir()
+    set_figure_path!(figs)
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    LaTeXString = PDEStudio.Makie.LaTeXStrings.LaTeXString
+    family(f) = f.family_name * " " * f.style_name
+    launch_plotter(test_advection_1d(); style = :lines)
+    studio_press!(:run)
+    ax() = first(PDEStudio._plot_axes())
+    legend() = only(c.content for c in PDEStudio._plot_layout().content if c.content isa PDEStudio.Makie.Legend)
+    row_text(key) = manager.widgets[Symbol("editor_row_", findfirst(isequal(key), manager.editor_row_keys), "_text")]
+    type_into!(key, s) = (row_text(key).stored_string[] = s; yield())
+
+    @testset "font: every text of the plot, refused when it isn't installed" begin
+        @test manager.ui[:axis_general][:font] == "default"
+        @test family(ax().xticklabelfont[]) == "TeX Gyre Heros Makie Regular"
+        # (Noto Sans ships with Makie: installed on every machine that runs Makie)
+        studio_option!(:axis_general, :font, "Noto Sans")
+        a = ax()
+        for f in (a.xlabelfont[], a.ylabelfont[], a.xticklabelfont[], a.yticklabelfont[], legend().labelfont[])
+            @test family(f) == "Noto Sans Regular"
+        end
+        @test family(a.titlefont[]) == "Noto Sans Bold" && family(legend().titlefont[]) == "Noto Sans Bold"
+        studio_set!(:plot_style => :heatmap_flat)   # (the colourbar)
+        cb = only(c.content for c in PDEStudio._plot_layout().content if c.content isa PDEStudio.Makie.Colorbar)
+        @test family(cb.labelfont[]) == "Noto Sans Regular" && family(cb.ticklabelfont[]) == "Noto Sans Regular"
+        studio_set!(:plot_style => :lines_1d)
+        @test family(ax().xticklabelfont[]) == "Noto Sans Regular"   # (a new axis is created with the font)
+        # an unknown font, or one Makie's search would replace by another ("Noto Serif" matches "Noto Sans"), is refused
+        for bad in ("No Such Font 4711", "Noto Serif", "Noto", 12)
+            err = try studio_option!(:axis_general, :font, bad); nothing catch e; e end
+            @test err isa ArgumentError && occursin("font", err.msg)
+            @test manager.ui[:axis_general][:font] == "Noto Sans"
+        end
+        err = try studio_option!(:axis_general, :font, "Noto Serif"); nothing catch e; e end
+        @test occursin("is installed", err.msg) && occursin("closest installed font", err.msg)   # (names the closest one)
+        # a font file
+        path = PDEStudio.Makie.assetpath("fonts", "TeXGyreHerosMakie-Italic.otf")
+        studio_option!(:axis_general, :font, path)
+        @test family(ax().ylabelfont[]) == "TeX Gyre Heros Makie Italic"
+        # the text box of UI → Axis General: an unknown name is refused there too, `default` goes back
+        show_editor_page!(:ui, :axis_general)
+        quiet(() -> type_into!(:font, "No Such Font 4711"))
+        @test manager.ui[:axis_general][:font] == path && studio_state().status.level === :warn
+        type_into!(:font, "Noto Sans")
+        @test manager.ui[:axis_general][:font] == "Noto Sans" && family(ax().xlabelfont[]) == "Noto Sans Regular"
+        type_into!(:font, "default")
+        @test manager.ui[:axis_general][:font] == "default" && family(ax().xlabelfont[]) == "TeX Gyre Heros Makie Regular"
+        # a CSV with an unknown font: a warning, the font stays
+        bad = joinpath(mktempdir(), "badfont.csv")
+        write(bad, "Category,Scope,Parameter,Value\nUI,axis_general,font,No Such Font 4711\n")
+        @test_logs (:warn, r"font") match_mode = :any PDEStudio.load_and_apply_csv!(bad)
+        @test manager.ui[:axis_general][:font] == "default"
+    end
+
+    @testset "math labels: a label enclosed in dollar signs is math, also after a CSV or a look preset" begin
+        studio_option!(:labels, :x_label, PDEStudio.Makie.LaTeXStrings.L"\delta")
+        studio_option!(:labels, :y_label, "cost in \$ per run")      # (dollar signs inside a text: text)
+        studio_option!(:labels, :legend_label, "\$\\mu\$")
+        @test ax().xlabel[] isa LaTeXString && ax().ylabel[] == "cost in \$ per run" && !(ax().ylabel[] isa LaTeXString)
+        legend_title() = first(only(legend().entrygroups[]))
+        @test legend_title() isa LaTeXString
+        studio_option!(:labels, :title, "\$\$")                     # (nothing between the dollar signs: text)
+        @test !(ax().title[] isa LaTeXString)
+        studio_option!(:labels, :title, "default")
+        # the state CSV of an export stores the text; loading it draws math again
+        studio_option!(:axis_general, :font, "Noto Sans")
+        files = studio_export("mathlabels"; formats = [:png])
+        csv = files[end]
+        @test occursin("UI,labels,x_label,\$\\delta\$", read(csv, String))
+        for k in (:x_label, :y_label, :legend_label); studio_option!(:labels, k, k === :legend_label ? "Methods" : "default"); end
+        studio_option!(:axis_general, :font, "default")
+        PDEStudio.load_and_apply_csv!(csv)
+        studio_press!(:run)
+        @test ax().xlabel[] isa LaTeXString && String(ax().xlabel[]) == "\$\\delta\$"
+        @test ax().ylabel[] == "cost in \$ per run" && !(ax().ylabel[] isa LaTeXString)
+        @test legend_title() isa LaTeXString && family(ax().xlabelfont[]) == "Noto Sans Regular"
+        # a look preset
+        save_plot_preset(:t16_math)
+        studio_option!(:labels, :x_label, "default"); studio_option!(:axis_general, :font, "default")
+        set_plot_preset!(:t16_math)
+        @test manager.ui[:labels][:x_label] == "\$\\delta\$" && ax().xlabel[] isa LaTeXString
+        @test manager.ui[:axis_general][:font] == "Noto Sans"
+        # typed into the text box of UI → Labels
+        show_editor_page!(:ui, :labels)
+        type_into!(:x_label, "\$\\alpha_1\$")
+        @test ax().xlabel[] isa LaTeXString && String(ax().xlabel[]) == "\$\\alpha_1\$"
+        # a file written before (no font, no axis size): loads as before, its `$…$` label is now drawn as math
+        old = joinpath(mktempdir(), "old.csv")
+        write(old, "Category,Scope,Parameter,Value\nUI,axis_general,label_size,20\nUI,labels,x_label,\$\\delta\$\n" *
+                   "UI,labels,y_label,cost in \$ (text)\nUI,export,dpi,150\n")
+        studio_option!(:axis_general, :font, "default")
+        PDEStudio.load_and_apply_csv!(old)
+        studio_press!(:update_plot)
+        @test manager.ui[:axis_general][:label_size] == 20 && manager.ui[:export][:dpi] == 150
+        @test manager.ui[:axis_general][:font] == "default" && isempty(manager.ui[:export][:axis_size])
+        @test ax().xlabel[] isa LaTeXString && ax().ylabel[] == "cost in \$ (text)"
+        manager.ui[:export][:dpi] = 300
+        for k in (:x_label, :y_label); studio_option!(:labels, k, "default"); end
+        studio_option!(:labels, :legend_label, "Methods")
+    end
+
+    # The size of a PNG (IHDR) and the page of a PDF (its MediaBox, in the page objects, which Cairo compresses: inflated
+    # with the zlib Julia ships)
+    png_size(f) = (b = read(f); (Int(ntoh(reinterpret(UInt32, b[17:20])[1])), Int(ntoh(reinterpret(UInt32, b[21:24])[1]))))
+    function pdf_mediabox(f)
+        libz = Base.Libc.Libdl.dlopen("libz")
+        inflate(d) = (n = 64 * length(d) + 4096; out = Vector{UInt8}(undef, n); len = Ref{Culong}(n);
+                      r = ccall(Base.Libc.Libdl.dlsym(libz, :uncompress), Cint, (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong),
+                                out, len, d, length(d)); r == 0 ? String(resize!(out, len[])) : "")
+        bytes = read(f); text = String(copy(bytes))
+        for chunk in [text; [inflate(bytes[m.offset + length(m.match):first(something(findnext("endstream", text, m.offset), 0:0)) - 1])
+                             for m in eachmatch(r"stream\r?\n", text) if !isnothing(findnext("endstream", text, m.offset))]]
+            m = match(r"/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]", chunk)
+            isnothing(m) || return parse.(Float64, m.captures)
+        end
+        return nothing
+    end
+    cm(u) = u * 2.54 / 96   # (Makie's unit is 1/96 inch)
+
+    @testset "axis size of the export in cm: PDF page and PNG pixels follow" begin
+        studio_option!(:axis_general, :font, "Noto Sans")
+        studio_option!(:labels, :x_label, "\$\\delta\$")
+        window_w = manager.widgets[:plot_width].selection[]
+        files = studio_export("column"; formats = [:pdf, :png], axis_size = (8.5, 6.0, :cm))
+        w, h = only(manager.last_export_axes)
+        @test abs(cm(w) - 8.5) < 0.01 && abs(cm(h) - 6.0) < 0.01
+        @test occursin("axis 8.50 × 6.00 cm", studio_state().status.text)
+        dpi = manager.ui[:export][:dpi]
+        pw, ph = png_size(files[2])
+        box = pdf_mediabox(files[1])
+        @test !isnothing(box) && box[1] == 0 && box[2] == 0
+        # the page in pt (1 unit = 0.75 pt) and the PNG in pixels (dpi / 96 per unit) show the same figure
+        # (Cairo gives the page in whole points)
+        @test isapprox(box[3], pw * 72 / dpi; atol = 1)
+        @test isapprox(box[4], ph * 72 / dpi; atol = 1)
+        @test box[3] > 8.5 / 2.54 * 72   # (the page holds the axis and its labels and legend)
+        # the axis in the PNG: 8.5 cm at the dpi
+        @test abs(w * dpi / 96 - 8.5 / 2.54 * dpi) < 1
+        # the window keeps its size; the state CSV holds the axis size (it reproduces the export)
+        @test manager.widgets[:plot_width].selection[] == window_w && isempty(manager.ui[:export][:axis_size])
+        @test occursin("UI,export,axis_size,\"(8.5, 6.0, :cm)\"", read(files[3], String))
+        cp(files[2], joinpath(mktempdir(), "column.png"))
+        # the width alone keeps the window's ratio; other units
+        studio_export("col_w"; formats = [:png], axis_size = (85, :mm))
+        w, h = only(manager.last_export_axes)
+        @test abs(cm(w) - 8.5) < 0.01 && abs(h / w - manager.widgets[:plot_height].selection[] / window_w) < 1e-3
+        studio_export("col_in"; formats = [:png], axis_size = (3.0, 2.0, :in))
+        @test all(isapprox.(only(manager.last_export_axes), (288.0, 192.0); atol = 0.5))
+        studio_export("col_pt"; formats = [:png], axis_size = (241.0, 170.0, :pt))
+        @test all(isapprox.(only(manager.last_export_axes), (241.0, 170.0) .* (96 / 72); atol = 0.5))
+        # without it, the axis is the window's Plot Width
+        studio_export("col_px"; formats = [:png])
+        @test abs(first(only(manager.last_export_axes)) - window_w) < 0.5
+        for bad in ((8.5, 6.0), (8.5, :furlong), (-1.0, :cm), (0, 6.0, :cm), (8.5, 6.0, 1.0, :cm), :cm, (NaN, :cm))
+            @test_throws ArgumentError studio_export("bad"; formats = [:png], axis_size = bad)
+        end
+        # the export settings page (Files → Settings): the row and the Export button
+        show_editor_page!(:files, PDEStudio.EXPORT_SETTINGS)
+        @test :axis_size in manager.editor_row_keys
+        quiet(() -> type_into!(:axis_size, "(8.5, :furlong)"))
+        @test isempty(manager.ui[:export][:axis_size])
+        type_into!(:axis_size, "(8.5, 6.0, :cm)")
+        @test manager.ui[:export][:axis_size] == (8.5, 6.0, :cm)
+        manager.widgets[:export_text].stored_string[] = "from_button"
+        manager.widgets[:export_button].clicks[] += 1
+        @test isfile(joinpath(figs, "figures", "from_button.png")) && abs(cm(first(only(manager.last_export_axes))) - 8.5) < 0.01
+        # loading the export's CSV restores the axis size
+        manager.ui[:export][:axis_size] = Any[]
+        PDEStudio.load_and_apply_csv!(joinpath(figs, "figures", "from_button.csv"))
+        @test manager.ui[:export][:axis_size] == (8.5, 6.0, :cm)
+        manager.ui[:export][:axis_size] = Any[]
+        studio_option!(:axis_general, :font, "default")
+        studio_option!(:labels, :x_label, "default")
+    end
+    reset_plotter!()
+end
+ingroup("agent") && @testset "Open stored runs: run files as one configuration, computing off (headless)" begin
+    studio_headless!()
+    reset_plotter!(); reset_manager!()
+    if !PDEStudio._HAS_CONFIG_FROM_FILES
+        # (the PDEStudioCore installed has no `config_from_files`: the features say so instead of failing late)
+        @info "Skipping the tests of opening stored runs: the installed PDEStudioCore " *
+              "$(pkgversion(PDEStudioCore)) has no `config_from_files` (needs the release after 0.12.3)."
+        err = try launch_plotter([joinpath(mktempdir(), "a.jld2")]); nothing catch e; e end
+        @test err isa ErrorException && occursin("newer PDEStudioCore", err.msg)
+        @test_throws ErrorException set_sim_config!(joinpath(mktempdir(), "a.jld2"))
+        @test_skip "opening stored runs (needs PDEStudioCore with config_from_files)"
+    else
+        store = mktempdir()
+        set_save_path!(store); set_figure_path!(mktempdir())
+        data_dir = joinpath(store, "data")
+        ex = test_advection_1d(); ex.shared[:N] = 24
+        s = run_all_simulations(ex)
+        files = String[f for f in s.files if f !== nothing]
+        params = [PDEStudioCore._store_params(f) for f in files]
+        pick(scheme) = files[findfirst(p -> p[:scheme] == scheme && p[:cfl] == 0.5, params)]
+        two = [pick("upwind"), pick("lax_wendroff")]
+        sums() = Dict(f => bytes2hex(open(PDEStudioCore.sha256, joinpath(data_dir, f))) for f in readdir(data_dir))
+        before = sums()
+        unchanged() = all(get(sums(), f, "") == c for (f, c) in before)
+        status() = studio_state().status
+
+        # 1. launch_plotter(files): one configuration, one method per file, computing off; restored afterwards
+        set_compute!(true)
+        launch_plotter(two; labels = ["upwind", "lw"], style = :lines)
+        st = studio_state()
+        @test st.config.methods == [:lw, :upwind] && st.config.active_methods == [:upwind, :lw]
+        @test isempty(st.config.swept) && st.config.solver === :solve_advection_1d
+        @test st.opened_files == abspath.(two)
+        @test !PDEStudio._COMPUTE[] && isempty(st.missing_runs)
+        @test all(r -> r !== nothing, values(st.plots[1].value_ranges)) && length(st.plots[1].value_ranges) == 2
+        @test occursin("Stored runs", sprint(describe_studio))
+        # (computing stays off for them: also with statistics registered that the files lack, nothing is written)
+        @test set_compute!(true) == false && !PDEStudio._COMPUTE[]
+        set_stat_preset!("hyperbolic")
+        studio_press!(:run)
+        @test unchanged() && readdir(data_dir) == sort!(collect(keys(before)))
+        @test occursin("Stored runs, computing off: 2 runs, 2 shown", status().text)
+        reset_stat_registry!()
+        # (another configuration gets the setting back: set_compute!(true) was asked for while the runs were shown)
+        launch_plotter(test_heat_1d(); style = :lines, compute = false)
+        @test !PDEStudio._COMPUTE[] && isempty(studio_state().opened_files)
+        launch_plotter(two; style = :lines)
+        @test studio_state().config.methods == [:run_1, :run_2] && !PDEStudio._COMPUTE[]
+        set_sim_config!(test_heat_1d())
+        @test !PDEStudio._COMPUTE[]   # (it was off before the runs)
+        set_compute!(true)
+
+        # 2. set_sim_config!(files) in an open window, a single run file (no methods), labels refused by Core
+        launch_plotter(test_heat_1d(); style = :lines)
+        @test PDEStudio._COMPUTE[]
+        set_sim_config!(two; labels = [:a, :b]); studio_press!(:run)
+        @test studio_state().config.active_methods == [:a, :b] && !PDEStudio._COMPUTE[]
+        set_sim_config!(two[1]); studio_press!(:run)                     # (one .jld2 path)
+        @test studio_state().config.active_methods == [PDEStudio.DEFAULT_METHOD]
+        @test studio_state().opened_files == [abspath(two[1])]
+        @test_throws ArgumentError set_sim_config!(two; labels = ["default", "b"])
+        @test_throws ArgumentError set_sim_config!(two; labels = ["a"])
+
+        # 3. files outside the store are refused with the remedy, and nothing is copied
+        listing = readdir(data_dir)
+        elsewhere = mktempdir()
+        outside = joinpath(elsewhere, basename(two[1])); cp(two[1], outside)
+        err = try set_sim_config!([outside]); nothing catch e; e end
+        @test err isa ArgumentError && occursin("import_sim_data", err.msg)
+        other_store = mktempdir(); mkpath(joinpath(other_store, "data"))
+        foreign = joinpath(other_store, "data", basename(two[2])); cp(two[2], foreign)
+        err = try launch_plotter([foreign]); nothing catch e; e end
+        @test err isa ArgumentError && occursin("set_save_path!", err.msg)
+        @test readdir(data_dir) == listing && readdir(elsewhere) == [basename(outside)]
+
+        # 4. The window: Load (path box, several paths and names of the store), drop, Browse (a .jld2 path)
+        launch_plotter(test_heat_1d(); style = :lines)
+        w = PDEStudio.manager.widgets
+        load!(text) = (PDEStudio._show_editor_text!(w[:export_text], text); w[:load_config_button].clicks[] += 1)
+        load!(join(basename.(two), "; "))                                 # (names: looked up in the store)
+        @test studio_state().config.active_methods == [:run_1, :run_2] && !PDEStudio._COMPUTE[]
+        @test occursin("Opened 2 stored runs", status().text) && status().level === :ok
+        @test length(studio_state().plots[1].value_ranges) == 2          # (shown at once)
+        load!(outside)                                                     # (refused; the studio stays as it was)
+        @test status().level === :error && occursin("Not opened", status().text) &&
+              occursin("import_sim_data", status().text)
+        @test studio_state().opened_files == abspath.(two)
+        launch_plotter(test_heat_1d(); style = :lines)
+        @test PDEStudio._COMPUTE[]
+        events(PDEStudio.manager.master_fig.scene).dropped_files[] = reverse(two)
+        @test studio_state().opened_files == abspath.(reverse(two)) && !PDEStudio._COMPUTE[]
+        events(PDEStudio.manager.master_fig.scene).dropped_files[] = [foreign]
+        @test status().level === :error && occursin("set_save_path!", status().text)
+        PDEStudio._request_load(two[2])                                    # (Browse… gives one path)
+        @test studio_state().opened_files == [abspath(two[2])]
+
+        # 5. Browser uploads: a run the store holds (same content) opens from the store, any other is refused
+        @test PDEStudio.receive_upload!([basename(f) => read(f) for f in two]) == two[1]
+        @test studio_state().opened_files == abspath.(two)
+        listing = readdir(data_dir)
+        changed = read(two[1]); changed[end] ⊻= 0x01
+        @test isnothing(PDEStudio.receive_upload!([basename(two[1]) => changed]))
+        @test status().level === :warn && occursin("isn't a run of the store", status().text)
+        @test readdir(data_dir) == listing && !isdir(joinpath(PDEStudio.upload_dir(), first(splitext(basename(two[1])))))
+
+        # 6. The state CSV reloads the view: from the CSV alone, or dropped together with the run files
+        launch_plotter(two; labels = ["upwind", "lw"], style = :lines)
+        studio_set!(:t => 1.0)
+        studio_option!(:labels, :title, "two stored runs")
+        studio_set!(:methods => [:lw, :upwind]); studio_press!(:run)
+        view() = (s = studio_state(); (s.config.methods, s.config.active_methods, s.axes, s.style,
+                  [(sl.name, round(sl.value; digits = 6)) for sl in s.sliders], [p.value_ranges for p in s.plots],
+                  PDEStudio.manager.ui[:labels][:title]))
+        exported = view()
+        csv = studio_export("two_runs"; formats = [:png])[end]
+        rows = readlines(csv)
+        @test any(startswith("Metadata,General,opened_files,"), rows) && any(startswith("Metadata,General,opened_labels,"), rows)
+        launch_plotter(test_heat_1d(); style = :lines)
+        set_sim_config!(csv); studio_press!(:run)
+        @test view() == exported && !PDEStudio._COMPUTE[] && studio_state().opened_files == abspath.(two)
+        launch_plotter(test_heat_1d(); style = :lines)
+        events(PDEStudio.manager.master_fig.scene).dropped_files[] = [csv; two]
+        studio_press!(:run)
+        @test view() == exported
+        launch_plotter(test_heat_1d(); style = :lines)
+        set_sim_config!([csv; two]); studio_press!(:run)
+        @test view() == exported
+        @test_throws ArgumentError set_sim_config!([csv; outside])        # (the run files must be runs of the store)
+        # (a run the store doesn't hold any more is left out, with a note; none at all: an error saying what to do)
+        moved = joinpath(mktempdir(), basename(two[2])); mv(two[2], moved)
+        try
+            set_sim_config!(csv); studio_press!(:run)
+            @test studio_state().config.methods == [:upwind] && occursin("1 of its 2 runs are not in", status().text * PDEStudio.manager.source_note)
+        finally
+            mv(moved, two[2])
+        end
+        set_save_path!(mktempdir())
+        err = try set_sim_config!(csv); nothing catch e; e end
+        @test err isa ArgumentError && occursin("set_save_path!", err.msg)
+        set_save_path!(store)
+        # (a CSV of an ordinary configuration with run files is refused)
+        launch_plotter(test_heat_1d(); style = :lines)
+        plain = studio_export("plain"; formats = [:png])[end]
+        @test_throws ArgumentError set_sim_config!([plain; two])
+        @test !any(startswith("Metadata,General,opened_files,"), readlines(plain))
+
+        # nothing was written into the run files
+        @test unchanged()
+        set_compute!(true)
+    end
+    reset_plotter!(); reset_manager!()
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)

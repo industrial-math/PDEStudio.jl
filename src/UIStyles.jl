@@ -5,7 +5,7 @@
 const LEGEND_SUPPORTED_PLOTS = (:lines_1d, :scatter_colors, :scatter_lines, :contour_colors, :contour_surface)
 const COLORBAR_SUPPORTED_PLOTS = (:heatmap_flat, :scatter_1d, :scatter_2d, :scatter_surface, :contour_f, :contour_3d, :scatter_3d, :heatmap_surface, :volume_3d, :contour_cmap, :lines_2d, :lines_3d)
 const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data, :markers, :labels, :transform, :transform_reference,
-                         :marker_unit, :categorical, :clip_axis, :clip_value, :clip_side, :clip_thickness)
+                         :font, :marker_unit, :categorical, :clip_axis, :clip_value, :clip_side, :clip_thickness)
 const LAYOUT_OPTIONS = (:plot_style, :compare_target, :compare_columns, :compare_values, :compare_link, :line_target, :line_values, :legend_base, :legend_add, :plot_width, :plot_height)
 const PLOT_AXIS_OPTIONS = (:x_axis, :y_axis, :z_axis, :u_axis, :component)
 const EXPLORATION_OPTIONS = (:anim_target, :component)
@@ -252,6 +252,9 @@ function create_master_ui_dict()
         :title_size     => 26, 
         :label_size     => 24, 
         :ticklabel_size => 22,
+        # the font of all text of the plots (labels, ticks, legend, title, colourbar): "default" (Makie's TeX Gyre
+        # Heros), a font name installed on the machine ("Liberation Serif") or the path of a font file (`_plot_fonts`)
+        :font           => "default",
     )
     
     master[:labels] = Dict{Symbol, Any}(
@@ -283,17 +286,30 @@ function create_master_ui_dict()
         :rasterization_quality=> 2,
         :dpi                  => 300,
         :mp4_compression      => 15,
+        # the size of each axis (plot area) in the export: [] (the window's Plot Width / Height), (width, height, unit)
+        # or (width, unit) (the height keeps the window's ratio); units :cm, :mm, :in, :pt, :px (1 px = 1/96 inch)
+        :axis_size            => Any[],
     )
     # Data from outside (a paper's errors, a measurement, a curve y(x) over a heatmap) drawn in the 1D and 2D plots
     # like the HUD, in the plot's coordinates: `data` maps a label to its points `[(x, y), …]` in the plotted x
     # variable (`x_axis`) and the vertical one (`y_axis`: the dependent field of a 1D plot, the y variable of a 2D
     # plot), set when the data is added: the series show while the plot shows those (`:none`: any). Their colours and
     # markers continue the methods' lists of `plot_style`, after the methods; `series_colors` gives a series its own
-    # colour (label => a colour, or the name of a method, whose colour it takes).
+    # colour (label => a colour, or the name of a method, whose colour it takes), `series_styles` its own look (label =>
+    # Dict(:style => :lines | :markers | :markers_lines, :marker, :marker_size, :line_style, :line_width), each optional:
+    # the scope's options below otherwise), `series_errors` its error bars (label => [(down, up), …], one per point,
+    # the lengths below and above the value). `csv_x`, `csv_y`, `csv_errors` (one column, or two: "low, high") and
+    # `csv_group` name the columns of a CSV with a header that Load / a drop reads (empty: the first two numbers).
     master[:series] = Dict{Symbol, Any}(
         :visible     => true,
         :data        => Dict{String, Any}(),
         :series_colors => Dict{String, Any}(),
+        :series_styles => Dict{String, Any}(),
+        :series_errors => Dict{String, Any}(),
+        :csv_x       => "",
+        :csv_y       => "",
+        :csv_errors  => "",
+        :csv_group   => "",
         :x_axis      => :none,
         :y_axis      => :none,
         :line_style  => :dash,
