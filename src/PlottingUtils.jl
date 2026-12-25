@@ -284,7 +284,7 @@ function _set_title!(ax, default_title)
            join((first(p) for p in default_title), " | ")
     manager.title_texts[objectid(ax)] = replace(text, "\n" => " | ")   # (the title in one line, as the API reports it)
     if custom != "default"
-        ax.title[] = custom
+        ax.title[] = _math_label(custom)
     elseif ax isa Axis3
         # (the space above a 3D axis doesn't grow with the title: one line, shortened to the plot width)
         width, font, size = _title_metrics(ax)
@@ -298,8 +298,7 @@ end
 
 # The plot width and the title font of an axis (the size of the UI settings: the axis gets it after its title)
 function _title_metrics(ax)
-    width = Float64(haskey(manager.widgets, :plot_width) ? manager.widgets[:plot_width].selection[] :
-                    get(manager.layout_cache, :plot_width, 500))
+    width = first(_plot_size())
     gen = get(manager.ui, :axis_general, Dict{Symbol, Any}())
     return width, ax.titlefont[], Float64(get(gen, :title_size, ax.titlesize[]))
 end
@@ -465,6 +464,7 @@ function plot_reference_lines!(
         m, below = _slope_label_place(ax, xs, ys, p < 0, length(text), placed, others)
         left = (p < 0) == below   # (beside the line, not on it)
         t = text!(ax, xs[m], ys[m]; text = text, color = color, label = label, fontsize = ax.xticklabelsize[],
+                  font = ax.xticklabelfont[],
                   align = (left ? :right : :left, below ? :top : :bottom), offset = (left ? -4 : 4, below ? -4 : 4))
         push!(plotted_lines, t)
     end
@@ -1041,8 +1041,9 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
         # (compared methods are the subplots' titles: the legend names the values only)
         title_str = length(manager.methods[]) > 1 && manager.compare_state[1] !== :methods ? "Methods, $name" : name
     end
-    final_title = isempty(strip(title_str)) ? nothing : title_str
+    final_title = isempty(strip(title_str)) ? nothing : _math_label(title_str)
     font_size = ui_style[:font_size] 
+    regular, bold = _plot_fonts()
     
     is_detached, halign, valign = _parse_legend_position()
 
@@ -1056,12 +1057,12 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
             th = !tw 
             Legend(plot_layout[leg_pos...], plotted_objects, labels, final_title;
                 orientation=orientation, tellheight=th, tellwidth=tw, merge=true, unique=true,
-                titlesize=font_size, labelsize=font_size)
+                titlesize=font_size, labelsize=font_size, titlefont=bold, labelfont=regular)
         else
             Legend(plot_layout[leg_pos...], plotted_objects, labels, final_title;
                 orientation=:vertical, tellheight=false, tellwidth=false,
                 halign=halign, valign=valign, merge=true, unique=true,
-                titlesize=font_size, labelsize=font_size, margin=(10, 10, 10, 10)
+                titlesize=font_size, labelsize=font_size, titlefont=bold, labelfont=regular, margin=(10, 10, 10, 10)
             )
         end
     catch e
@@ -1097,13 +1098,16 @@ function create_or_update_colorbar!(plot_layout::GridLayout, plot_object, color_
     
     ui_lbl = manager.ui[:labels]
     ui_gen = manager.ui[:axis_general]
-    final_label = ui_lbl[:colorbar_label] == "default" ? default_label : ui_lbl[:colorbar_label] 
+    final_label = ui_lbl[:colorbar_label] == "default" ? default_label : _math_label(ui_lbl[:colorbar_label])
+    regular, _ = _plot_fonts()
     
     try
         Colorbar(plot_layout[cb_pos...];
             colormap = ui_stl[:color_map], 
             limits = safe_limits,
             label = final_label,
+            labelfont = regular,
+            ticklabelfont = regular,
             labelsize = ui_gen[:label_size], 
             ticklabelsize = ui_gen[:ticklabel_size] 
         )
@@ -1380,9 +1384,10 @@ function set_axis_styles!(ax::Axis, def_x::String, def_y::String, def_title::Str
     lbl = manager.ui[:labels]
     x_ui, y_ui = _axis_ui(:x_axis), _axis_ui(:y_axis)
 
-    ax.xlabel = lbl[:x_label] == "default" ? def_x : lbl[:x_label] 
-    ax.ylabel = lbl[:y_label] == "default" ? def_y : lbl[:y_label] 
-    ax.title  = lbl[:title]   == "default" ? def_title : lbl[:title] 
+    ax.xlabel = lbl[:x_label] == "default" ? def_x : _math_label(lbl[:x_label])
+    ax.ylabel = lbl[:y_label] == "default" ? def_y : _math_label(lbl[:y_label])
+    ax.title  = lbl[:title]   == "default" ? def_title : _math_label(lbl[:title])
+    _set_axis_fonts!(ax)
     # (a grid of subplots shows the axis labels once per row and column: they are the same in every subplot)
     show_x, show_y = _outer_labels(ax)
     ax.xlabelvisible[] == show_x || (ax.xlabelvisible = show_x)
@@ -1425,10 +1430,11 @@ function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String
     lbl = manager.ui[:labels]
     x_ui, y_ui, z_ui = _axis_ui(:x_axis), _axis_ui(:y_axis), _axis_ui(:z_axis)
 
-    ax.xlabel = lbl[:x_label] == "default" ? def_x : lbl[:x_label] 
-    ax.ylabel = lbl[:y_label] == "default" ? def_y : lbl[:y_label] 
-    ax.zlabel = lbl[:z_label] == "default" ? def_z : lbl[:z_label] 
-    ax.title  = lbl[:title]   == "default" ? def_title : lbl[:title] 
+    ax.xlabel = lbl[:x_label] == "default" ? def_x : _math_label(lbl[:x_label])
+    ax.ylabel = lbl[:y_label] == "default" ? def_y : _math_label(lbl[:y_label])
+    ax.zlabel = lbl[:z_label] == "default" ? def_z : _math_label(lbl[:z_label])
+    ax.title  = lbl[:title]   == "default" ? def_title : _math_label(lbl[:title])
+    _set_axis_fonts!(ax)
 
     ax.titlesize = gen[:title_size] 
     ax.xlabelsize = ax.ylabelsize = ax.zlabelsize = gen[:label_size] 
@@ -1451,6 +1457,99 @@ function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String
     if !manager.camera_locked[]
         ax.aspect = (1, 1, 0.6)
     end
+end
+
+# --- fonts and math labels ----------------------------------------------------------------------------------------
+
+# A label of the `labels` scope whose whole text is enclosed in dollar signs (`"$\delta$"`, at least one character
+# between them) is math: it is drawn as a `LaTeXString`, whether it was given as one (`L"\delta"`), typed into the text
+# box or read from a CSV file or look preset (which store the text). Any other text, also one with dollar signs inside
+# it ("cost in $"), is drawn as text.
+function _math_label(s)
+    (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
+    return length(s) >= 3 && startswith(s, '$') && endswith(s, '$') ? Makie.LaTeXStrings.LaTeXString(String(s)) : s
+end
+
+_font_key(s) = join(split(lowercase(s)), " ")
+
+# The installed font named exactly `name` (its family, or family and style: "Liberation Serif", "Liberation Serif
+# Bold"; case and spaces don't matter), searched where Makie searches (the system's font folders and Makie's own
+# fonts), and the closest other font (or `nothing`). Makie's own search takes the best partial match, e.g.
+# "DejaVu Serif" finds "Liberation Serif" when only that is installed: such a match is not taken.
+function _find_font(name::AbstractString)
+    f = Makie.FreeTypeAbstraction.findfont(String(name); additional_fonts = Makie.assetpath("fonts"))
+    isnothing(f) && return nothing, nothing
+    want = _font_key(name)
+    exact = want == _font_key(f.family_name) || want == _font_key(f.family_name * " " * f.style_name)
+    return exact ? (f, nothing) : (nothing, f)
+end
+
+const _FONT_CACHE = Dict{String, Any}()
+const _FONT_CACHE_LOCK = ReentrantLock()
+
+"""
+    _resolve_font(name) -> (regular, bold) or a String
+
+The fonts for the option `axis_general.font`: the regular and bold font of Makie's theme for `"default"` (TeX Gyre
+Heros, or what `Makie.update_theme!(fonts = …)` set), the font
+of a file path (for both), or the installed font of that name and its bold variant (`"<name> Bold"`, the regular one
+if there is none) for the titles. A name that isn't installed returns why, as text: it is never replaced by another
+font. Always loaded fonts (`FTFont`), never Makie's names `:regular` / `:bold`: a text attribute of Makie keeps the type
+it was created with, so the axes are created with these fonts (`_axis_font_kwargs`) and can switch between them.
+"""
+function _resolve_font(name::AbstractString)
+    key = String(strip(name))
+    if isempty(key) || key == "default"
+        fonts = Makie.CURRENT_DEFAULT_THEME[:fonts]
+        return (Makie.to_font(fonts, :regular), Makie.to_font(fonts, :bold))
+    end
+    return lock(_FONT_CACHE_LOCK) do
+        get!(_FONT_CACHE, key) do
+            if isfile(key)
+                f = try
+                    Makie.FreeTypeAbstraction.FTFont(key)
+                catch
+                    nothing
+                end
+                return isnothing(f) ? "font: the file $(repr(key)) is no font Makie can read" : (f, f)
+            end
+            regular, near = _find_font(key)
+            if isnothing(regular)
+                hint = isnothing(near) ? "" : " (the closest installed font is \"$(near.family_name) $(near.style_name)\")"
+                return "font: no font named $(repr(key)) is installed on this machine$hint; give the exact name of an " *
+                       "installed font, the path of a font file, or \"default\""
+            end
+            bold, _ = _find_font(key * " Bold")
+            (isnothing(bold) || bold.family_name != regular.family_name) && (bold = regular)
+            return (regular, bold)
+        end
+    end
+end
+
+# The regular and bold font of the plots' text (`axis_general.font`); an error if the font isn't installed (the option
+# is checked when it is set, so only a value written into the dictionary by hand gets here)
+function _plot_fonts()
+    fonts = _resolve_font(string(get(get(manager.ui, :axis_general, Dict{Symbol, Any}()), :font, "default")))
+    fonts isa AbstractString && error(fonts)
+    return fonts
+end
+
+# The fonts of a new axis (as keywords of `Axis` / `Axis3`), see `_resolve_font`
+function _axis_font_kwargs(is_3d::Bool = false)
+    regular, bold = _plot_fonts()
+    kw = (titlefont = bold, xlabelfont = regular, ylabelfont = regular, xticklabelfont = regular, yticklabelfont = regular)
+    return is_3d ? merge(kw, (zlabelfont = regular, zticklabelfont = regular)) : kw
+end
+
+function _set_axis_fonts!(ax::Union{Axis, Axis3})
+    regular, bold = _plot_fonts()
+    ax.titlefont = bold
+    ax.xlabelfont = ax.ylabelfont = regular
+    ax.xticklabelfont = ax.yticklabelfont = regular
+    if ax isa Axis3
+        ax.zlabelfont = ax.zticklabelfont = regular
+    end
+    return nothing
 end
 
 """

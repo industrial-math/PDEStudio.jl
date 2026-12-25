@@ -8,7 +8,7 @@ The Layout Options section dictates the physical structure of the Makie grid. Be
 
 #### 1. Plot Style
 *   **Plot Style:** the button shows the current plot type and opens a page with every supported style, grouped by geometry (*Lines*, *Scatter*, *Contour*, *Heatmap*, *Volume*); the current one is highlighted, a click chooses another (◀ Back keeps it). The page adapts to the mode: Lagrangian (particle) data offers the scatter styles matching the dimension of the particles.
-*   **Plot Width / Plot Height:** the size of each subplot in pixels, any whole number from 50 to 5000 (type it and press Enter; other input is refused with a message in the status line).
+*   **Plot Width / Plot Height:** the size of each subplot in pixels, any whole number from 50 to 5000 (type it and press Enter; other input is refused with a message in the status line). It is the size of the axis (the plot area, without tick labels, axis labels, legend and colourbar), in Makie's unit (1/96 inch). Exports can draw the axis at a physical size instead: the export option `axis_size` (see [File Operations](file_ops.md)).
 
 #### 2. The Comparison Engine
 Instead of constantly tweaking sliders to compare states, you can unroll your dimensions across a multi-column grid.

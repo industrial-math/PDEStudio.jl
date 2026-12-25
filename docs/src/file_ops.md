@@ -211,6 +211,33 @@ By default, **Export** saves the figure in every format listed in the export set
 *   **Animations** (`mp4`, `webm`, `mkv`, `gif`): select a variable in the **Anim Target** dropdown (e.g. `t`), type `my_video.mp4` and click Export. The studio locks the camera and records the target's whole slider range (duration and frame rate: `animation_time` and `animation_FPS` in *Files → Settings ›*).
 *   **Anything else** is part of the name: `run_dt0.5` exports `run_dt0.5.png` (and the other listed formats).
 
+**Physical size: the axis in cm.** To reproduce a figure of a journal column, set the size of the axis (the plot area of
+each subplot, without its tick labels, axis labels, legend and colourbar) in the export option `axis_size`
+(*Files → Settings ›*) or for one export:
+
+```julia
+studio_export("column"; formats = [:pdf, :png], axis_size = (8.5, 6.0, :cm))   # each axis 8.5 cm × 6 cm
+studio_export("column"; formats = [:pdf], axis_size = (85, :mm))               # the width; the height keeps the window's ratio
+```
+
+`axis_size` is `[]` (the default: the window's *Plot Width* and *Plot Height*), `(width, height, unit)` or
+`(width, unit)`, with the units `:cm`, `:mm`, `:in`, `:pt` and `:px`. The window keeps its size; the export lays the
+figure out again around axes of that size, and the status line names it (`axis 8.50 × 6.00 cm`). The state CSV of the
+export stores the option, so loading it reproduces the figure. The page grows by the labels, the legend and the
+colourbar around the axes.
+
+The units are fixed, so sizes can be planned:
+
+| | |
+| :--- | :--- |
+| Makie's unit | 1/96 inch: a *px* of the window, of *Plot Width* and of font sizes, line widths and marker sizes |
+| PDF, SVG, EPS | 1 unit = 0.75 pt (CairoMakie's `pt_per_unit`); the page is the figure, in whole points |
+| PNG, JPEG, animations | 1 unit = `dpi / 96` pixels (export option `dpi`, 300 by default) |
+
+Font sizes, line widths and marker sizes are not scaled with the axis: a font size of 12 is 9 pt in a PDF (and
+12 / 96 inch in a PNG at any dpi), a line width of 1.33 is 1 pt. For 8 pt text in an 8.5 cm column, set the sizes of
+*Axis General* to about 10.7. The font is the look option `font` (see [Editors](editors.md)).
+
 > **Note:** All exports are pristine. The studio renders a fresh copy of the plot for the export, so UI artifacts (slider handles, unapplied states) never appear in your files.
 
 ### 🎨 Presets vs. Full Exports

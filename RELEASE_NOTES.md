@@ -10,6 +10,10 @@ stores the simulations; each note says when a release needs a newer one. Before 
   with `studio_option!(:y_axis_1d, :transform, …)` or *UI → Y Axis (1D)*; the runs are not changed. State CSV files
   get two new rows (`UI, y_axis_1d, transform` and `transform_reference`); older PDEStudio versions ignore them and
   draw the curves untransformed.
+- Labels enclosed in dollar signs (`$\delta$`) are drawn as math, also when read from an export CSV or a look preset
+  (they showed the dollar signs). A plain-text label that begins and ends with `$` now needs a space at one end.
+- New for publication figures: the font of the plots (`studio_option!(:axis_general, :font, "Liberation Serif")`,
+  installed fonts only) and the axis size of an export in cm (`studio_export(name; axis_size = (8.5, 6.0, :cm))`).
 - **New:** open stored runs (`.jld2`) in the studio as one configuration, one method per file, with computing off:
   `launch_plotter(files)`, `set_sim_config!(files)`, or Load / drop of the files. Needs the PDEStudioCore release that
   has `config_from_files` (after 0.12.3); with an older one PDEStudio says that a newer PDEStudioCore is needed.
