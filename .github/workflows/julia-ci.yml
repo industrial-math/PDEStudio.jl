@@ -31,5 +31,9 @@ jobs:
     #   julia-versions: '["1.10", "1.12", "1"]'   # the Julia versions to test (default ["1.12", "1"])
     #   os: '["ubuntu-latest", "macos-latest"]'   # the runners to test on (default ["ubuntu-latest"])
       xvfb: true                                 # tests and docs need a display (GLMakie)
+      # One job per test group (and Julia version): all groups of test/runtests.jl (TEST_GROUPS); a group missing here
+      # doesn't run in CI. The first one saves the shared depot cache, so it is one that loads GLMakie.
+      test-groups: '["editors", "plots-1", "plots-2", "helpers", "agent", "browser"]'
+      test-group-env: PDESTUDIO_TEST_GROUP
     #   docs: false                                # no Documenter docs
     #   aisignoff-report: false                    # no AI signoff report in the docs
