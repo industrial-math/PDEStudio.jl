@@ -35,7 +35,7 @@ tab, the presets in the **Files** tab.
 ### 🎨 The UI Tab
 
 The look of the renderer and the display names. The overview is fixed and lists every page:
-*   **General:** *Axis General* (font sizes, legend sorting), *HUD*, *Outliers & Extrema*.
+*   **General:** *Axis General* (font sizes; *Colorbar Gap*, the space in px between a plot and its colourbar, default 16, measured from the box a 3D plot is fitted into, negative values move the colourbar closer), *HUD*, *Outliers & Extrema*.
 *   **Labels:** *Plot* (the title and the axis, colorbar and legend labels of the plot), the display names of
     *Components* (`component_1`, …), *Variables* (dimensions and swept parameters) and *Methods*, and *Swept Values*:
     one row per value of every swept parameter (`Cfl = 0.250`, the tuples of a joint sweep); a name typed there
@@ -49,7 +49,7 @@ The look of the renderer and the display names. The overview is fixed and lists 
     solver names a swept parameter `:rho`, the UI shows "Rho"; open *Variables* and type `Density` into the `rho`
     row: every dropdown, legend and slider label now says "Density". Display names are text; `default` restores the
     built-in name. They are stored in exports and look presets.
-*   **Axes:** one page per axis variant: *X/Y Axis (1D)* for 1D plots, *X/Y Axis (2D/3D)* for 2D and 3D plots, *Z Axis (3D)*. Each variant keeps its own settings, so switching between a 1D and a 2D plot doesn't lose them. *Label Offset* is the gap between the tick labels and the axis label of a 1D or 2D axis (heatmaps, contours); the 3D plots use *Label Offset 3D* of the 2D/3D pages (the distance of the label from the axis line) and *Label Offset* of the Z axis.
+*   **Axes:** one page per axis variant: *X/Y Axis (1D)* for 1D plots, *X/Y Axis (2D/3D)* for 2D and 3D plots, *Z Axis (3D)*. Each variant keeps its own settings, so switching between a 1D and a 2D plot doesn't lose them. *Label Offset* is the gap between the tick labels and the axis label of a 1D or 2D axis (heatmaps, contours); the 3D plots use *Label Offset 3D* of the 2D/3D pages (the distance of the label from the axis line) and *Label Offset* of the Z axis (defaults 60, 60 and 65 px, room for tick labels like `−0.15` at the default sizes; looks saved before 0.9.5 keep Makie's 40, 40 and 50). Labels moved out further than Makie's distances get that much more margin, so they are not cut off; when the camera turns the z axis to the right of the box, the margin there makes room for the whole z label, clear of the colourbar (the window grows).
 *   **Plot styles:** one page per plot type with the options that type uses (colours, colormap, line width, markers, levels, …). The options are shared between the plot types that use them (e.g. one colormap for all colormap plots).
 *   The pages of the active plot (its plot type and axis variants) are highlighted. The look presets, the export settings and the resolution are in the **Files** tab.
 *   **Trigger Behavior:** changes trigger a visual update; options that change the drawn data (e.g. the method index of a comparison) redraw the plot.
