@@ -5318,6 +5318,56 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         @test manager.ui[:labels][:y_label] == " "
         PDEStudio.set_ui_opt!(:labels, :y_label, "default"); PDEStudio.set_ui_opt!(:labels, :x_label, "default")
     end
+
+    ingroup("plots-2") && @testset "External Series: styles, error bars and CSV columns in the window" begin
+        reset_plotter!()
+        fig = launch_plotter()
+        display(fig)
+        set_sim_config!(test_advection_1d())
+        force_simulation()
+        studio_set!(:x_axis => :x, :u_axis => :Solution)
+        sp = manager.ui[:series]
+        series_plots() = [p for p in first(PDEStudio._plot_axes()).scene.plots if haskey(p, :label) && p.label[] == "External Series"]
+        dir = mktempdir()
+        csv = joinpath(dir, "table.csv")
+        write(csv, "case;pos;val;e\nA;0,2;0,5;0,05\nA;0,4;0,6;0,05\nB;0,2;0,3;0,02\nB;0,4;0,35;0,02\n")
+        # the columns are options of the page UI → External Series; Load (or a drop) reads them by name
+        show_editor_page!(:ui, :series)
+        @test all(k -> k in manager.editor_row_keys, (:series_styles, :series_errors, :csv_x, :csv_y, :csv_errors, :csv_group))
+        type_into!(:csv_x, "pos"); type_into!(:csv_y, "val"); type_into!(:csv_errors, "e"); type_into!(:csv_group, "case")
+        @test sp[:csv_x] == "pos" && sp[:csv_group] == "case"
+        PDEStudio._handle_load(csv)
+        @test Set(keys(sp[:data])) == Set(["A", "B"]) && sp[:data]["A"] == [(0.2, 0.5), (0.4, 0.6)]
+        @test sp[:series_errors]["B"] == [(0.02, 0.02), (0.02, 0.02)]
+        @test occursin("columns by name", manager.widgets[:status][])
+        @test count(p -> p isa Makie.Errorbars, series_plots()) == 2
+        # a look and error bars per series, typed into the page
+        show_editor_page!(:ui, :series)
+        type_into!(:series_styles, "Dict(\"A\" => Dict(:style => :markers, :marker => :diamond, :marker_size => 14))")
+        @test sp[:series_styles]["A"][:style] === :markers
+        @test any(p -> p isa Makie.Scatter && p.marker[] == Makie.to_spritemarker(:diamond) && all(==(14), p.markersize[]), series_plots())
+        @test_logs (:warn, r"not a valid looks of series") match_mode = :any type_into!(:series_styles, "Dict(\"A\" => Dict(:style => :bars))")
+        @test sp[:series_styles]["A"][:style] === :markers
+        type_into!(:series_errors, "Dict(\"B\" => [(0.1, 0.2), (0.1, 0.2)])")
+        @test sp[:series_errors] == Dict("B" => [(0.1, 0.2), (0.1, 0.2)]) && count(p -> p isa Makie.Errorbars, series_plots()) == 1
+        # the export carries them; dropped into the studio again it draws the same
+        @test PDEStudio.save_params_to_csv("win", dir, Dict("Save Type" => "Test"))
+        studio_clear_series!()
+        @test isempty(series_plots())
+        PDEStudio._handle_load(joinpath(dir, "win.csv"))
+        force_simulation()
+        @test sp === manager.ui[:series] || (sp = manager.ui[:series]; true)
+        @test manager.ui[:series][:series_errors] == Dict("B" => [(0.1, 0.2), (0.1, 0.2)])
+        @test manager.ui[:series][:series_styles]["A"][:marker] === :diamond
+        @test count(p -> p isa Makie.Errorbars, series_plots()) == 1
+        # empty column options: Load reads the first two numbers of each line, as before
+        show_editor_page!(:ui, :series)
+        for k in (:csv_x, :csv_y, :csv_errors, :csv_group)
+            type_into!(k, "default")
+        end
+        @test manager.ui[:series][:csv_x] == "" && !first(PDEStudio._series_csv_options())
+        studio_clear_series!()
+    end
     reset_plotter!()
 end
 
@@ -5692,6 +5742,125 @@ ingroup("agent") && @testset "Component names on the colourbar and the y label (
     studio_set!(:t => 0.0)
     @test ylab() == "Solution"
     reset_plotter!(); reset_manager!()   # (the component names, e.g. component_1 = "scalar", would stay)
+end
+
+ingroup("agent") && @testset "External Series: style and error bars per series, CSV columns by name (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    launch_plotter(test_advection_1d())
+    studio_set!(:x_axis => :x, :u_axis => :Solution)
+    ui() = manager.ui[:series]
+    series_plots() = [p for p in first(PDEStudio._plot_axes()).scene.plots if haskey(p, :label) && p.label[] == "External Series"]
+    of_type(T) = filter(p -> p isa T, series_plots())
+    legend_of(label) = (r = PDEStudio._collect_legend_elements(manager.ui[:plot_style]); r[1][findfirst(==(label), r[2])])
+    xs = [0.1, 0.3, 0.5, 0.7]
+
+    # 1. a look per series: markers only, line only, both; legend entries follow it
+    studio_add_series!("a", xs, [0.2, 0.4, 0.6, 0.8]; style = :markers, marker = :rect, marker_size = 12, color = :black)
+    studio_add_series!("b", xs, [0.3, 0.3, 0.3, 0.3]; style = :lines, line_style = :dot, line_width = 3)
+    studio_add_series!("c", xs, [0.5, 0.6, 0.7, 0.8]; style = :markers_lines, marker = :utriangle, errors = [0.05, 0.05, 0.1, 0.1])
+    @test length(of_type(Makie.Scatter)) == 1 && length(of_type(Makie.Lines)) == 1 &&
+          length(of_type(Makie.ScatterLines)) == 1 && length(of_type(Makie.Errorbars)) == 1
+    sc = only(of_type(Makie.Scatter))
+    @test sc.marker[] == Makie.to_spritemarker(:rect) && all(==(12), sc.markersize[]) && sc.color[] == Makie.to_color(:black)
+    @test only(of_type(Makie.Lines)).linewidth[] == 3
+    @test only(of_type(Makie.ScatterLines)).marker[] === :utriangle
+    @test only(legend_of("a")) isa Makie.MarkerElement && only(legend_of("b")) isa Makie.LineElement
+    @test length(legend_of("c")) == 2
+    @test ui()[:series_styles]["a"] == Dict(:style => :markers, :marker => :rect, :marker_size => 12.0)
+    @test ui()[:series_errors]["c"] == [(0.05, 0.05), (0.05, 0.05), (0.1, 0.1), (0.1, 0.1)]
+    # the same label again keeps its look (given entries replace those) and has error bars only if given
+    studio_add_series!("c", xs, [0.5, 0.6, 0.7, 0.8]; marker = :diamond)
+    @test ui()[:series_styles]["c"][:marker] === :diamond && ui()[:series_styles]["c"][:style] === :markers_lines
+    @test !haskey(ui()[:series_errors], "c") && isempty(of_type(Makie.Errorbars))
+    studio_add_series!("c", xs, [0.5, 0.6, 0.7, 0.8]; errors = ([0.01, 0.02, 0.03, 0.04], [0.1, 0.1, 0.1, 0.1]))   # asymmetric
+    @test ui()[:series_errors]["c"] == [(0.01, 0.1), (0.02, 0.1), (0.03, 0.1), (0.04, 0.1)]
+    @test only(of_type(Makie.Errorbars))[1][][2] ≈ [0.3, 0.6, 0.02, 0.1]
+    # the bars count for the limits
+    @test maximum(reduce(vcat, PDEStudio._with_series(Any[Float64[]], :y))) ≈ 0.9
+    # what isn't valid is refused, in the API and as UI option
+    for kw in ((; style = :bars), (; marker = :nonsense), (; line_width = -1), (; line_style = :wavy), (; errors = [1.0]),
+               (; errors = [-1.0, 1.0, 1.0, 1.0]), (; errors = ([1.0, 1.0, 1.0, 1.0], [1.0])))
+        @test_throws ArgumentError studio_add_series!("x", xs, xs; kw...)
+    end
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_styles, Dict("a" => Dict(:style => :bars))))
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_styles, Dict("a" => Dict(:colour => :red))))
+    @test isnothing(PDEStudio._invalid_ui_reason(:series_styles, Dict("a" => Dict(:marker => 'x', :line_width => 0))))
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_errors, Dict("a" => [(0.1, -0.2)])))
+    @test isnothing(PDEStudio._invalid_ui_reason(:series_errors, Dict("a" => [(0.1, 0.2)])))
+    @test_throws ArgumentError studio_option!(:series, :series_styles, Dict("a" => Dict(:style => :bars)))
+    # error bars of another count than the points (an edit of the points) are not drawn
+    studio_option!(:series, :series_errors, Dict("c" => [(0.1, 0.1)]))
+    @test isempty(of_type(Makie.Errorbars)) && length(series_plots()) == 3
+
+    # 2. log axis: the points it can't show are left out, and their error bars; a bar reaching ≤ 0 is left out
+    studio_clear_series!()
+    @test isempty(ui()[:series_styles]) && isempty(ui()[:series_errors])
+    studio_option!(:y_axis_1d, :log_scale, true)
+    studio_add_series!("log", xs, [0.5, 0.0, -0.2, 0.4]; style = :markers_lines, errors = ([0.1, 0.1, 0.1, 0.45], fill(0.1, 4)))
+    sl = only(of_type(Makie.ScatterLines))
+    @test count(p -> isnan(p[2]), sl[1][]) == 2
+    eb = only(of_type(Makie.Errorbars))
+    @test length(eb[1][]) == 1 && eb[1][][1][1] == 0.1
+    @test first(PDEStudio._plot_axes()).yscale[] === log10
+    @test all(v -> !(v <= 0), reduce(vcat, PDEStudio._with_series(Any[Float64[]], :y)))
+    @test !isempty(quiet(() -> studio_export("log_series"; formats = [:png])))
+    studio_option!(:y_axis_1d, :log_scale, false)
+    studio_clear_series!()
+
+    # 3. CSV columns by name, groups, error columns (symmetric and asymmetric)
+    dir = mktempdir()
+    csv = joinpath(dir, "forces.csv")
+    write(csv, "label,t,CD_cv,err,lo,hi\nA,0.1,0.5,0.05,0.01,0.02\nA,0.2,0.6,0.05,0.01,0.02\n" *
+               "B,0.1,0.3,0.02,0.01,0.03\nB,0.2,x,0.02,0.01,0.03\nB,0.3,0.35,0.02,0.01,0.03\n")
+    @test studio_add_series!("cd", csv; x = :t, y = :CD_cv, errors = :err) == 1
+    @test ui()[:data]["cd"] == [(0.1, 0.5), (0.2, 0.6), (0.1, 0.3), (0.3, 0.35)]   # (the row with "x" is left out)
+    @test ui()[:series_errors]["cd"] == [(0.05, 0.05), (0.05, 0.05), (0.02, 0.02), (0.02, 0.02)]
+    studio_clear_series!()
+    @test studio_add_series!(csv; x = "t", y = "CD_cv", errors = (:lo, :hi), group = :label, style = :markers) == 2
+    @test Set(keys(ui()[:data])) == Set(["A", "B"]) && ui()[:series_errors]["B"] == [(0.01, 0.03), (0.01, 0.03)]
+    @test ui()[:series_styles]["A"][:style] === :markers && length(of_type(Makie.Scatter)) == 2
+    studio_clear_series!()
+    @test studio_add_series!("ref", csv; group = :label) == 2               # default columns: the first numeric ones
+    @test ui()[:data]["ref: A"] == [(0.1, 0.5), (0.2, 0.6)] && !haskey(ui()[:series_errors], "ref: A")
+    @test studio_add_series!(csv) == 3                                     # like a plain table, named after the file
+    @test ui()[:data]["forces"][1] == (0.1, 0.5)
+    err = try studio_add_series!("bad", csv; y = :nope); nothing catch e; e end
+    @test err isa ArgumentError && occursin("columns: label, t, CD_cv", err.msg)
+    @test_throws ArgumentError studio_add_series!("bad", joinpath(dir, "none.csv"))
+    studio_clear_series!()
+
+    # 4. round trip: export, reset the look, load, export again: the same CSV, the same numbers and the same picture
+    studio_add_series!("paper", xs, [0.2, 0.4, 0.6, 0.8]; style = :markers, marker = :rect, color = :black, errors = fill(0.05, 4))
+    studio_add_series!("fit", xs, [0.25, 0.45, 0.65, 0.85]; style = :lines, line_style = :dash, line_width = 1.5,
+                       errors = ([0.01, 0.02, 0.03, 0.04], [0.05, 0.06, 0.07, 0.08]))
+    ui_rows(path) = filter(l -> startswith(l, "UI,") || startswith(l, "Scene,"), readlines(path))
+    shot(name) = Makie.FileIO.load(only(filter(endswith(".png"), quiet(() -> studio_export(name; formats = [:png])))))
+    before = (; data = deepcopy(ui()[:data]), errors = deepcopy(ui()[:series_errors]), styles = deepcopy(ui()[:series_styles]))
+    img1 = shot("rt1")
+    @test PDEStudio.save_params_to_csv("rt1", dir, Dict("Save Type" => "Test"))
+    set_plot_preset!()                                                    # Look → Reset
+    @test isempty(manager.ui[:series][:data]) && isempty(manager.ui[:series][:series_errors])
+    PDEStudio.load_and_apply_csv!(joinpath(dir, "rt1.csv"))
+    studio_press!(:run)
+    @test ui()[:data] == before.data && ui()[:series_errors] == before.errors && ui()[:series_styles] == before.styles
+    @test PDEStudio.save_params_to_csv("rt2", dir, Dict("Save Type" => "Test"))
+    @test ui_rows(joinpath(dir, "rt2.csv")) == ui_rows(joinpath(dir, "rt1.csv"))
+    @test any(startswith("UI,series,series_errors,"), ui_rows(joinpath(dir, "rt1.csv")))
+    @test shot("rt2") == img1
+
+    # 5. a look written before the new keys loads unchanged: the series with the scope's look, without error bars
+    old = filter(l -> !occursin(r"^UI,series,(series_styles|series_errors|csv_)", l), readlines(joinpath(dir, "rt1.csv")))
+    write(joinpath(dir, "old.csv"), join(old, "\n") * "\n")
+    set_plot_preset!()
+    PDEStudio.load_and_apply_csv!(joinpath(dir, "old.csv"))
+    studio_press!(:run)
+    @test ui()[:data] == before.data && isempty(ui()[:series_styles]) && isempty(ui()[:series_errors])
+    @test isempty(of_type(Makie.Errorbars)) && length(of_type(Makie.ScatterLines)) == 2   # (the default look: line and marker)
+    studio_clear_series!()
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)

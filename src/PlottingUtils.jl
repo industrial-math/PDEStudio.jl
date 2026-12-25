@@ -1541,11 +1541,12 @@ function _series_vertical(u_field = nothing)
     return dim == 1 ? something(u_field, w[:u_axis].selection[]) : w[:y_axis].selection[]
 end
 
-# The External Series (`manager.ui[:series]`, `studio_add_series!`) as `(label, x, y)`, sorted by label, if the plot
-# shows the x variable and the vertical variable they were added for (else none); `u_field`: the subplot's field
+# The External Series (`manager.ui[:series]`, `studio_add_series!`) as `(label, x, y, errors)`, sorted by label, if
+# the plot shows the x variable and the vertical variable they were added for (else none); `u_field`: the subplot's
+# field. `errors`: the `(down, up)` of each point (`series_errors`), `nothing` without (or with a different count)
 function _shown_series(u_field = nothing)
     ui = get(manager.ui, :series, nothing)
-    out = Tuple{String, Vector{Float64}, Vector{Float64}}[]
+    out = Tuple{String, Vector{Float64}, Vector{Float64}, Union{Nothing, Vector{NTuple{2, Float64}}}}[]
     (isnothing(ui) && return out)
     (ui[:visible] === true && _valid_series_data(ui[:data]) && !isempty(ui[:data])) || return out
     vertical = _series_vertical(u_field)
@@ -1553,10 +1554,50 @@ function _shown_series(u_field = nothing)
     x_sel = haskey(manager.widgets, :x_axis) ? manager.widgets[:x_axis].selection[] : nothing
     (ui[:x_axis] === :none || ui[:x_axis] === x_sel) || return out
     (ui[:y_axis] === :none || ui[:y_axis] === vertical) || return out
+    all_errors = get(ui, :series_errors, nothing)
+    all_errors = _valid_series_errors(all_errors) ? all_errors : Dict{String, Any}()
     for (label, pts) in sort!(collect(ui[:data]); by = p -> string(first(p)))
-        push!(out, (string(label), Float64[p[1] for p in pts], Float64[p[2] for p in pts]))
+        errs = get(all_errors, string(label), nothing)
+        errs = isnothing(errs) || length(errs) != length(pts) ? nothing :
+               NTuple{2, Float64}[(Float64(e[1]), Float64(e[2])) for e in errs]
+        push!(out, (string(label), Float64[p[1] for p in pts], Float64[p[2] for p in pts], errs))
     end
     return out
+end
+
+# The look of the series `label` (style index `k`): its `series_styles` entry over the scope's options and the
+# methods' markers. Returns `(; lw, ls, marker, ms)`; `lw == 0`: no line, `marker === nothing`: no markers.
+function _series_look(label::AbstractString, k::Int)
+    ui, ui_app = manager.ui[:series], manager.ui[:plot_style]
+    own = get(get(ui, :series_styles, Dict{String, Any}()), label, nothing)
+    st = own isa AbstractDict && _valid_series_style(own) ? Dict{Symbol, Any}(Symbol(a) => b for (a, b) in own) :
+         Dict{Symbol, Any}()
+    style = get(st, :style, :auto)
+    lw = Float32(get(st, :line_width, ui[:line_width]))
+    ls = get(st, :line_style, ui[:line_style])
+    ms = Float32(get(st, :marker_size, ui[:marker_size]))
+    marker = if haskey(st, :marker)
+        _no_marker(st[:marker]) ? nothing : st[:marker]
+    else
+        m, on = _marker_and_size(ui_app, k)
+        on > 0 && !_no_marker(m) ? m : nothing
+    end
+    style === :lines && (marker = nothing)
+    style === :markers && (lw = 0.0f0)
+    style in (:markers, :markers_lines) && isnothing(marker) && (marker = :circle)   # (the style asks for markers)
+    ms > 0 || (marker = nothing)
+    return (; lw, ls, marker, ms)
+end
+
+# The points of a series that a log axis can draw (the others NaN: left out) and the error bars to draw: the indices
+# of the drawn points whose bar fits the axis too (on a log y axis the low end must be positive)
+function _series_on_axes(x, u, errs)
+    log_x, log_y = _axis_ui(:x_axis)[:log_scale] === true, _axis_ui(:y_axis)[:log_scale] === true
+    keep = [(!log_x || xi > 0) && (!log_y || ui > 0) for (xi, ui) in zip(x, u)]
+    xs, us = [k ? v : NaN for (k, v) in zip(keep, x)], [k ? v : NaN for (k, v) in zip(keep, u)]
+    bars = isnothing(errs) ? Int[] :
+           [i for i in eachindex(x) if keep[i] && (!log_y || u[i] - errs[i][1] > 0) && (errs[i][1] > 0 || errs[i][2] > 0)]
+    return xs, us, bars
 end
 
 # The colour / marker index of the `j`-th series: after the methods (or the lines) in the lists of `plot_style`
@@ -1586,21 +1627,24 @@ function plot_series!(ax::Axis, u_field)
     delete_plots_by_label!(ax, "External Series")
     ui_app, ui = manager.ui[:plot_style], get(manager.ui, :series, nothing)
     isnothing(ui) && return nothing
-    for (j, (label, x, u)) in enumerate(_shown_series(u_field))
+    for (j, (label, x, u, errs)) in enumerate(_shown_series(u_field))
         k = _series_style_index(j)
         color = _series_color(label, k)
-        mrk, ms = _marker_and_size(ui_app, k)
-        lw, ls = Float32(ui[:line_width]), ui[:line_style]
-        has_marker = ms > 0 && !_no_marker(mrk)
+        (; lw, ls, marker, ms) = _series_look(label, k)
+        xs, us, bars = _series_on_axes(x, u, errs)
+        if !isempty(bars)   # (vertical error bars, below the markers, in the series' colour)
+            eb = errorbars!(ax, x[bars], u[bars], [errs[i][1] for i in bars], [errs[i][2] for i in bars]; color,
+                            linewidth = lw > 0 ? lw : 1.5f0, whiskerwidth = max(ms, 6.0f0) * 0.8f0, label = "External Series")
+            translate!(eb, 0, 0, 49)
+        end
         # (a width of 0 draws no line at all, whatever the style: Cairo can't stroke a dashed line of width 0)
         p = if lw <= 0
-            has_marker || continue
-            scatter!(ax, x, u; color, marker = mrk, markersize = Float32(ui[:marker_size]), label = "External Series")
-        elseif has_marker
-            scatterlines!(ax, x, u; color, linewidth = lw, linestyle = ls, marker = mrk, markersize = Float32(ui[:marker_size]),
-                          label = "External Series")
+            isnothing(marker) && continue
+            scatter!(ax, xs, us; color, marker, markersize = ms, label = "External Series")
+        elseif !isnothing(marker)
+            scatterlines!(ax, xs, us; color, linewidth = lw, linestyle = ls, marker, markersize = ms, label = "External Series")
         else
-            lines!(ax, x, u; color, linewidth = lw, linestyle = ls, label = "External Series")
+            lines!(ax, xs, us; color, linewidth = lw, linestyle = ls, label = "External Series")
         end
         translate!(p, 0, 0, 50)   # (above a heatmap or filled contours; CairoMakie draws by z)
     end
@@ -1609,10 +1653,19 @@ end
 plot_series!(ax::Axis3, u_field) = nothing
 
 # The slices of a 1D subplot with the shown External Series added (for the axis limits); `field` is `:x` or `:y`
+# (on a log axis without the points it leaves out; with the ends of the drawn error bars)
 function _with_series(slices, field::Symbol)
     shown = _shown_series()
     isempty(shown) && return slices
-    return Any[collect(slices); [field === :x ? s[2] : s[3] for s in shown]]
+    extra = Any[]
+    for (_, x, u, errs) in shown
+        xs, us, bars = _series_on_axes(x, u, errs)
+        push!(extra, field === :x ? xs : us)
+        isempty(bars) && continue
+        push!(extra, field === :x ? x[bars] : [u[i] - errs[i][1] for i in bars])
+        push!(extra, field === :x ? x[bars] : [u[i] + errs[i][2] for i in bars])
+    end
+    return Any[collect(slices); extra]
 end
 
 
@@ -1754,13 +1807,14 @@ function _collect_legend_elements(ui_app::Dict)
     end
     # (the External Series, after the methods, if the plot shows them)
     ui = get(manager.ui, :series, nothing)
-    for (j, (label, _, _)) in enumerate(_shown_series())
+    for (j, (label, _, _, _)) in enumerate(_shown_series())
         k = _series_style_index(j)
         c = _series_color(label, k)
+        (; lw, ls, marker, ms) = _series_look(label, k)
         group = Any[]
-        ui[:line_width] > 0 && push!(group, Makie.LineElement(color = c, linewidth = Float32(ui[:line_width]), linestyle = ui[:line_style]))
-        mrk, ms = _marker_and_size(ui_app, k)
-        (ms > 0 && !_no_marker(mrk)) && push!(group, Makie.MarkerElement(color = c, marker = mrk, markersize = Float32(ui[:marker_size])))
+        lw > 0 && push!(group, Makie.LineElement(color = c, linewidth = lw, linestyle = ls))
+        isnothing(marker) || push!(group, Makie.MarkerElement(; color = c, marker, markersize = ms))
+        isempty(group) && continue   # (neither line nor markers: nothing is drawn)
         push!(plotted_objects, group)
         push!(labels_for_legend, label)
     end

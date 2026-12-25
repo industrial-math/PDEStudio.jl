@@ -285,11 +285,21 @@ function create_master_ui_dict()
     # variable (`x_axis`) and the vertical one (`y_axis`: the dependent field of a 1D plot, the y variable of a 2D
     # plot), set when the data is added: the series show while the plot shows those (`:none`: any). Their colours and
     # markers continue the methods' lists of `plot_style`, after the methods; `series_colors` gives a series its own
-    # colour (label => a colour, or the name of a method, whose colour it takes).
+    # colour (label => a colour, or the name of a method, whose colour it takes), `series_styles` its own look (label =>
+    # Dict(:style => :lines | :markers | :markers_lines, :marker, :marker_size, :line_style, :line_width), each optional:
+    # the scope's options below otherwise), `series_errors` its error bars (label => [(down, up), …], one per point,
+    # the lengths below and above the value). `csv_x`, `csv_y`, `csv_errors` (one column, or two: "low, high") and
+    # `csv_group` name the columns of a CSV with a header that Load / a drop reads (empty: the first two numbers).
     master[:series] = Dict{Symbol, Any}(
         :visible     => true,
         :data        => Dict{String, Any}(),
         :series_colors => Dict{String, Any}(),
+        :series_styles => Dict{String, Any}(),
+        :series_errors => Dict{String, Any}(),
+        :csv_x       => "",
+        :csv_y       => "",
+        :csv_errors  => "",
+        :csv_group   => "",
         :x_axis      => :none,
         :y_axis      => :none,
         :line_style  => :dash,
