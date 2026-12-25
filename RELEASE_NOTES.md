@@ -6,6 +6,11 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- New: 1D curves can be drawn transformed (relative change, its absolute value, difference, ratio to a method, …)
+  with `studio_option!(:y_axis_1d, :transform, …)` or *UI → Y Axis (1D)*; the runs are not changed. State CSV files
+  get two new rows (`UI, y_axis_1d, transform` and `transform_reference`); older PDEStudio versions ignore them and
+  draw the curves untransformed.
+
 ## 0.9.4 - 2026-12-09
 
 - An export while *Run Simulation* is pending is refused, and an export whose CSV can't be written or whose plots

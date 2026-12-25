@@ -575,7 +575,9 @@ What the studio shows, as data (the same as [`describe_studio`](@ref) prints): t
 configuration (solver, methods, swept parameters), the plot style and the variables on the axes, the comparison,
 the sliders, and per subplot its title, axis labels, shown limits (and 3D camera angles in degrees) and the range of
 the plotted values per method (`value_ranges`, by the keys of [`studio_data`](@ref); `labels`: the legend's name of
-each); with `set_compute!(false)` the runs that are missing (`missing_runs`). Use it to check
+each); with `set_compute!(false)` the runs that are missing (`missing_runs`); the display transform of the 1D curves
+(`transform`: `kind`, `reference`, whether the shown style `applied` it, its `label`, and `notes` on curves it can't
+draw). Use it to check
 the result of an action; [`studio_data`](@ref) gives the plotted
 numbers themselves.
 
@@ -607,12 +609,26 @@ function studio_state()
         axes = (x = _menu_value(:x_axis), y = _menu_value(:y_axis), z = _menu_value(:z_axis),
                 u = _menu_value(:u_axis), component = _menu_value(:component)),
         compare = (target = target, plots = copy(labels)),
+        transform = _transform_state(),
         missing_runs = copy(manager.missing_runs),   # (set_compute!(false): runs not stored, not computed)
         camera_locked = manager.camera_locked[],
         pending = [k for k in (:Simulation, :Layout, :Plot) if manager.flags[k][]],
         sliders = [_slider_state(key) for key in _shown_sliders()],
         plots = [_plot_state(i, ax) for (i, ax) in enumerate(_plot_axes())],
     )
+end
+
+# The display transform of the 1D curves (`y_axis_1d.transform`): the option's values, whether the shown plot applies
+# it (a 1D grid style), its label and what it can't draw (per curve key)
+function _transform_state()
+    ui = get(manager.ui, :y_axis_1d, Dict{Symbol, Any}())
+    kind, ref = get(ui, :transform, :none), get(ui, :transform_reference, :none)
+    tf = _curve_transform(manager.active_plot_type)
+    drawn = Set(k for c in values(manager.caches) for k in keys(c))
+    return (kind = kind, reference = ref, applied = !isnothing(tf),
+            label = isnothing(tf) ? "" : _transform_label("u", tf),
+            notes = isnothing(tf) ? Dict{Symbol, String}() :
+                    Dict{Symbol, String}(k => v for (k, v) in manager.transform_notes if k in drawn))
 end
 
 # The sliders the window shows: those with a choice to make (not a plot axis, not the compare target, more than one
@@ -686,6 +702,16 @@ function describe_studio(io::IO = stdout)
     println(io, "Plot: style $(s.style) ($(s.style_dim)D); x = $(a.x), y = $(a.y), z = $(a.z), u = $(a.u), component $(a.component)",
             s.compare.target === :none ? "" : "; compare $(s.compare.target): $(join(s.compare.plots, ", "))",
             s.camera_locked ? "; camera locked" : "")
+    tf = s.transform
+    if tf.kind !== :none
+        println(io, "Transform of the 1D curves (y_axis_1d.transform): $(repr(tf.kind))",
+                tf.kind === :ratio_to ? " to $(repr(tf.reference))" : "",
+                tf.applied ? ", drawn as $(tf.label) (u₀: the first value); the plotted numbers below are transformed, the data is not" :
+                             " (not applied: only 1D grid styles are transformed)")
+        for (m, note) in sort!(collect(tf.notes), by = first)
+            println(io, "  ", m, ": ", note)
+        end
+    end
     for p in s.plots
         lims = p.is_3d ? "x ∈ $(_fmt_lims(p.xlims)), y ∈ $(_fmt_lims(p.ylims)), z ∈ $(_fmt_lims(p.zlims)); " *
                          "azimuth $(p.azimuth)°, elevation $(p.elevation)°" :
@@ -1160,10 +1186,57 @@ function _statistics_hint(stat = nothing)
     offered = Set(o[2] for o in manager.widgets[:u_axis].options[])
     params = Symbol.(pd.active_param_keys)
     kept(k) = PDEStudioCore.get_kept_dims(k, sim.domain)
+    # (registered statistics the data lacks: why they aren't offered)
+    missing_hint = _missing_statistics_hint(sim, stat)
     # (a statistic that keeps no dimension needs a swept parameter to be plotted over)
     stats = sort!(Symbol[k for k in keys(sim.stats) if k !== :Solution && !(k in offered) && (isnothing(stat) || k === stat) &&
                          (!isempty(kept(k)) || !isempty(params))])
-    isempty(stats) && return ""
+    isempty(stats) && return missing_hint
+    isempty(missing_hint) || return _offered_hint(stats, sim, pd, kept, params) * "; " * missing_hint
+    return _offered_hint(stats, sim, pd, kept, params)
+end
+
+# The kind of a registered statistic by its `calc_stat` methods: `:data`, `:reference` (it takes the reference's
+# values) or `:none` (PDEStudioCore's own test where it has one)
+function _registered_stat_kind(name::Symbol)
+    isdefined(PDEStudioCore, :_stat_kind) && return PDEStudioCore._stat_kind(name)
+    calc = PDEStudioCore.calc_stat
+    return Base.invokelatest() do
+        !isempty(methods(calc, Tuple{Val{name}, Any, Any, PDEStudioCore.DomainInfo})) ? :data :
+        !isempty(methods(calc, Tuple{Val{name}, Any, Any, Any, PDEStudioCore.DomainInfo})) ? :reference : :none
+    end
+end
+
+# Why registered statistics the data `sim` lacks (only `stat`, if given) aren't offered as dependent fields: those that
+# compare with a reference need a configuration with one, those of the data alone a run that computes them
+function _missing_statistics_hint(sim, stat = nothing)
+    registered = Symbol[k for k in keys(get_stat_registry()) if k !== :Solution && !haskey(sim.stats, k) &&
+                                                                 (isnothing(stat) || k === stat)]
+    isempty(registered) && return ""
+    sort!(registered)
+    config = manager.active_config
+    has_ref = !isnothing(config) && !isnothing(config.reference)
+    kinds = Dict(k => _registered_stat_kind(k) for k in registered)
+    ref = filter(k -> kinds[k] === :reference, registered)
+    data = filter(k -> kinds[k] === :data, registered)
+    names(v) = _short(join(repr.(v), ", "), 120)
+    parts = String[]
+    isempty(ref) || push!(parts,
+        "$(names(ref)) $(length(ref) == 1 ? "is a registered statistic" : "are registered statistics") that " *
+        "compare$(length(ref) == 1 ? "s" : "") with the reference (reference layer), not in the data: " *
+        (has_ref ? "the runs were stored without them; set_compute!(true) and studio_press!(:run) evaluate them" :
+                   "the configuration has no reference, so they are never evaluated") *
+        " (a change of a stored statistic relative to its first value, e.g. the drift of :mass, is a display " *
+        "transform: studio_option!(:y_axis_1d, :transform, :abs_relative_change))")
+    isempty(data) || push!(parts,
+        "$(names(data)) $(length(data) == 1 ? "is" : "are") registered but not in the data: the runs were computed " *
+        "without $(length(data) == 1 ? "it" : "them"); set_compute!(true) and studio_press!(:run) compute " *
+        (length(data) == 1 ? "it" : "them"))
+    return join(parts, "; ")
+end
+
+# How to plot the statistics `stats` the data has but the dependent field doesn't offer with the current axes
+function _offered_hint(stats, sim, pd, kept, params)
     s1 = first(stats)
     axis = !isempty(kept(s1)) ? first(kept(s1)) : first(params)
     over(k) = join([isempty(kept(k)) ? String[] : ["over $(join(repr.(kept(k)), ", "))"];
@@ -1244,7 +1317,9 @@ _press!(name::Symbol) = (manager.widgets[_STUDIO_BUTTONS[name][1]].clicks[] += 1
 The options of the look (the *UI* tab), by scope: `:plot_style` (colours, colormap, line width, levels, …),
 `:labels` (title and axis labels), `:axis_general` (font sizes), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
 plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, limits, ticks, …), `:hud` and
-`:outliers_extrema`. Returns a copy; change them with [`studio_option!`](@ref).
+`:outliers_extrema`. `:y_axis_1d` also has `transform`, the display transform of the 1D curves (`:none`, `:abs`,
+`:change`, `:relative_change`, `:abs_relative_change`, `:diff`, `:ratio_to`; see `PDEStudio.CURVE_TRANSFORMS`), and
+`transform_reference`, the method of `:ratio_to`. Returns a copy; change them with [`studio_option!`](@ref).
 """
 function studio_options()
     return Dict{Symbol, Dict{Symbol, Any}}(s => deepcopy(manager.ui[s]) for s in UI_SCOPES if haskey(manager.ui, s) && s !== :export)
@@ -1267,7 +1342,9 @@ end
 Changes an option of the look, as the *UI* tab does (see [`studio_options`](@ref) for the scopes and keys), checked
 like the tab's input, and redraws: e.g. `studio_option!(:plot_style, :color_map, :plasma)`,
 `studio_option!(:y_axis_1d, :log_scale, true)` or `studio_option!(:labels, :title, "Advection")`. Returns the
-status line.
+status line. `studio_option!(:y_axis_1d, :transform, :abs_relative_change)` draws the 1D curves transformed (here
+`|u / u₀ − 1|`, `u₀` the first value), with the values that `studio_data`, `studio_rates` and `studio_export_data`
+report; the data is not changed.
 """
 function studio_option!(scope::Symbol, key::Symbol, value)
     _studio_window()
@@ -1283,6 +1360,11 @@ function studio_option!(scope::Symbol, key::Symbol, value)
     if key === :method_index
         n = length(manager.methods[])
         1 <= value <= max(n, 1) || throw(ArgumentError("method_index = $value: the studio draws $n method(s), give 1…$n"))
+    end
+    if key === :transform_reference && value !== :none
+        known = isnothing(manager.active_config) ? manager.methods[] : collect(keys(manager.active_config.methods))
+        value in known || throw(ArgumentError("transform_reference = $(repr(value)): not a method of the studio; methods: " *
+                                              join(repr.(sort(known)), ", ")))
     end
     failures = manager.render_failures
     key === :colors && !(value isa AbstractVector) && _valid_color(value) && (value = Any[value])   # (a list of one)
@@ -1399,7 +1481,11 @@ function studio_export_data(path::AbstractString; plot = :all)
     plots = plot === :all ? collect(1:n) : [plot]
     all(p -> p isa Integer && 1 <= p <= n, plots) || throw(ArgumentError("plot = $(repr(plot)): there are $n plot(s); use 1…$n or :all"))
     states = studio_state().plots
-    xname, uname = frontend_key(something(_menu_value(:x_axis), :x)), frontend_key(something(_menu_value(:u_axis), :u))
+    xname = frontend_key(something(_menu_value(:x_axis), :x))
+    # (a display transform: the values are those drawn, the column says which)
+    transformed = !isnothing(_curve_transform(manager.active_plot_type))
+    uname = _transform_label(frontend_key(something(_menu_value(:u_axis), :u)),
+                             _curve_transform(manager.active_plot_type))
     md = endswith(lowercase(path), ".md")
     io = IOBuffer()
     md || println(io, "plot,title,series,x,u,slope")
@@ -1417,6 +1503,7 @@ function studio_export_data(path::AbstractString; plot = :all)
             continue
         end
         println(io, "### ", isempty(title) ? "Plot $p" : title, "\n")
+        transformed && println(io, "Values: ", uname, " (display transform `y_axis_1d.transform`; the data is unchanged)\n")
         if !isempty(curves) && all(c -> c[2][1] == curves[1][2][1], curves)   # (shared x: one row per x)
             x = curves[1][2][1]
             println(io, "| $xname | ", join(("$(frontend_key(m)) | slope" for (m, _) in curves), " | "), " |")
