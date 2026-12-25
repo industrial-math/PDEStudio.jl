@@ -12,7 +12,7 @@ Bonito (served from a compute node); CairoMakie is used for exports.
 julia --project -e 'using Pkg; Pkg.test()'                 # full suite (needs the X display; the container has Xvfb on :99)
 julia --project=test -e 'using Pkg; Pkg.instantiate()'      # once
 julia -t 8 --project=test test/runtests.jl                  # same suite, faster to iterate
-PDESTUDIO_TEST_GROUP=editors julia --project=test test/runtests.jl   # one test group (helpers, plots-1, plots-2, editors, browser)
+PDESTUDIO_TEST_GROUP=editors julia --project=test test/runtests.jl   # one test group (helpers, plots-1, plots-2, editors, agent, browser)
 julia --project=docs docs/make.jl                           # docs (instantiate docs env first)
 pipx run aisignoff report --html docs/src/assets/aisignoff.html --with-source  # optional, before make.jl: the AI Signoff Report page (CI does it)
 (cd test/browser && npm ci)                                 # once: playwright-core for the browser tests
@@ -20,13 +20,22 @@ pipx run aisignoff report --html docs/src/assets/aisignoff.html --with-source  #
 
 The suite is compile-bound (~30 s per process for the first window, simulation and plot), so `runtests.jl` runs it
 as test groups in parallel child processes (`PDESTUDIO_TEST_JOBS`, default: CPU threads / free memory, at most the
-number of groups; `1` runs everything in one process). Each new `@testset` in the UI testset needs an
-`ingroup("<group>") &&` in front (keep the groups balanced); every UI group runs the shared setup first.
+number of groups; `1` runs everything in one process). Every top-level `@testset`, and each new `@testset` in the
+UI testset, needs an `ingroup("<group>") &&` in front (keep the groups balanced); every UI group runs the shared
+setup first. The `agent` group runs without a display: it doesn't load GLMakie and removes `DISPLAY` and
+`WAYLAND_DISPLAY` itself, also when it is started on its own with a display.
+
+CI (`.github/workflows/julia-ci.yml`, the organisation's `test-groups` input) runs **one job per test group** and
+Julia version, under `xvfb-run`, with the group in `PDESTUDIO_TEST_GROUP`; the check names end in the group. A new
+group goes into `TEST_GROUPS` in `runtests.jl` **and** into the workflow's `test-groups` list: a group missing from
+the list silently doesn't run in CI. Group names match `^[a-z0-9][a-z0-9._-]*$`. (The GitHub App can't push
+workflow files; a change of the list goes to the maintainer as a patch.)
 
 The suite ends with browser tests (`test/browser/`): the studio served with WGLMakie, driven in headless
 Chromium by `upload.js` (real clicks, file chooser, drops). They run when node, `test/browser/node_modules` and a
 Chromium (`chromium` on the PATH, `PDESTUDIO_CHROMIUM`, or Playwright's) are there, and are skipped otherwise;
-`PDESTUDIO_BROWSER_TESTS=true` (set in CI) makes them required, `false` skips them. Playwright's `evaluate` counts
+`PDESTUDIO_BROWSER_TESTS=true` makes them required, `false` skips them. CI doesn't run `npm ci` in `test/browser`,
+so its `browser` job skips them (one skipped test). Playwright's `evaluate` counts
 as a user gesture in the page, which matters for anything gated on user activation (file pickers).
 
 The window is invisible in the container. To check what a change looks like, export a
