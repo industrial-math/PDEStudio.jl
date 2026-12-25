@@ -68,6 +68,10 @@ end
 
 _is_log(ax, d) = ax isa Axis && (d == 1 ? ax.xscale[] : ax.yscale[]) === log10
 
+# The scale of axis direction `d` of `ax` and its inverse (zoom and pan move on the scale: log, symlog or linear)
+_axis_scale(ax, d) = ax isa Axis && d <= 2 ? (d == 1 ? ax.xscale[] : ax.yscale[]) : identity
+_scale_pair(ax, d) = (s = _axis_scale(ax, d); (s, Makie.inverse_transform(s)))
+
 function _check_view_limits(ax, lims)
     for (d, (lo, hi)) in enumerate(lims)
         (isfinite(lo) && isfinite(hi) && lo < hi) ||
@@ -176,7 +180,7 @@ end
 
 Zooms the plots in (`factor > 1`) or out (`factor < 1`): the shown range of each axis shrinks by `factor` around
 `center` (a tuple of data coordinates, one per axis direction) or around the middle of the current view. `dims`
-restricts the zoom to some axis directions (`:x`, `(:x, :y)`, …; log-scaled axes zoom on the log scale). Zooming a
+restricts the zoom to some axis directions (`:x`, `(:x, :y)`, …; log and symlog axes zoom on their scale). Zooming a
 3D plot narrows its limits, so what lies outside is cut off, as when zooming with the mouse. The view stays when the
 data updates (see [`studio_view!`](@ref)). Returns the new limits per subplot.
 
@@ -196,11 +200,11 @@ function studio_zoom!(factor::Real = 2; plot = :all, center = nothing, dims = :a
         lims = _view_limits(ax)
         for d in eachindex(lims)
             d in sel || continue
-            log = _is_log(ax, d)
-            lo, hi = log ? log10.(lims[d]) : lims[d]
-            c = isnothing(center) ? (lo + hi) / 2 : _center_coordinate(center, d, log)
+            fwd, inv = _scale_pair(ax, d)
+            lo, hi = fwd.(lims[d])
+            c = isnothing(center) ? (lo + hi) / 2 : fwd(_center_coordinate(center, d, _is_log(ax, d)))
             half = (hi - lo) / (2 * factor)
-            lims[d] = log ? (10^(c - half), 10^(c + half)) : (c - half, c + half)
+            lims[d] = (inv(c - half), inv(c + half))
         end
         ax => lims
     end
@@ -222,7 +226,7 @@ function _center_coordinate(center, d, log)
     d <= length(center) || throw(ArgumentError("center = $(repr(center)) has no coordinate for the $("xyz"[d]) axis"))
     c = Float64(center[d])
     log && c <= 0 && throw(ArgumentError("center: the $("xyz"[d]) axis has a log scale, the coordinate must be positive"))
-    return log ? log10(c) : c
+    return c
 end
 
 """
@@ -230,7 +234,7 @@ end
 
 Moves the shown part of the plots by fractions of the current view: `studio_pan!(0.25)` shows what lies a quarter
 of the view width to the right, `studio_pan!(0, -0.5)` half a view height further down (`dz` for 3D plots).
-Log-scaled axes move on the log scale. The view stays when the data updates (see [`studio_view!`](@ref)).
+Log and symlog axes move on their scale. The view stays when the data updates (see [`studio_view!`](@ref)).
 Returns the new limits per subplot.
 """
 function studio_pan!(dx::Real, dy::Real = 0, dz::Real = 0; plot = :all)
@@ -242,10 +246,10 @@ function studio_pan!(dx::Real, dy::Real = 0, dz::Real = 0; plot = :all)
         lims = _view_limits(ax)
         for d in eachindex(lims)
             shift[d] == 0 && continue
-            log = _is_log(ax, d)
-            lo, hi = log ? log10.(lims[d]) : lims[d]
+            fwd, inv = _scale_pair(ax, d)
+            lo, hi = fwd.(lims[d])
             step = shift[d] * (hi - lo)
-            lims[d] = log ? (10^(lo + step), 10^(hi + step)) : (lo + step, hi + step)
+            lims[d] = (inv(lo + step), inv(hi + step))
         end
         ax => lims
     end
@@ -322,7 +326,16 @@ function _axis_view(i, ax)
                 azimuth = round(mod(rad2deg(ax.azimuth[]), 360.0), digits = 2),
                 elevation = round(rad2deg(ax.elevation[]), digits = 2))
     end
-    return (plot = i, xlims = lims[1], ylims = lims[2])
+    return (plot = i, xlims = lims[1], ylims = lims[2], scales = (x = _scale_state(ax.xscale[], :x_axis), y = _scale_state(ax.yscale[], :y_axis)))
+end
+
+# The scale an axis draws with: `kind` (`:linear`, `:log`, `:symlog`), the linear range of a symlog scale
+# (`linthresh`, else `nothing`) and the floor of a log scale (`floor`: values at or below it are drawn at it, else
+# `nothing`)
+function _scale_state(scale, axis::Symbol)
+    kind = scale === log10 ? :log : scale isa Makie.Symlog10 ? :symlog : :linear
+    f = kind === :log ? _log_floor(_axis_ui(axis)) : 0.0
+    return (kind = kind, linthresh = _scale_linthresh(scale), floor = f > 0 ? f : nothing)
 end
 
 # --- looking at the window -------------------------------------------------------------------------------------
@@ -735,6 +748,13 @@ function describe_studio(io::IO = stdout)
                          "azimuth $(p.azimuth)°, elevation $(p.elevation)°" :
                          "x ∈ $(_fmt_lims(p.xlims)), y ∈ $(_fmt_lims(p.ylims))"
         println(io, "  plot $(p.plot): \"$(p.title)\" [$(p.xlabel) | $(p.ylabel)$(p.is_3d ? " | " * p.zlabel : "")] $lims")
+        if !p.is_3d
+            for (a, sc) in pairs(p.scales)
+                sc.kind === :symlog && println(io, "    $a axis: symlog, linear for |$a| ≤ $(_fmt_value(sc.linthresh)), logarithmic beyond")
+                isnothing(sc.floor) || println(io, "    $a axis: log, values ≤ $(_fmt_value(sc.floor)) are drawn at the floor ",
+                                               "(dotted line; `log_floor`), they are not data at the floor")
+            end
+        end
         for (m, r) in sort!(collect(p.value_ranges), by = first)
             println(io, "    ", _curve_name(m, p.labels), ": values ", isnothing(r) ? "none" : _fmt_lims(r))
         end
@@ -1340,7 +1360,11 @@ installed font such as `"Liberation Serif"`, or the path of a font file; an unkn
 plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, limits, ticks, …), `:hud` and
 `:outliers_extrema`. `:y_axis_1d` also has `transform`, the display transform of the 1D curves (`:none`, `:abs`,
 `:change`, `:relative_change`, `:abs_relative_change`, `:diff`, `:ratio_to`; see `PDEStudio.CURVE_TRANSFORMS`), and
-`transform_reference`, the method of `:ratio_to`. Returns a copy; change them with [`studio_option!`](@ref).
+`transform_reference`, the method of `:ratio_to`. The axes of 1D plots (`:x_axis_1d`, `:y_axis_1d`) also take values
+that a log scale can't draw: `log_floor` (a number > 0; 0: none) draws the values at or below it at the floor of a
+log axis, marked by a dotted line and a tick label `≤ floor`, and `symlog` (true: instead of `log_scale`) a scale
+linear for `|v| ≤ linthresh` and logarithmic beyond (`linthresh` 0: the decade of the smallest magnitude drawn that
+isn't zero). Returns a copy; change them with [`studio_option!`](@ref).
 """
 function studio_options()
     return Dict{Symbol, Dict{Symbol, Any}}(s => deepcopy(manager.ui[s]) for s in UI_SCOPES if haskey(manager.ui, s) && s !== :export)
@@ -1365,7 +1389,9 @@ like the tab's input, and redraws: e.g. `studio_option!(:plot_style, :color_map,
 `studio_option!(:y_axis_1d, :log_scale, true)` or `studio_option!(:labels, :title, "Advection")`. Returns the
 status line. `studio_option!(:y_axis_1d, :transform, :abs_relative_change)` draws the 1D curves transformed (here
 `|u / u₀ − 1|`, `u₀` the first value), with the values that `studio_data`, `studio_rates` and `studio_export_data`
-report; the data is not changed.
+report; the data is not changed. `studio_option!(:y_axis_1d, :log_floor, 1e-16)` draws the zeros of a log axis at
+1e-16 (an exactly conserved quantity stays visible), `studio_option!(:y_axis_1d, :symlog, true)` switches to a symlog
+scale (and `log_scale` off; switching `log_scale` on switches `symlog` off).
 """
 function studio_option!(scope::Symbol, key::Symbol, value)
     _studio_window()
@@ -1457,7 +1483,8 @@ end
 The local slopes of the curves of 1D subplot `plot` on log-log axes, per method (or line, see *Lines*): entry `k` is
 `Δlog u / Δlog x` between the `k`-th and the `k+1`-th point in the order of `x`. For an error over a swept grid size
 `N` the observed order of convergence is `-slope`; over a step size `h` it is the slope. Pairs with a value or
-coordinate that isn't positive and finite give `NaN`. [`describe_studio`](@ref) lists them when the x axis is a swept
+coordinate that isn't positive and finite give `NaN`, as do points drawn at the floor of a log axis (`log_floor`).
+[`describe_studio`](@ref) lists them when the x axis is a swept
 parameter; [`studio_export_data`](@ref) writes them with the plotted numbers. The keys are those of
 [`studio_data`](@ref) (with *Lines*: `Symbol("method##k")`), whose `labels` give the legend's name of each.
 """
@@ -1466,9 +1493,16 @@ function studio_rates(plot::Integer = 1)
     for (m, c) in studio_data(plot).methods
         xu = _curve_points(c)
         isnothing(xu) && continue
-        out[m] = _loglog_slopes(xu...)
+        out[m] = _loglog_slopes(_off_floor(xu...)...)
     end
     return out
+end
+
+# The points of a curve with the values drawn at the floor of a log axis (`log_floor`) as NaN: they are not data
+function _off_floor(x, u)
+    fx, fy = _log_floor(_axis_ui(:x_axis)), _log_floor(_axis_ui(:y_axis))
+    off(v, f) = f > 0 ? [a <= f ? NaN : a for a in v] : v
+    return off(x, fx), off(u, fy)
 end
 
 # The points of a 1D curve `(x, u)` sorted by x, or `nothing` for other data
@@ -1518,25 +1552,28 @@ function studio_export_data(path::AbstractString; plot = :all)
                        by = c -> something(_style_index(c[1]), typemax(Int)))
         title = states[p].title
         if !md
-            for (m, (x, u)) in curves, (k, s) in enumerate([NaN; _loglog_slopes(x, u)])
+            for (m, (x, u)) in curves, (k, s) in enumerate([NaN; _loglog_slopes(_off_floor(x, u)...)])
                 println(io, p, ",", _csv_field(title), ",", _csv_field(frontend_key(m)), ",", x[k], ",", u[k], ",", s)
             end
             continue
         end
         println(io, "### ", isempty(title) ? "Plot $p" : title, "\n")
         transformed && println(io, "Values: ", uname, " (display transform `y_axis_1d.transform`; the data is unchanged)\n")
+        yfloor = _log_floor(_axis_ui(:y_axis))
+        yfloor > 0 && println(io, "Values ≤ ", _md_num(yfloor), " are drawn at the floor of the log axis (`y_axis_1d.log_floor`) and ",
+                              "listed as ", _md_num(yfloor), "; they have no slope\n")
         if !isempty(curves) && all(c -> c[2][1] == curves[1][2][1], curves)   # (shared x: one row per x)
             x = curves[1][2][1]
             println(io, "| $xname | ", join(("$(frontend_key(m)) | slope" for (m, _) in curves), " | "), " |")
             println(io, "|", repeat("---|", 1 + 2 * length(curves)))
-            slopes = [[NaN; _loglog_slopes(xu...)] for (_, xu) in curves]
+            slopes = [[NaN; _loglog_slopes(_off_floor(xu...)...)] for (_, xu) in curves]
             for k in eachindex(x)
                 cells = [string(_md_num(xu[2][k]), " | ", k == 1 ? "" : _md_num(slopes[j][k])) for (j, (_, xu)) in enumerate(curves)]
                 println(io, "| ", _md_num(x[k]), " | ", join(cells, " | "), " |")
             end
         else
             println(io, "| series | $xname | $uname | slope |\n|---|---|---|---|")
-            for (m, (x, u)) in curves, (k, s) in enumerate([NaN; _loglog_slopes(x, u)])
+            for (m, (x, u)) in curves, (k, s) in enumerate([NaN; _loglog_slopes(_off_floor(x, u)...)])
                 println(io, "| ", frontend_key(m), " | ", _md_num(x[k]), " | ", _md_num(u[k]), " | ", k == 1 ? "" : _md_num(s), " |")
             end
         end
@@ -1754,8 +1791,16 @@ function _draw_insets!(plot_layout, axes)
                   xticklabelsize = 0.75 * ax.xticklabelsize[], yticklabelsize = 0.75 * ax.yticklabelsize[],
                   xticklabelfont = ax.xticklabelfont[], yticklabelfont = ax.yticklabelfont[],
                   xscale = ax.xscale[], yscale = ax.yscale[], alignmode = Mixed(left = 12, right = 12, top = 12, bottom = 12))
-        ax.xscale[] === log10 || (ia.xticks = WilkinsonTicks(3, k_min = 2))   # (a small axis: few ticks)
-        ax.yscale[] === log10 || (ia.yticks = WilkinsonTicks(3, k_min = 2))
+        # (a small axis: few ticks; a symlog axis the main axis's kind of ticks and labels, a floor its line)
+        for (scale, ticks, format, horizontal) in ((ax.xscale[], :xticks, :xtickformat, true), (ax.yscale[], :yticks, :ytickformat, false))
+            if scale isa Makie.Symlog10
+                setproperty!(ia, ticks, _SymlogTicks(ia.layoutobservables.computedbbox, horizontal, 4, 0.75 * ax.xticklabelsize[]))
+                setproperty!(ia, format, _symlog_labels)
+            elseif scale !== log10
+                setproperty!(ia, ticks, WilkinsonTicks(3, k_min = 2))
+            end
+        end
+        _plot_log_floor!(ia)
         for cache in values(get(manager.caches, s.plot, Dict()))
             cache isa EulerianPlotCache || continue
             for (key, prim) in cache.primitives

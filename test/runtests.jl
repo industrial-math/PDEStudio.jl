@@ -5847,11 +5847,241 @@ ingroup("agent") && @testset "3D axis labels and colourbar gap (headless)" begin
     reset_plotter!()
 end
 
-ingroup("agent") && @testset "External Series: style and error bars per series, CSV columns by name (headless)" begin
+ingroup("agent") && @testset "Log axes with zeros: floor and symlog scale (R4, headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
     set_figure_path!(mktempdir())
     reset_plotter!()
+    # The mass drift of the R3 tests: M(t) = M(0)(1 + a t²); its relative change is 0 at t = 0, and 0 everywhere for
+    # `:conserved`
+    src = mktempdir()
+    write(joinpath(src, "lz_solver.jl"), """
+        function lz_solver(p)
+            N, a = p[:N], p[:a]
+            x = collect(range(0.0, step = 2π / N, length = N))
+            t = collect(range(0.0, 1.0, length = 11))
+            u = [SVector{1, Float64}((sin(xi) + 2) * (1 + a * tj^2)) for xi in x, tj in t]
+            return create_sim_data(x, u, t, p; time_dim = :t, dims = :x)
+        end
+        """)
+    write(joinpath(src, "lz_cfg.jl"), """
+        include("lz_solver.jl")
+        SimulationConfig(create_param_dict(:N => 32, :sim_func_name => :lz_solver),
+                         create_method_dict(:small => create_param_dict(:a => 1e-6), :large => create_param_dict(:a => 1e-3),
+                                            :conserved => create_param_dict(:a => 0.0)),
+                         [:small, :large, :conserved]; sources = [@__FILE__, joinpath(@__DIR__, "lz_solver.jl")])
+        """)
+    Base.include(Main, joinpath(src, "lz_solver.jl"))
+    set_stat_preset!("hyperbolic")
+    PDEStudio.load_config_file!(joinpath(src, "lz_cfg.jl"))
+    launch_plotter(manager.active_config; style = :scatter_lines)
+    studio_set!(:x_axis => :t, :u_axis => :mass)
+    studio_option!(:y_axis_1d, :transform, :abs_relative_change)
+    tdata(m) = studio_data(1).methods[m]
+    ax() = first(PDEStudio._plot_axes())
+    ylims() = (l = ax().finallimits[]; (l.origin[2], l.origin[2] + l.widths[2]))
+    floor_lines(a = ax()) = [p for p in a.scene.plots if haskey(p, :label) && p.label[] == "Log Floor"]
+    datafiles() = Dict(f => read(f) for (root, _, fs) in walkdir(get_save_path()) for f in joinpath.(root, fs) if endswith(f, ".jld2"))
+    stored = datafiles()
+    @test !isempty(stored)
+    @test all(manager.ui[s][k] == v for s in (:x_axis_1d, :y_axis_1d) for (k, v) in (:symlog => false, :linthresh => 0.0, :log_floor => 0.0))
+
+    @testset "floor: the values at or below it are drawn at it, marked as the floor" begin
+        studio_option!(:y_axis_1d, :log_scale, true)
+        @test isnan(tdata(:large).u[1]) && !any(isfinite, tdata(:conserved).u)   # (without a floor: left out, as before)
+        @test isempty(floor_lines())
+        studio_option!(:y_axis_1d, :log_floor, 1e-12)
+        @test ax().yscale[] === log10
+        @test all(==(1e-12), tdata(:conserved).u)                         # exactly conserved: on the floor
+        @test tdata(:large).u[1] == 1e-12 && isapprox(tdata(:large).u[end], 1e-3; rtol = 1e-6)
+        legend = last(PDEStudio._collect_legend_elements(manager.ui[:plot_style]))
+        @test "conserved" in legend
+        lo, hi = ylims()
+        @test lo < 1e-12 < 1e-3 < hi && lo > 1e-13
+        # the floor is a dotted line and a tick labelled `≤ floor`
+        @test length(floor_lines()) == 1
+        ticks = Makie.get_tickvalues(ax().yticks[], log10, lo, hi)
+        @test first(ticks) == 1e-12 && all(>(1e-12), ticks[2:end]) && issorted(ticks)
+        labels = ax().ytickformat[](ticks)
+        @test startswith(string(labels[1] isa Makie.RichText ? labels[1].children[1] : labels[1]), "≤")
+        @test !any(l -> occursin("≤", string(l isa Makie.RichText ? l.children[1] : l)), labels[2:end])
+        # what is drawn is reported, and the floor is not taken for data
+        sc = studio_state().plots[1].scales
+        @test sc.y.kind === :log && sc.y.floor == 1e-12 && sc.x.kind === :linear && isnothing(sc.x.floor)
+        @test occursin("y axis: log, values ≤ 1e-12 are drawn at the floor", sprint(describe_studio))
+        r = studio_rates(1)
+        @test isnan(r[:large][1]) && all(isnan, r[:conserved]) && isapprox(r[:large][end], 2.0; atol = 0.1)
+        md = read(studio_export_data(joinpath(mktempdir(), "floor.md")), String)
+        @test occursin("are drawn at the floor of the log axis (`y_axis_1d.log_floor`)", md)
+        csv = readlines(studio_export_data(joinpath(mktempdir(), "floor.csv")))
+        @test parse(Float64, split(only(filter(l -> startswith(l, "1,,conserved,0.0,"), csv)), ",")[5]) == 1e-12
+        # a floor above some values: those are drawn at it too
+        studio_option!(:y_axis_1d, :log_floor, 1e-7)
+        @test tdata(:small).u[2] == 1e-7 && isapprox(tdata(:small).u[end], 1e-6; rtol = 1e-6)
+        # External Series on the axis: at the floor as well (zeros and negative values)
+        studio_add_series!("paper", [0.0, 0.5, 1.0], [0.0, -1.0, 5e-4]; color = :black)
+        s = only(p for p in ax().scene.plots if haskey(p, :label) && p.label[] == "External Series")
+        @test [p[2] for p in s[1][]] ≈ [1e-7, 1e-7, 5e-4]
+        studio_clear_series!()
+        # the floor is an option of log axes only
+        studio_option!(:y_axis_1d, :log_scale, false)
+        @test isempty(floor_lines()) && tdata(:conserved).u == zeros(11) && ax().yscale[] === identity
+        studio_option!(:y_axis_1d, :log_scale, true)
+        studio_option!(:y_axis_1d, :log_floor, 0.0)
+        @test isnan(tdata(:large).u[1]) && isempty(floor_lines())
+        # on the x axis: the first time (0) at the floor, with a vertical line
+        studio_option!(:x_axis_1d, :log_scale, true)
+        studio_option!(:x_axis_1d, :log_floor, 0.05)
+        @test ax().xscale[] === log10 && tdata(:large).x[1] == 0.05 && length(floor_lines()) == 1
+        @test studio_state().plots[1].scales.x.floor == 0.05
+        studio_option!(:x_axis_1d, :log_floor, 0.0); studio_option!(:x_axis_1d, :log_scale, false)
+        @test tdata(:large).x[1] == 0.0
+    end
+
+    @testset "symlog: linear around zero, logarithmic beyond" begin
+        studio_option!(:y_axis_1d, :symlog, true)
+        @test manager.ui[:y_axis_1d][:log_scale] === false        # (one or the other)
+        s = ax().yscale[]
+        @test s isa Makie.Symlog10
+        # the automatic linear range: the decade of the smallest magnitude drawn that isn't zero (1e-8 at t = 0.1)
+        @test s.upper ≈ 1e-9 || s.upper ≈ 1e-8
+        @test tdata(:conserved).u == zeros(11) && tdata(:large).u[1] == 0.0  # (every value drawn as it is)
+        lo, hi = ylims()
+        @test lo < 0 < 1e-3 < hi
+        ticks = Makie.get_tickvalues(ax().yticks[], s, lo, hi)
+        @test 0.0 in ticks && all(t -> t == 0 || isapprox(log10(abs(t)), round(log10(abs(t))); atol = 1e-9), ticks)
+        @test ax().ytickformat[]([0.0, 1e-6, -1e-6])[1] == "0"
+        sc = studio_state().plots[1].scales.y
+        @test sc.kind === :symlog && sc.linthresh == s.upper && isnothing(sc.floor)
+        @test occursin("y axis: symlog, linear for |y| ≤", sprint(describe_studio))
+        studio_option!(:y_axis_1d, :linthresh, 1e-10)
+        @test ax().yscale[].upper == 1e-10 && studio_state().plots[1].scales.y.linthresh == 1e-10
+        # zoom and pan move on the scale; the limits are those of the data coordinates
+        before = ylims()
+        studio_zoom!(2; dims = :y)
+        s = ax().yscale[]
+        a, b = s.(before); c, d = s.(ylims())
+        @test isapprox(d - c, (b - a) / 2; rtol = 1e-3) && isapprox((c + d) / 2, (a + b) / 2; atol = 1e-3 * (b - a))
+        studio_pan!(0, 0.5)
+        e, f = s.(ylims())
+        @test isapprox(e - c, (d - c) / 2; rtol = 1e-3)
+        studio_reset_view!()
+        # manual limits and a reversed axis
+        studio_option!(:y_axis_1d, :lims, [-1e-6, 1e-2])
+        @test all(isapprox.(ylims(), (-1e-6, 1e-2); rtol = 1e-6))
+        studio_option!(:y_axis_1d, :reversed, true)
+        @test ax().yreversed[] && ax().yscale[] isa Makie.Symlog10
+        studio_option!(:y_axis_1d, :reversed, false)
+        studio_option!(:y_axis_1d, :lims, Any[])
+        # a signed curve (the relative change; a series below zero) on both sides
+        studio_option!(:y_axis_1d, :transform, :relative_change)
+        studio_add_series!("below", [0.2, 0.6], [-2e-4, -1e-5]; color = :black)
+        lo, hi = ylims()
+        @test lo < -1e-5 && hi > 1e-3
+        studio_clear_series!()
+        studio_option!(:y_axis_1d, :transform, :abs_relative_change)
+        # an inset gets the scale and its ticks
+        studio_inset!((0.0, 0.3), (-1e-9, 1e-4))
+        ia = only(only(values(manager.inset_axes)))
+        @test ia.yscale[] isa Makie.Symlog10 && ia.yticks[] isa PDEStudio._SymlogTicks
+        studio_clear_insets!()
+        # the x axis takes it too (t from 0)
+        studio_option!(:x_axis_1d, :symlog, true)
+        @test ax().xscale[] isa Makie.Symlog10 && studio_state().plots[1].scales.x.kind === :symlog
+        studio_option!(:x_axis_1d, :symlog, false)
+        @test ax().xscale[] === identity
+        # switching log_scale on switches symlog off; an inset with a floor shows the floor line
+        studio_option!(:y_axis_1d, :log_scale, true)
+        @test manager.ui[:y_axis_1d][:symlog] === false && ax().yscale[] === log10
+        studio_option!(:y_axis_1d, :log_floor, 1e-12)
+        studio_inset!((0.0, 0.3), (1e-13, 1e-4))
+        @test length(floor_lines(only(only(values(manager.inset_axes))))) == 1
+        studio_clear_insets!()
+        @test !isempty(studio_export("lz_png"; formats = [:png]))
+        studio_option!(:y_axis_1d, :log_floor, 0.0); studio_option!(:y_axis_1d, :linthresh, 0.0)
+        studio_option!(:y_axis_1d, :log_scale, false)
+    end
+
+    @testset "invalid values are refused" begin
+        @test_throws ArgumentError studio_option!(:y_axis_1d, :log_floor, -1.0)
+        @test_throws ArgumentError studio_option!(:y_axis_1d, :log_floor, Inf)
+        @test_throws ArgumentError studio_option!(:y_axis_1d, :linthresh, -1e-3)
+        @test_throws ArgumentError studio_option!(:y_axis_1d, :linthresh, "auto")
+        @test_throws ArgumentError studio_option!(:y_axis_1d, :symlog, 1)
+        @test_throws ArgumentError studio_option!(:x_axis_nd, :symlog, true)   # (1D axes only)
+        @test manager.ui[:y_axis_1d][:log_floor] == 0.0 && manager.ui[:y_axis_1d][:symlog] === false
+    end
+
+    @testset "the window: UI → Y Axis (1D) toggles symlog, typing sets the floor" begin
+        show_tab!(:ui)
+        show_editor_page!(:ui, :y_axis_1d)
+        row(k) = findfirst(==(k), manager.editor_row_keys)
+        @test all(!isnothing, row.((:symlog, :linthresh, :log_floor, :log_scale)))
+        btn = manager.widgets[Symbol("editor_row_", row(:symlog), "_button")]
+        btn.clicks[] += 1
+        @test manager.ui[:y_axis_1d][:symlog] === true && ax().yscale[] isa Makie.Symlog10
+        manager.widgets[Symbol("editor_row_", row(:linthresh), "_text")].stored_string[] = "1e-10"
+        @test manager.ui[:y_axis_1d][:linthresh] == 1e-10 && ax().yscale[].upper == 1e-10
+        manager.widgets[Symbol("editor_row_", row(:log_scale), "_button")].clicks[] += 1
+        @test manager.ui[:y_axis_1d][:log_scale] === true && manager.ui[:y_axis_1d][:symlog] === false
+        manager.widgets[Symbol("editor_row_", row(:log_floor), "_text")].stored_string[] = "1e-12"
+        @test manager.ui[:y_axis_1d][:log_floor] == 1e-12 && all(==(1e-12), tdata(:conserved).u)
+        manager.widgets[Symbol("editor_row_", row(:log_floor), "_text")].stored_string[] = "-3"   # refused
+        @test manager.ui[:y_axis_1d][:log_floor] == 1e-12
+        show_editor_page!(:ui, :x_axis_1d)
+        @test !isnothing(findfirst(==(:symlog), manager.editor_row_keys))
+    end
+
+    @testset "the state CSV reproduces the plot; files without the keys load unchanged" begin
+        for (opts, check) in (((:log_scale => true, :symlog => false, :log_floor => 1e-12), () -> ax().yscale[] === log10),
+                              ((:symlog => true, :linthresh => 1e-10), () -> ax().yscale[] == Makie.Symlog10(1e-10)))
+            studio_option!(:y_axis_1d, :log_floor, 0.0); studio_option!(:y_axis_1d, :linthresh, 0.0)
+            for (k, v) in opts; studio_option!(:y_axis_1d, k, v); end
+            csv1 = only(filter(endswith(".csv"), studio_export("lz1")))
+            for (k, v) in opts
+                @test occursin("UI,y_axis_1d,$k,$(v isa Bool ? v : repr(v))", read(csv1, String))
+            end
+            d1 = read(studio_export_data(joinpath(mktempdir(), "lz1.csv")), String)
+            u1 = copy(tdata(:conserved).u)
+            set_plot_preset!()
+            @test manager.ui[:y_axis_1d][:symlog] === false && manager.ui[:y_axis_1d][:log_floor] == 0.0
+            PDEStudio.load_and_apply_csv!(csv1)
+            studio_press!(:run)
+            @test check() && isequal(tdata(:conserved).u, u1)
+            csv2 = only(filter(endswith(".csv"), studio_export("lz2")))
+            rows(f) = sort(filter(l -> startswith(l, "UI,") || startswith(l, "Scene,"), readlines(f)))
+            @test rows(csv1) == rows(csv2)
+            @test read(studio_export_data(joinpath(mktempdir(), "lz2.csv")), String) == d1
+        end
+        # an export of an earlier version (no rows of the new keys) draws as before: log, zeros left out
+        studio_option!(:y_axis_1d, :log_scale, true); studio_option!(:y_axis_1d, :log_floor, 0.0)
+        csv1 = only(filter(endswith(".csv"), studio_export("lz_old")))
+        old = joinpath(dirname(csv1), "lz_old_version.csv")
+        write(old, join(filter(l -> !occursin(r"^UI,[xy]_axis_1d,(symlog|linthresh|log_floor),", l), readlines(csv1)), "\n") * "\n")
+        @test !occursin("symlog", read(old, String)) && !occursin("log_floor", read(old, String))
+        studio_option!(:y_axis_1d, :symlog, true); studio_option!(:x_axis_1d, :log_floor, 0.5)   # (replaced by the export)
+        PDEStudio.load_and_apply_csv!(old)
+        studio_press!(:run)
+        @test manager.ui[:y_axis_1d][:symlog] === false && manager.ui[:y_axis_1d][:log_scale] === true
+        @test manager.ui[:x_axis_1d][:log_floor] == 0.0 && manager.ui[:y_axis_1d][:log_floor] == 0.0
+        @test ax().yscale[] === log10 && !any(isfinite, tdata(:conserved).u) && isnan(tdata(:large).u[1])
+        # looks keep the options, and an older look without them applies as before
+        studio_option!(:y_axis_1d, :log_floor, 1e-12)
+        save_plot_preset("lz_look")
+        studio_option!(:y_axis_1d, :log_floor, 0.0)
+        set_plot_preset!(:lz_look)
+        @test manager.ui[:y_axis_1d][:log_floor] == 1e-12
+        look = joinpath(preset_dir(), "lz_look.csv")
+        write(look, join(filter(l -> !occursin(r"symlog|linthresh|log_floor", l), readlines(look)), "\n") * "\n")
+        set_plot_preset!()
+        set_plot_preset!(:lz_look)
+        @test manager.ui[:y_axis_1d][:log_floor] == 0.0 && manager.ui[:y_axis_1d][:log_scale] === true
+        @test datafiles() == stored
+    end
+    reset_plotter!(); reset_manager!()   # (the loaded lz_cfg configuration would stay bound for the next testset)
+end
+
+ingroup("agent") && @testset "External Series: style and error bars per series, CSV columns by name (headless)" begin
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     launch_plotter(test_advection_1d())
     studio_set!(:x_axis => :x, :u_axis => :Solution)
