@@ -3134,11 +3134,19 @@ they were afterwards, also after an error. The studio then shows the CSV's confi
 """
 function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString; kwargs...)
     _studio_window()
+    file = abspath(csv)
+    (endswith(lowercase(file), ".csv") && isfile(file)) ||
+        throw(ArgumentError("a panel is a state CSV of the studio: $(repr(csv)) is no such file"))
+    # (a CSV of only a look would draw the configuration bound before: a panel names its own configuration)
+    parsed = first(_read_csv(file))
+    (haskey(parsed, "Simulation") || !isnothing(_csv_opened_runs(parsed))) ||
+        throw(ArgumentError("$(basename(file)) holds no configuration (no `Simulation` rows, no stored runs): " *
+                            "a panel is a state CSV the studio exported"))
     compute, conv = _compute_setting(), _conversion_cache_on()
     try
         _set_compute_setting!(false)
         conv && enable_cache!(false)
-        set_sim_config!(abspath(csv))
+        set_sim_config!(file)
         studio_press!(:run)
         return _render_panel!(fig, target; kwargs...)
     finally
