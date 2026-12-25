@@ -732,6 +732,16 @@ function describe_studio(io::IO = stdout)
                         "studio_option!(:plot_style, :method_index, i) shows " *
                         join(("$i = $m" for (i, m) in enumerate(order)), ", ") * ")")
         end
+        # (particle pictures: the categories in the legend, the clip of the 3D particles)
+        cats = studio_categories(p.plot)
+        isempty(cats) || println(io, "    categories (legend): ", join(("$(_md_num(v)) = $l" for (v, l) in cats), ", "))
+    end
+    ui = manager.ui[:plot_style]
+    if _base_style(s.style) === :scatter_3d && manager.mode[] === :lagrangian && _clip_on(ui)
+        println(io, "  clip (studio_clip!): ", ui[:clip_thickness] > 0 ?
+                    "the slab |$(ui[:clip_axis]) - $(ui[:clip_value])| ≤ $(ui[:clip_thickness] / 2)" :
+                    "$(ui[:clip_axis]) $(ui[:clip_side] === :above ? "≥" : "≤") $(ui[:clip_value])",
+                "; the plot shows the particles kept")
     end
     println(io, "Controls (studio_set! / studio_press!):")
     for c in studio_controls()
@@ -1371,9 +1381,72 @@ function studio_option!(scope::Symbol, key::Symbol, value)
     key === :more_insets && (value = Any[Tuple(e) for e in value])   # (shown and saved as a plain list of tuples)
     # (a list option takes a tuple as its list; a colour tuple such as (:red, 0.5) stays one colour)
     target[key] = value isa Tuple && default isa AbstractVector && !(key in _COLOR_UI_KEYS) ? collect(Any, value) : value
+    manager.category_refusal = ""
     _after_editor_change!(:ui, scope, key, target)
+    if key === :categorical && value === true && !isempty(manager.category_refusal)
+        # (too many values for categories: refused, the option stays off)
+        reason = manager.category_refusal
+        target[key] = false
+        _after_editor_change!(:ui, scope, key, target)
+        _status!("Categorical colours refused: $reason.", :error)
+        throw(ArgumentError("plot_style.categorical = true refused: $reason (see `MAX_CATEGORIES`)"))
+    end
     # (a drawing that failed reports itself in the status line: keep that)
     manager.render_failures == failures && _status!(_change_message(:ui, scope, key, target), :ok)
+    return _status_text()
+end
+
+"""
+    studio_clip!(axis, value; side = :below, thickness = 0) -> String
+
+Clips the 3D particle plot (`particles_3d`): only the particles on one side of the plane `axis = value` are drawn,
+`side = :below` (`axis ≤ value`) or `:above` (`axis ≥ value`); with `thickness > 0` the particles of the slab
+`|axis - value| ≤ thickness / 2` (the side doesn't matter then). `axis` is a dimension of the particles (e.g. `:x`,
+`:y`, `:z`). The clip is a view filter: the axis box keeps the extent of all particles, [`studio_data`](@ref) returns
+the particles drawn, and the colour range is that of the drawn particles unless `color_range` is set. It is part of
+the look (`plot_style`: `clip_axis`, `clip_value`, `clip_side`, `clip_thickness`, also on the *3D Scatter* page of
+the UI tab) and is saved with it; other styles ignore it. [`studio_clear_clip!`](@ref) removes it. Returns the status
+line.
+"""
+function studio_clip!(axis::Symbol, value::Real; side::Symbol = :below, thickness::Real = 0.0)
+    _studio_window()
+    axis === :none && return studio_clear_clip!()
+    for (k, v) in ((:clip_value, value), (:clip_side, side), (:clip_thickness, thickness))
+        reason = _invalid_ui_reason(k, v)
+        isnothing(reason) || throw(ArgumentError("$k = $(repr(v)) is not a valid $reason"))
+    end
+    _, data = _get_active_sim_data(manager.plot_data[])
+    if !isnothing(data)
+        spatial = Symbol[k for k in data.domain.dim_keys if k !== data.domain.time_dim]
+        axis in spatial || throw(ArgumentError("clip axis :$axis is not a dimension of the particles; give one of " *
+                                               join(repr.(spatial), ", ")))
+    end
+    target = manager.ui[:plot_style]
+    target[:clip_axis], target[:clip_value] = axis, Float64(value)
+    target[:clip_side], target[:clip_thickness] = side, Float64(thickness)
+    failures = manager.render_failures
+    _after_editor_change!(:ui, :plot_style, :clip_axis, target)
+    if manager.render_failures == failures
+        what = thickness > 0 ? "the slab |$axis - $value| ≤ $(thickness / 2)" : "$axis $(side === :above ? "≥" : "≤") $value"
+        style = _public_style(manager.active_plot_type)
+        _status!("Clip: drawing the particles with $what" *
+                 (style === :particles_3d ? "." : " (in the 3D particle plot; $style ignores it)."), :ok)
+    end
+    return _status_text()
+end
+
+"""
+    studio_clear_clip!() -> String
+
+Removes the clip of the 3D particle plot ([`studio_clip!`](@ref)): all particles are drawn again. Returns the status
+line.
+"""
+function studio_clear_clip!()
+    _studio_window()
+    target = manager.ui[:plot_style]
+    target[:clip_axis] = :none
+    _after_editor_change!(:ui, :plot_style, :clip_axis, target)
+    _status!("Clip removed: all particles are drawn.", :ok)
     return _status_text()
 end
 

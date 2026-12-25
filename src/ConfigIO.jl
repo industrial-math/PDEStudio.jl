@@ -942,6 +942,15 @@ function load_and_apply_csv!(parsed::Dict, raw = nothing; config = nothing, sour
             set_ui_opt!(scope, key, val)
         end
     end
+    # A look written before the particle pictures (marker unit, categorical colours, clip) draws as it was drawn:
+    # options of `plot_style` it doesn't name get their defaults instead of keeping the current ones
+    style_scopes = [d for (sc, d) in get(parsed, "UI", Dict()) if _ui_template_scope(Symbol(sc)) === :plot_style]
+    if !isempty(style_scopes)
+        for key in _PARTICLE_PICTURE_KEYS
+            any(d -> haskey(d, String(key)), style_scopes) ||
+                set_ui_opt!(:plot_style, key, deepcopy(MASTER_UI_DICT[:plot_style][key]))
+        end
+    end
 
     # (a whole realization, an export, written before the display transform of 1D curves existed: drawn without one,
     # as it was then, also into a studio that shows one; files written by hand change only what they list)

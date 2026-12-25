@@ -322,11 +322,11 @@ function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data
         [Point3f(p[1], p[2], u) for (p, u) in zip(pts, us)]
     end
 
-    sc = scatter!(ax, pts_3d; color=cache.obs_u, colormap=ui_app[:color_map], colorrange=cr_obs, markersize=ui_app[:marker_size], marker=ui_app[:markers][1], rasterize=raster) 
+    sc = _particle_scatter!(ax, pts_3d, cache.obs_u, cr_obs, raster, :scatter_surface, plot_idx)
     
     cache.primitives[:scatter_surface] = sc
     cache_dict[label] = cache
-    create_or_update_colorbar!(plot_layout, sc, cr_obs, frontend_key(label), plot_idx)
+    haskey(manager.categories, plot_idx) || create_or_update_colorbar!(plot_layout, sc, cr_obs, frontend_key(label), plot_idx)
 end
 
 function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data_tuples, x_key, y_key, z_key, u_key, title_str, ::Val{:contour_surface}, plot_idx::Int)
@@ -479,11 +479,11 @@ function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data
     cr_obs = get_colorrange(ui_app, valid_u)
     raster = manager.ui[:export][:rasterization_enabled] ?  manager.ui[:export][:rasterization_quality] : false
     
-    sc = scatter!(ax, pts_2d; color=vals_1d, colormap=ui_app[:color_map], colorrange=cr_obs, markersize=ui_app[:marker_size], marker=ui_app[:markers][1], rasterize=raster) 
+    sc = _particle_scatter!(ax, pts_2d, vals_1d, cr_obs, raster, :scatter_2d, plot_idx)
     
     cache.primitives[:scatter_2d] = sc
     cache_dict[label] = cache
-    create_or_update_colorbar!(plot_layout, sc, cr_obs, frontend_key(label), plot_idx)
+    haskey(manager.categories, plot_idx) || create_or_update_colorbar!(plot_layout, sc, cr_obs, frontend_key(label), plot_idx)
 end
 
 function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data_tuples, x_key, y_key, z_key, u_key, title_str, ::Val{:scatter_3d}, plot_idx::Int)
@@ -521,11 +521,25 @@ function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data
     cr_obs = get_colorrange(ui_app, valid_u)
     raster = manager.ui[:export][:rasterization_enabled] ?  manager.ui[:export][:rasterization_quality] : false
     
-    sc = scatter!(ax, pts_3d; color=vals_1d, colormap=ui_app[:color_map], colorrange=cr_obs, markersize=ui_app[:marker_size], marker=ui_app[:markers][1], rasterize=raster) 
+    sc = _particle_scatter!(ax, pts_3d, vals_1d, cr_obs, raster, :scatter_3d, plot_idx)
     
     cache.primitives[:scatter_3d] = sc
     cache_dict[label] = cache
-    create_or_update_colorbar!(plot_layout, sc, cr_obs, frontend_key(label), plot_idx)
+    haskey(manager.categories, plot_idx) || create_or_update_colorbar!(plot_layout, sc, cr_obs, frontend_key(label), plot_idx)
+end
+
+# The scatter of the 2D and 3D scatter styles: markers in pixels or particle spacings, colours from the colormap or one
+# per category (see "Particle pictures" below)
+function _particle_scatter!(ax, pts, vals, cr_obs, raster, T::Symbol, plot_idx::Int)
+    ui_app = manager.ui[:plot_style]
+    ms, space = _particle_marker(ui_app, plot_idx)
+    field = _subplot_field(manager.widgets[:u_axis].selection, plot_idx)[]
+    if _decide_categories!(T, plot_idx, to_value(vals), field)
+        return scatter!(ax, pts; color = lift(u -> _category_colors(u, plot_idx), vals), markersize = ms,
+                        markerspace = space, marker = ui_app[:markers][1], rasterize = raster)
+    end
+    return scatter!(ax, pts; color = vals, colormap = ui_app[:color_map], colorrange = cr_obs, markersize = ms,
+                    markerspace = space, marker = ui_app[:markers][1], rasterize = raster)
 end
 
 function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data_tuples, x_key, y_key, z_key, u_key, title_str, ::Val{:scatter_1d}, plot_idx::Int)
@@ -758,4 +772,229 @@ function _sync_eulerian_data_to_cache!(cache_dict, active_methods, data_tuples, 
         cache.obs_u.val = U
         _notify_staged!(changed, cache.obs_u)
     end
+end
+
+# =============================================================================
+# PARTICLE PICTURES: MARKERS IN SPACINGS, CATEGORICAL COLOURS, CLIP
+# =============================================================================
+# Options of `plot_style` for the 2D and 3D scatter styles (`PARTICLE_PICTURE_STYLES`):
+# - `marker_unit = :spacing` draws `marker_size` in units of the particle spacing of the drawn run (its
+#   `domain.spacing`: the equivalent particle spacing `(V/N)^(1/DS)` of particle data, the node distance of a grid) in
+#   data space, so the picture is the same at every export size; `:px` (default) in pixels.
+# - `categorical = true` gives each distinct value of the shown field one colour of the colormap and a legend entry
+#   (named by `set_value_label!(field, value => name)`) in place of the colorbar; at most `MAX_CATEGORIES` values.
+# - `clip_axis`/`clip_value`/`clip_side`/`clip_thickness` (`studio_clip!`): the 3D particles drawn are those on one
+#   side of a plane (or within a slab) normal to a dimension; the axis box keeps the extent of all particles.
+
+const PARTICLE_PICTURE_STYLES = (:scatter_2d, :scatter_surface, :scatter_3d)
+"""
+    MAX_CATEGORIES
+
+The most distinct values the categorical colours of the particle styles (`studio_option!(:plot_style, :categorical,
+true)`) draw; a field with more is drawn with the colormap and the colorbar.
+"""
+const MAX_CATEGORIES = 20
+# The `plot_style` options of the particle pictures (a look written before them gets their defaults when loaded)
+const _PARTICLE_PICTURE_KEYS = (:marker_unit, :categorical, :clip_axis, :clip_value, :clip_side, :clip_thickness)
+
+_marker_in_spacings(ui_app) = get(ui_app, :marker_unit, :px) === :spacing
+
+# The spacing of the run drawn for `methods` at the slider values `vals` (`NaN` without one): the geometric mean of the
+# spacings of its spatial dimensions (all equal for particles)
+function _drawn_spacing(data, methods, vals)
+    d = _drawn_dataset(data, methods, vals)
+    isnothing(d) && return NaN
+    dom = d.domain
+    sp = Float64[dom.spacing[k] for k in eachindex(dom.dim_keys) if dom.dim_keys[k] !== dom.time_dim]
+    (isempty(sp) || !all(h -> isfinite(h) && h > 0, sp)) && return NaN
+    return exp(sum(log, sp) / length(sp))
+end
+
+# Records the spacing of the run drawn in subplot `i` (the base method's, as drawn by the particle styles)
+function _record_spacing!(i, data, methods, vals)
+    isempty(methods) && return nothing
+    base = methods[get_base_method_index(manager.ui[:plot_style], methods)]
+    manager.marker_spacing[i] = _drawn_spacing(data, Symbol[base], vals)
+    return nothing
+end
+
+# Marker size and `markerspace` of the particle styles in subplot `i`
+function _particle_marker(ui_app, i::Int)
+    ms = Float32(ui_app[:marker_size])
+    _marker_in_spacings(ui_app) || return ms, :pixel
+    h = get(manager.marker_spacing, i, NaN)
+    return Float32(ms * (isfinite(h) ? h : 1.0)), :data
+end
+
+# --- categorical colours ---
+
+_categories_of(vals) = sort!(unique!(Float64[v for v in vals if v isa Real && isfinite(v)]))
+
+# `n` colours of the colormap `cmap`: the first `n` of a short (categorical) colour list such as `:Set1_9` or `:tab10`,
+# otherwise `n` evenly spaced along it
+function _category_palette(cmap, n::Int)
+    n <= 0 && return RGBAf[]
+    cs = RGBAf.(Makie.to_colormap(cmap))
+    n <= length(cs) <= 32 && return cs[1:n]
+    return n == 1 ? cs[1:1] : RGBAf.(Makie.resample_cmap(cmap, n))
+end
+
+# The colour of each value of `u` in subplot `i` (its category's colour; grey for a value outside the categories, none
+# for a value that isn't finite)
+function _category_colors(u, i::Int)
+    levels = get(manager.categories, i, Float64[])
+    pal = _category_palette(manager.ui[:plot_style][:color_map], length(levels))
+    grey, none = RGBAf(0.6, 0.6, 0.6, 1.0), RGBAf(0, 0, 0, 0)
+    return RGBAf[(v isa Real && isfinite(v)) ? (k = searchsortedfirst(levels, v); k <= length(levels) && levels[k] == v ? pal[k] : grey) : none
+                 for v in vec(u)]
+end
+
+# The legend text of the value `v` of `field`: its name (`set_value_label!(field, v => name)`), else the number
+function _category_label(field, v::Real)
+    name = _value_label(field, v)
+    isnothing(name) || return name
+    return isinteger(v) && abs(v) < 1e15 ? string(Int(v)) : string(round(v; sigdigits = 4))
+end
+
+# Whether subplot `i` is drawn with categorical colours: decides it for the style `T` and the values `vals` drawn at
+# the plot step (more than `MAX_CATEGORIES` values are refused: the colormap is used and the status line says why)
+function _decide_categories!(T::Symbol, i::Int, vals, field)
+    delete!(manager.categories, i)
+    (T in PARTICLE_PICTURE_STYLES && get(manager.ui[:plot_style], :categorical, false) === true) || return false
+    levels = _categories_of(vals)
+    if length(levels) > MAX_CATEGORIES
+        manager.category_refusal = "categorical colours draw at most $MAX_CATEGORIES values; $(frontend_key(field)) " *
+                                   "has $(length(levels)) here, so it is drawn with the colormap"
+        _status!("Categorical colours refused: $(manager.category_refusal).", :error)
+        return false
+    end
+    manager.categories[i] = levels
+    return true
+end
+
+function _clear_category_legends!()
+    for leg in manager.category_legends
+        try
+            delete!(leg)
+        catch
+        end
+    end
+    empty!(manager.category_legends)
+    return nothing
+end
+
+# Updates the categories of the subplots drawn categorically to the values shown now (one set for all subplots when
+# they share one colorbar place) and recolours their particles; values beyond `MAX_CATEGORIES` keep the last ones.
+function _update_categories!(num_plots::Int)
+    isempty(manager.categories) && return nothing
+    cb_list = get(manager.layout_dict[], :Colorbars, Any[])
+    shared = length(cb_list) == 1
+    shown(i) = _categories_of(reduce(vcat, (vec(c.obs_u[]) for c in values(get(manager.caches, i, Dict{Symbol, Any}())));
+                                     init = Float64[]))
+    per_plot = Dict(i => shown(i) for i in keys(manager.categories) if i <= num_plots)
+    all_levels = sort!(unique!(reduce(vcat, values(per_plot); init = Float64[])))
+    for (i, levels) in per_plot
+        new = shared ? all_levels : levels
+        if length(new) <= MAX_CATEGORIES
+            manager.categories[i] = new
+        else
+            _status!("Categorical colours: $(length(new)) values shown, at most $MAX_CATEGORIES; " *
+                     "the values not in the legend are grey.", :error)
+        end
+        for c in values(get(manager.caches, i, Dict{Symbol, Any}())), (k, prim) in c.primitives
+            k in PARTICLE_PICTURE_STYLES && (prim.color[] = _category_colors(c.obs_u[], i))
+        end
+    end
+    return nothing
+end
+
+# The legend of the categories of subplot `i` in the place of its colorbar (`field` names the values)
+function _draw_category_legend!(plot_layout::GridLayout, i::Int, field)
+    levels = get(manager.categories, i, nothing)
+    isnothing(levels) && return nothing
+    cb_list = get(manager.layout_dict[], :Colorbars, Any[])
+    isempty(cb_list) && return nothing
+    shared = length(cb_list) == 1
+    shared && i != minimum(keys(manager.categories)) && return nothing   # (one legend for all)
+    for c in copy(plot_layout.content)   # (the colorbar of this place)
+        pos = cb_list[shared ? 1 : i]
+        c.content isa Makie.Colorbar && c.span.rows == _span(pos[1]) && c.span.cols == _span(pos[2]) && delete!(c.content)
+    end
+    ui_stl, ui_lbl, ui_gen = manager.ui[:plot_style], manager.ui[:labels], manager.ui[:axis_general]
+    pal = _category_palette(ui_stl[:color_map], length(levels))
+    mrk = first(ui_stl[:markers])
+    _no_marker(mrk) && (mrk = :circle)
+    elems = [Makie.MarkerElement(color = pal[k], marker = mrk, markersize = Float32(ui_gen[:ticklabel_size])) for k in eachindex(levels)]
+    labels = String[_category_label(field, v) for v in levels]
+    title = ui_lbl[:colorbar_label] == "default" ? frontend_key(field) : ui_lbl[:colorbar_label]
+    try
+        leg = Legend(plot_layout[(shared ? cb_list[1] : cb_list[i])...], elems, labels, title;
+                     labelsize = ui_gen[:ticklabel_size], titlesize = ui_gen[:label_size], framevisible = false,
+                     tellheight = false, tellwidth = true, valign = :center, nbanks = length(levels) > 10 ? 2 : 1)
+        push!(manager.category_legends, leg)
+    catch e
+        @error "Failed to create the legend of the categories." exception = (e, catch_backtrace())
+    end
+    return nothing
+end
+_span(x::Integer) = x:x
+_span(x) = x
+
+"""
+    studio_categories(plot = 1) -> Vector{Pair{Float64, String}}
+
+The categories subplot `plot` draws with categorical colours (`studio_option!(:plot_style, :categorical, true)`):
+each value of the shown field and its legend text, in legend order; empty when the subplot uses the colormap.
+"""
+function studio_categories(plot::Integer = 1)
+    levels = get(manager.categories, plot, Float64[])
+    isempty(levels) && return Pair{Float64, String}[]
+    field = _subplot_field(manager.widgets[:u_axis].selection, plot)[]
+    return Pair{Float64, String}[v => _category_label(field, v) for v in levels]
+end
+
+# --- clip of the 3D particles ---
+
+_clip_on(ui_app) = get(ui_app, :clip_axis, :none) !== :none
+
+# The particles of the 3D particle style `T` that the clip keeps, and the extent of all of them (`nothing`: no clip)
+function _apply_clip(T::Symbol, data_tuples, data, methods, vals)
+    ui = manager.ui[:plot_style]
+    (T === :scatter_3d && manager.mode[] === :lagrangian && _clip_on(ui)) || return data_tuples, nothing
+    d = _drawn_dataset(data, methods, vals)
+    isnothing(d) && return data_tuples, nothing
+    axis = ui[:clip_axis]
+    spatial = Symbol[k for k in d.domain.dim_keys if k !== d.domain.time_dim]
+    k = findfirst(isequal(axis), spatial)
+    if isnothing(k) || k > 3
+        _status!("Clip: :$axis is not a dimension of the particles ($(join(repr.(spatial), ", "))); nothing clipped.", :error)
+        return data_tuples, nothing
+    end
+    v, th = Float64(ui[:clip_value]), Float64(ui[:clip_thickness])
+    above = ui[:clip_side] === :above
+    keep(p) = th > 0 ? abs(p[k] - v) <= th / 2 : above ? p[k] >= v : p[k] <= v
+    pts_col, u_col = data_tuples
+    lo, hi = fill(Inf, 3), fill(-Inf, 3)
+    for pts in pts_col, p in pts, j in 1:min(3, length(p))
+        isfinite(p[j]) && (lo[j] = min(lo[j], p[j]); hi[j] = max(hi[j], p[j]))
+    end
+    box = Tuple((isfinite(lo[j]) && lo[j] < hi[j]) ? (lo[j], hi[j]) : nothing for j in 1:3)
+    masks = [Bool[keep(p) for p in pts] for pts in pts_col]
+    return (Any[pts[m] for (pts, m) in zip(pts_col, masks)], Any[u[m] for (u, m) in zip(u_col, masks)]), box
+end
+
+# Holds the box of a 3D axis at the extent of all particles while a clip is on (the clip is a view filter, not a zoom);
+# gives it back to the automatic limits when the clip is off
+function _keep_clip_box!(ax, box)
+    ax isa Axis3 || return nothing
+    if isnothing(box)
+        if get(manager.clip_boxed, ax, false)
+            delete!(manager.clip_boxed, ax)
+            ax.limits[] = (nothing, nothing, nothing)
+        end
+    else
+        ax.limits[] = box
+        manager.clip_boxed[ax] = true
+    end
+    return nothing
 end

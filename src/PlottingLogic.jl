@@ -63,6 +63,8 @@ function _handle_plot_trigger!(
     is_3d_axis = PLOT_DIM_MAP[T] == 3 || is_surface(T)
 
     empty!(manager.caches)
+    empty!(manager.categories); empty!(manager.marker_spacing); manager.category_refusal = ""
+    _clear_category_legends!()
     
     for ax in axes
         empty!(ax)
@@ -89,6 +91,10 @@ function _handle_plot_trigger!(
             u_obs = _subplot_field(u_sel, i)   # (Compare: fields)
         data_tuples, valid_methods = _fetch_series(Val(manager.mode[]), data, local_methods, _build_param_indices, mutated_sel_vals, x_sel, y_sel, z_sel, u_obs, target_c_int; style = T)
             isempty(valid_methods) && continue
+            # (particle pictures: the clip of the 3D particles, the spacing of the drawn run for the markers)
+            data_tuples, clip_box = _apply_clip(T, data_tuples, data, valid_methods, mutated_sel_vals)
+            _keep_clip_box!(axes[i], clip_box)
+            _record_spacing!(i, data, valid_methods, mutated_sel_vals)
             
             data_tuples = apply_outlier_mask(axes[i], data_tuples, valid_methods, is_3d_axis)
             data_tuples = apply_log_mask(axes[i], data_tuples)
@@ -331,6 +337,9 @@ function _handle_data_trigger!(
         u_obs = _subplot_field(u_sel, i)   # (Compare: fields)
             data_tuples, valid_methods = _fetch_series(Val(manager.mode[]), data, local_methods, _build_param_indices, mutated_sel_vals, x_sel, y_sel, z_sel, u_obs, target_c_int; style = T)
         isempty(valid_methods) && continue
+        data_tuples, clip_box = _apply_clip(T, data_tuples, data, valid_methods, mutated_sel_vals)
+        _keep_clip_box!(axes[i], clip_box)
+        _record_spacing!(i, data, valid_methods, mutated_sel_vals)
         
         data_tuples = apply_outlier_mask(axes[i], data_tuples, valid_methods, is_3d_axis)
         data_tuples = apply_log_mask(axes[i], data_tuples)
@@ -444,6 +453,8 @@ function _handle_ui_trigger!(::Val{T}, master_fig, plot_layout, axes, has_colorb
     end
     global_cr_obs = get_colorrange(ui_app, global_u)
 
+    _update_categories!(length(axes))   # (particle pictures: the categories of the values shown now)
+    _clear_category_legends!()
     for (i, ax) in enumerate(axes)
         if i <= length(manager.plot_titles)
             ts = i <= length(manager.plot_title_parts) ? manager.plot_title_parts[i] : manager.plot_titles[i]
@@ -480,10 +491,14 @@ function _handle_ui_trigger!(::Val{T}, master_fig, plot_layout, axes, has_colorb
                 for (key, prim) in cache.primitives
                     # Pass the computed cr_obs
                     apply_ui_style!(key, prim, ui_app, c, cr_obs; index = m_idx)
+                    # (the particle styles: markers in pixels or spacings)
+                    key in PARTICLE_PICTURE_STYLES && (prim.markersize[] = first(_particle_marker(ui_app, i)))
                 end
             end
             
-            if has_colorbar
+            if has_colorbar && haskey(manager.categories, i)
+                _draw_category_legend!(plot_layout, i, _subplot_field(u_sel, i)[])
+            elseif has_colorbar
                 plot_obj = _find_first_drawable_primitive(manager.caches[i])
                 if !isnothing(plot_obj)
                     # Push the mathematically perfect cr_obs to the colorbar

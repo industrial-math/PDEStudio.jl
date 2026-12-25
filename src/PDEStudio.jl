@@ -22,7 +22,7 @@ export set_sim_preset!, save_sim_preset, save_plot_preset, reset_sim_config!
 # scripting and agents: the studio as functions (src/AgentAPI.jl)
 export set_compute!, set_error_field!
 export studio_headless!, describe_studio, studio_state, studio_snapshot, studio_export, studio_rates, studio_export_data, studio_add_series!, studio_clear_series!, studio_inset!, studio_clear_insets!, studio_data, studio_controls, studio_set!,
-       studio_press!, studio_options, studio_option!, studio_view!, studio_zoom!, studio_pan!, studio_rotate!,
+       studio_press!, studio_options, studio_option!, studio_clip!, studio_clear_clip!, studio_categories, studio_view!, studio_zoom!, studio_pan!, studio_rotate!,
        studio_reset_view!
 
 
@@ -227,6 +227,14 @@ Base.@kwdef mutable struct PlotManager
     axis_data_extrema::WeakKeyDict{Any, NamedTuple} =                   # axis => the data extrema its automatic limits were
         WeakKeyDict{Any, NamedTuple}()                                   #   last fitted to (to go back when `lims` is reset)
     bypass_locks::Bool = false
+    # Particle pictures (`plot_style`: `marker_unit`, `categorical`, `clip_*`): per subplot the particle spacing of the
+    # drawn run (markers in spacings) and the values drawn as categories; the category legends drawn; the 3D axes whose
+    # box a clip holds at the extent of all particles; why categories were refused (empty: they weren't)
+    marker_spacing::Dict{Int, Float64} = Dict{Int, Float64}()
+    categories::Dict{Int, Vector{Float64}} = Dict{Int, Vector{Float64}}()
+    category_legends::Vector{Any} = Any[]
+    clip_boxed::WeakKeyDict{Any, Bool} = WeakKeyDict{Any, Bool}()
+    category_refusal::String = ""
 end
 
 const manager = PlotManager()

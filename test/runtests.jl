@@ -5318,6 +5318,57 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         @test manager.ui[:labels][:y_label] == " "
         PDEStudio.set_ui_opt!(:labels, :y_label, "default"); PDEStudio.set_ui_opt!(:labels, :x_label, "default")
     end
+
+    # Particle pictures (R6 a–c) through the widgets: the 3D Scatter page of the UI tab lists the marker unit, the
+    # categories and the clip, and typing into its rows redraws (the headless testset at the end checks the API)
+    ingroup("plots-2") && @testset "Particle pictures on the 3D Scatter page" begin
+        reset_plotter!()
+        @eval Main function pp_widget_3d(p)
+            K = p[:K]; g = range(0.5 / K, 1 - 0.5 / K, length = K)
+            x0 = vec([SVector(a, b, c) for a in g, b in g, c in g])
+            d = create_sim_data([x0, x0], [[SVector(q[1] + 2q[2] + 4q[3]) for q in x0] for _ in 1:2], [0.0, 1.0], p)
+            add_stat!(d, :tags, [[q[3] < 1 / K ? 1.0 : 0.0 for q in x0] for _ in 1:2], :all)
+            return d
+        end
+        cfg = SimulationConfig(create_param_dict(:K => 6, :sim_func_name => :pp_widget_3d),
+                               create_method_dict(:a => create_param_dict()), [:a])
+        fig = launch_plotter(cfg; style = :particles_3d)
+        display(fig)
+        w = manager.widgets
+        prim() = manager.caches[1][:a].primitives[:scatter_3d]
+        pts() = manager.caches[1][:a].obs_pts[]
+        @test length(pts()) == 216
+        click_button!(:tab_ui)
+        open_scope!(:scatter_3d)
+        @test Set(manager.editor_row_keys) == Set(PDEStudio.STYLE_DEPENDENCIES[:scatter_3d]) &&
+              all(in(manager.editor_row_keys), (:marker_unit, :categorical, :clip_axis, :clip_value, :clip_side, :clip_thickness))
+        # the clip: axis, position, side, slab
+        type_into!(:clip_value, "0.5")
+        type_into!(:clip_axis, ":z")
+        @test manager.ui[:plot_style][:clip_axis] === :z && length(pts()) == 108 && all(p -> p[3] <= 0.5, pts())
+        type_into!(:clip_side, ":above")
+        @test length(pts()) == 108 && all(p -> p[3] >= 0.5, pts())
+        type_into!(:clip_side, ":left")                                  # (refused: stays)
+        @test manager.ui[:plot_style][:clip_side] === :above
+        type_into!(:clip_thickness, "0.2")
+        @test length(pts()) == 72                                        # (the slab: the two layers at z = 5/12, 7/12)
+        type_into!(:clip_axis, ":none")
+        @test length(pts()) == 216
+        # markers in spacings
+        type_into!(:marker_unit, ":spacing")
+        @test prim().markerspace[] === :data
+        press_row!(:marker_unit)                                         # (↺: back to the default)
+        @test manager.ui[:plot_style][:marker_unit] === :px && prim().markerspace[] === :pixel
+        # categorical colours: the on/off button of the row; the legend replaces the colorbar
+        studio_set!(:u_axis => :tags)
+        show_editor_page!(:ui); open_scope!(:scatter_3d)               # (the overview again, the page)
+        press_row!(:categorical)
+        @test manager.ui[:plot_style][:categorical] === true && editor_row(:categorical).button.label[] == "on"
+        @test first.(studio_categories(1)) == [0.0, 1.0] && length(manager.category_legends) == 1
+        @test !any(b -> b isa Makie.Colorbar, fig.content)
+        press_row!(:categorical)
+        @test isempty(studio_categories(1)) && isempty(manager.category_legends) && any(b -> b isa Makie.Colorbar, fig.content)
+    end
     reset_plotter!()
 end
 
@@ -5692,6 +5743,153 @@ ingroup("agent") && @testset "Component names on the colourbar and the y label (
     studio_set!(:t => 0.0)
     @test ylab() == "Solution"
     reset_plotter!(); reset_manager!()   # (the component names, e.g. component_1 = "scalar", would stay)
+end
+
+# Particle pictures (R6 a–c): marker size in particle spacings, one colour and a legend entry per value of a field,
+# and the clip of the 3D particles; all of it part of the look (CSV), a look written before loads as it was drawn
+ingroup("agent") && @testset "Particle pictures: markers in spacings, categories, clip (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    # K×K (K×K×K) lattices in the unit square (cube), tags 1 bottom, 2 top, 3 sides, 0 inside
+    @eval Main function pp_lattice_2d(p)
+        K = p[:K]; g = range(0.5 / K, 1 - 0.5 / K, length = K)
+        x0 = vec([SVector(a, b) for a in g, b in g])
+        tag(q) = q[2] < 1 / K ? 1.0 : q[2] > 1 - 1 / K ? 2.0 : (q[1] < 1 / K || q[1] > 1 - 1 / K) ? 3.0 : 0.0
+        d = create_sim_data([x0, x0], [[SVector(sin(2π * q[1]) * cos(2π * q[2])) for q in x0] for _ in 1:2], [0.0, 1.0], p)
+        add_stat!(d, :tags, [[tag(q) for q in x0] for _ in 1:2], :all)
+        return d
+    end
+    @eval Main function pp_lattice_3d(p)
+        K = p[:K]; g = range(0.5 / K, 1 - 0.5 / K, length = K)
+        x0 = vec([SVector(a, b, c) for a in g, b in g, c in g])
+        d = create_sim_data([x0, x0], [[SVector(q[1] + 2q[2] + 4q[3]) for q in x0] for _ in 1:2], [0.0, 1.0], p)
+        add_stat!(d, :tags, [[q[3] < 1 / K ? 1.0 : 0.0 for q in x0] for _ in 1:2], :all)
+        return d
+    end
+    cfg2 = SimulationConfig(create_param_dict(:K => 12, :sim_func_name => :pp_lattice_2d),
+                            create_method_dict(:a => create_param_dict()), [:a]; varied = create_varied_dict(:K => [6, 12]))
+    cfg3 = SimulationConfig(create_param_dict(:K => 8, :sim_func_name => :pp_lattice_3d),
+                            create_method_dict(:a => create_param_dict()), [:a])
+    spacing(K) = (1 - 1 / K) / K   # (the box of the particle centres over the particle count, per dimension)
+    ps() = manager.ui[:plot_style]
+
+    # --- (a) marker size in particle spacings ---
+    launch_plotter(cfg2; style = :particles_2d)
+    studio_set!(:K => 12)
+    sc() = manager.caches[1][:a].primitives[:scatter_2d]
+    msz(p = sc()) = (m = p.markersize[]; m isa Real ? m : first(m))   # (Makie may hold it as a 2-vector)
+    @test ps()[:marker_unit] === :px && sc().markerspace[] === :pixel && msz() == 8
+    studio_option!(:plot_style, :marker_unit, :spacing)
+    studio_option!(:plot_style, :marker_size, 1.0)
+    @test sc().markerspace[] === :data && msz() ≈ spacing(12)
+    # the markers are in data units: the same size in data at two export sizes, twice the pixels on twice the axis
+    function marker_px(w)
+        studio_set!(:plot_width => w, :plot_height => w)
+        studio_snapshot(joinpath(mktempdir(), "m.png"))
+        ax = PDEStudio._plot_axes()[1]
+        return msz(), msz() * ax.scene.viewport[].widths[1] / ax.finallimits[].widths[1]
+    end
+    (d1, p1), (d2, p2) = marker_px(300), marker_px(600)
+    @test d1 == d2 ≈ spacing(12) && isapprox(p2 / p1, 2; rtol = 0.05)
+    studio_option!(:plot_style, :marker_size, 0.5)
+    @test msz() ≈ 0.5 * spacing(12)   # (an option change: the look step)
+    studio_set!(:K => 6)                           # another run: its spacing
+    @test msz() ≈ 0.5 * spacing(6)
+    @test_throws ArgumentError studio_option!(:plot_style, :marker_unit, :mm)
+    studio_option!(:plot_style, :marker_unit, :px)
+    @test sc().markerspace[] === :pixel && msz() == 0.5
+    studio_option!(:plot_style, :marker_size, 8.0)
+
+    # --- (b) categorical colours with a legend ---
+    studio_set!(:K => 12, :u_axis => :tags)
+    studio_option!(:plot_style, :color_map, :Set1_4)
+    set_value_label!(:tags, 1 => "bottom", 2 => "top")
+    @test isempty(studio_categories(1))
+    studio_option!(:plot_style, :categorical, true)
+    @test studio_categories(1) == [0.0 => "0", 1.0 => "bottom", 2.0 => "top", 3.0 => "3"]
+    fig = manager.master_fig
+    leg = only(manager.category_legends)
+    @test leg isa Makie.Legend && first(only(leg.entrygroups[])) == "Tags" && leg in fig.content
+    @test !any(b -> b isa Makie.Colorbar, fig.content)               # (the legend takes the colorbar's place)
+    pal = PDEStudio._category_palette(:Set1_4, 4)
+    @test pal == Makie.RGBAf.(Makie.to_colormap(:Set1_4))
+    tags = studio_data(1).methods[:a].u
+    cols = Makie.to_value(sc().color)
+    @test cols isa AbstractVector{<:Makie.RGBAf} && all(cols[j] == pal[Int(tags[j]) + 1] for j in eachindex(tags))
+    @test occursin("categories (legend): 0 = 0, 1 = bottom, 2 = top, 3 = 3", sprint(describe_studio))
+    set_value_label!(:tags, 3 => "sides")
+    studio_option!(:labels, :colorbar_label, "patch")                # (a look change redraws the legend)
+    @test last(studio_categories(1)[end]) == "sides" && first(only(only(manager.category_legends).entrygroups[])) == "patch"
+    studio_option!(:labels, :colorbar_label, "default")
+    # a field with more than MAX_CATEGORIES values is drawn with the colormap; studio_option! refuses it
+    studio_set!(:u_axis => :Solution)
+    @test isempty(studio_categories(1)) && isempty(manager.category_legends) && any(b -> b isa Makie.Colorbar, fig.content)
+    @test occursin("refused", studio_state().status.text)
+    studio_option!(:plot_style, :categorical, false)
+    @test_throws ArgumentError studio_option!(:plot_style, :categorical, true)
+    @test ps()[:categorical] === false && isempty(studio_categories(1))
+    studio_set!(:u_axis => :tags)
+    studio_option!(:plot_style, :categorical, true)
+    @test length(studio_categories(1)) == 4
+    dir = mktempdir()
+    PDEStudio.save_params_to_csv("cats", dir, Dict{String, Any}())
+    rows = readlines(joinpath(dir, "cats.csv"))
+    @test "UI,plot_style,categorical,true" in rows && "UI,plot_style,marker_unit,:px" in rows
+
+    # --- (c) the clip of the 3D particles ---
+    launch_plotter(cfg3; style = :particles_3d)
+    studio_option!(:plot_style, :categorical, false)
+    pts() = studio_data(1).methods[:a].points
+    ax = PDEStudio._plot_axes()[1]
+    @test length(pts()) == 512 && ps()[:clip_axis] === :none
+    studio_clip!(:z, 0.5)
+    @test length(pts()) == 256 && all(p -> p[3] <= 0.5, pts())
+    lo, hi = 0.5 / 8, 1 - 0.5 / 8
+    @test all(l -> l[1] ≈ lo && l[2] ≈ hi, ax.limits[])            # (the box of all particles)
+    studio_clip!(:z, 0.5; side = :above)
+    @test length(pts()) == 256 && all(p -> p[3] >= 0.5, pts())
+    studio_clip!(:x, 0.5; thickness = 0.3)
+    @test length(pts()) == 128 && all(p -> abs(p[1] - 0.5) <= 0.15, pts())
+    @test occursin("clip (studio_clip!): the slab |x - 0.5| ≤ 0.15", sprint(describe_studio))
+    @test_throws ArgumentError studio_clip!(:w, 0.0)
+    @test_throws ArgumentError studio_clip!(:x, 0.0; side = :left)
+    @test_throws ArgumentError studio_clip!(:x, 0.0; thickness = -1)
+    @test_throws ArgumentError studio_option!(:plot_style, :clip_side, :left)
+    @test ps()[:clip_axis] === :x && ps()[:clip_thickness] == 0.3    # (refused calls change nothing)
+    # categories and markers in spacings work in 3D, also with the clip
+    studio_set!(:u_axis => :tags)
+    studio_option!(:plot_style, :categorical, true)
+    @test studio_categories(1) == [0.0 => "0", 1.0 => "bottom"]        # (the names of the values stay)
+    studio_option!(:plot_style, :marker_unit, :spacing)
+    @test manager.caches[1][:a].primitives[:scatter_3d].markerspace[] === :data
+    @test isfile(studio_snapshot(joinpath(mktempdir(), "clip.png")))
+    # saved with the look and restored from it
+    PDEStudio.save_params_to_csv("clip", dir, Dict{String, Any}())
+    rows = readlines(joinpath(dir, "clip.csv"))
+    @test all(in(rows), ("UI,plot_style,clip_axis,:x", "UI,plot_style,clip_value,0.5", "UI,plot_style,clip_side,:below",
+                         "UI,plot_style,clip_thickness,0.3"))
+    studio_clear_clip!()
+    @test length(pts()) == 512 && ps()[:clip_axis] === :none && ax.limits[] == (nothing, nothing, nothing)
+    look = joinpath(dir, "clip_look.csv")   # (the look of the export: its UI rows)
+    write(look, join(filter(r -> startswith(r, "Category") || startswith(r, "UI,"), rows), "\n") * "\n")
+    PDEStudio.load_and_apply_csv!(look); manager.triggers[:Layout][] += 1   # (as a look preset is applied)
+    @test ps()[:clip_axis] === :x && length(PDEStudio._plot_axes()) == 1 && length(pts()) == 128
+    # a look written before these options (no such rows) draws as it was drawn: their defaults, not the current values
+    old = joinpath(dir, "old_look.csv")
+    write(old, "Category,Scope,Parameter,Value\nUI,plot_style,marker_size,6.0\nUI,plot_style,color_map,:plasma\n")
+    PDEStudio.load_and_apply_csv!(old); manager.triggers[:Layout][] += 1
+    @test ps()[:clip_axis] === :none && ps()[:categorical] === false && ps()[:marker_unit] === :px
+    @test ps()[:marker_size] == 6.0 && ps()[:color_map] === :plasma && length(pts()) == 512
+    @test manager.caches[1][:a].primitives[:scatter_3d].markerspace[] === :pixel
+    # (a file without plot_style rows leaves them alone)
+    studio_clip!(:y, 0.5)
+    write(old, "Category,Scope,Parameter,Value\nUI,labels,title,clipped\n")
+    PDEStudio.load_and_apply_csv!(old)
+    @test ps()[:clip_axis] === :y
+    studio_clear_clip!()
+    reset_plotter!()
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
