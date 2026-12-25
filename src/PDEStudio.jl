@@ -221,6 +221,8 @@ Base.@kwdef mutable struct PlotManager
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button
     last_export::Vector{String} = String[]                           # the files the last export wrote
     export_error::String = ""                                        # why the last export is incomplete (its CSV failed)
+    export_axis_px::Union{Nothing, NTuple{2, Float64}} = nothing     # size of each axis in the export figure (`axis_size`), while it is built
+    last_export_axes::Vector{NTuple{2, Float64}} = NTuple{2, Float64}[]   # width, height of the exported axes in units (1/96 inch)
     skip_next_camera_extract::Bool = false
     axis_manual_limits::WeakKeyDict{Any, NTuple{3, Bool}} =             # axis => which of its x, y, z limits `lims` set
         WeakKeyDict{Any, NTuple{3, Bool}}()                              #   (`apply_axis_limits_overrides!`)

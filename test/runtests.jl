@@ -5694,5 +5694,186 @@ ingroup("agent") && @testset "Component names on the colourbar and the y label (
     reset_plotter!(); reset_manager!()   # (the component names, e.g. component_1 = "scalar", would stay)
 end
 
+ingroup("agent") && @testset "Publication layout: font, axis size in cm, math labels through the CSV (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    figs = mktempdir()
+    set_figure_path!(figs)
+    reset_plotter!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    LaTeXString = PDEStudio.Makie.LaTeXStrings.LaTeXString
+    family(f) = f.family_name * " " * f.style_name
+    launch_plotter(test_advection_1d(); style = :lines)
+    studio_press!(:run)
+    ax() = first(PDEStudio._plot_axes())
+    legend() = only(c.content for c in PDEStudio._plot_layout().content if c.content isa PDEStudio.Makie.Legend)
+    row_text(key) = manager.widgets[Symbol("editor_row_", findfirst(isequal(key), manager.editor_row_keys), "_text")]
+    type_into!(key, s) = (row_text(key).stored_string[] = s; yield())
+
+    @testset "font: every text of the plot, refused when it isn't installed" begin
+        @test manager.ui[:axis_general][:font] == "default"
+        @test family(ax().xticklabelfont[]) == "TeX Gyre Heros Makie Regular"
+        # (Noto Sans ships with Makie: installed on every machine that runs Makie)
+        studio_option!(:axis_general, :font, "Noto Sans")
+        a = ax()
+        for f in (a.xlabelfont[], a.ylabelfont[], a.xticklabelfont[], a.yticklabelfont[], legend().labelfont[])
+            @test family(f) == "Noto Sans Regular"
+        end
+        @test family(a.titlefont[]) == "Noto Sans Bold" && family(legend().titlefont[]) == "Noto Sans Bold"
+        studio_set!(:plot_style => :heatmap_flat)   # (the colourbar)
+        cb = only(c.content for c in PDEStudio._plot_layout().content if c.content isa PDEStudio.Makie.Colorbar)
+        @test family(cb.labelfont[]) == "Noto Sans Regular" && family(cb.ticklabelfont[]) == "Noto Sans Regular"
+        studio_set!(:plot_style => :lines_1d)
+        @test family(ax().xticklabelfont[]) == "Noto Sans Regular"   # (a new axis is created with the font)
+        # an unknown font, or one Makie's search would replace by another ("Noto Serif" matches "Noto Sans"), is refused
+        for bad in ("No Such Font 4711", "Noto Serif", "Noto", 12)
+            err = try studio_option!(:axis_general, :font, bad); nothing catch e; e end
+            @test err isa ArgumentError && occursin("font", err.msg)
+            @test manager.ui[:axis_general][:font] == "Noto Sans"
+        end
+        err = try studio_option!(:axis_general, :font, "Noto Serif"); nothing catch e; e end
+        @test occursin("is installed", err.msg) && occursin("closest installed font", err.msg)   # (names the closest one)
+        # a font file
+        path = PDEStudio.Makie.assetpath("fonts", "TeXGyreHerosMakie-Italic.otf")
+        studio_option!(:axis_general, :font, path)
+        @test family(ax().ylabelfont[]) == "TeX Gyre Heros Makie Italic"
+        # the text box of UI → Axis General: an unknown name is refused there too, `default` goes back
+        show_editor_page!(:ui, :axis_general)
+        quiet(() -> type_into!(:font, "No Such Font 4711"))
+        @test manager.ui[:axis_general][:font] == path && studio_state().status.level === :warn
+        type_into!(:font, "Noto Sans")
+        @test manager.ui[:axis_general][:font] == "Noto Sans" && family(ax().xlabelfont[]) == "Noto Sans Regular"
+        type_into!(:font, "default")
+        @test manager.ui[:axis_general][:font] == "default" && family(ax().xlabelfont[]) == "TeX Gyre Heros Makie Regular"
+        # a CSV with an unknown font: a warning, the font stays
+        bad = joinpath(mktempdir(), "badfont.csv")
+        write(bad, "Category,Scope,Parameter,Value\nUI,axis_general,font,No Such Font 4711\n")
+        @test_logs (:warn, r"font") match_mode = :any PDEStudio.load_and_apply_csv!(bad)
+        @test manager.ui[:axis_general][:font] == "default"
+    end
+
+    @testset "math labels: a label enclosed in dollar signs is math, also after a CSV or a look preset" begin
+        studio_option!(:labels, :x_label, PDEStudio.Makie.LaTeXStrings.L"\delta")
+        studio_option!(:labels, :y_label, "cost in \$ per run")      # (dollar signs inside a text: text)
+        studio_option!(:labels, :legend_label, "\$\\mu\$")
+        @test ax().xlabel[] isa LaTeXString && ax().ylabel[] == "cost in \$ per run" && !(ax().ylabel[] isa LaTeXString)
+        legend_title() = first(only(legend().entrygroups[]))
+        @test legend_title() isa LaTeXString
+        studio_option!(:labels, :title, "\$\$")                     # (nothing between the dollar signs: text)
+        @test !(ax().title[] isa LaTeXString)
+        studio_option!(:labels, :title, "default")
+        # the state CSV of an export stores the text; loading it draws math again
+        studio_option!(:axis_general, :font, "Noto Sans")
+        files = studio_export("mathlabels"; formats = [:png])
+        csv = files[end]
+        @test occursin("UI,labels,x_label,\$\\delta\$", read(csv, String))
+        for k in (:x_label, :y_label, :legend_label); studio_option!(:labels, k, k === :legend_label ? "Methods" : "default"); end
+        studio_option!(:axis_general, :font, "default")
+        PDEStudio.load_and_apply_csv!(csv)
+        studio_press!(:run)
+        @test ax().xlabel[] isa LaTeXString && String(ax().xlabel[]) == "\$\\delta\$"
+        @test ax().ylabel[] == "cost in \$ per run" && !(ax().ylabel[] isa LaTeXString)
+        @test legend_title() isa LaTeXString && family(ax().xlabelfont[]) == "Noto Sans Regular"
+        # a look preset
+        save_plot_preset(:t16_math)
+        studio_option!(:labels, :x_label, "default"); studio_option!(:axis_general, :font, "default")
+        set_plot_preset!(:t16_math)
+        @test manager.ui[:labels][:x_label] == "\$\\delta\$" && ax().xlabel[] isa LaTeXString
+        @test manager.ui[:axis_general][:font] == "Noto Sans"
+        # typed into the text box of UI → Labels
+        show_editor_page!(:ui, :labels)
+        type_into!(:x_label, "\$\\alpha_1\$")
+        @test ax().xlabel[] isa LaTeXString && String(ax().xlabel[]) == "\$\\alpha_1\$"
+        # a file written before (no font, no axis size): loads as before, its `$…$` label is now drawn as math
+        old = joinpath(mktempdir(), "old.csv")
+        write(old, "Category,Scope,Parameter,Value\nUI,axis_general,label_size,20\nUI,labels,x_label,\$\\delta\$\n" *
+                   "UI,labels,y_label,cost in \$ (text)\nUI,export,dpi,150\n")
+        studio_option!(:axis_general, :font, "default")
+        PDEStudio.load_and_apply_csv!(old)
+        studio_press!(:update_plot)
+        @test manager.ui[:axis_general][:label_size] == 20 && manager.ui[:export][:dpi] == 150
+        @test manager.ui[:axis_general][:font] == "default" && isempty(manager.ui[:export][:axis_size])
+        @test ax().xlabel[] isa LaTeXString && ax().ylabel[] == "cost in \$ (text)"
+        manager.ui[:export][:dpi] = 300
+        for k in (:x_label, :y_label); studio_option!(:labels, k, "default"); end
+        studio_option!(:labels, :legend_label, "Methods")
+    end
+
+    # The size of a PNG (IHDR) and the page of a PDF (its MediaBox, in the page objects, which Cairo compresses: inflated
+    # with the zlib Julia ships)
+    png_size(f) = (b = read(f); (Int(ntoh(reinterpret(UInt32, b[17:20])[1])), Int(ntoh(reinterpret(UInt32, b[21:24])[1]))))
+    function pdf_mediabox(f)
+        libz = Base.Libc.Libdl.dlopen("libz")
+        inflate(d) = (n = 64 * length(d) + 4096; out = Vector{UInt8}(undef, n); len = Ref{Culong}(n);
+                      r = ccall(Base.Libc.Libdl.dlsym(libz, :uncompress), Cint, (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong),
+                                out, len, d, length(d)); r == 0 ? String(resize!(out, len[])) : "")
+        bytes = read(f); text = String(copy(bytes))
+        for chunk in [text; [inflate(bytes[m.offset + length(m.match):first(something(findnext("endstream", text, m.offset), 0:0)) - 1])
+                             for m in eachmatch(r"stream\r?\n", text) if !isnothing(findnext("endstream", text, m.offset))]]
+            m = match(r"/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]", chunk)
+            isnothing(m) || return parse.(Float64, m.captures)
+        end
+        return nothing
+    end
+    cm(u) = u * 2.54 / 96   # (Makie's unit is 1/96 inch)
+
+    @testset "axis size of the export in cm: PDF page and PNG pixels follow" begin
+        studio_option!(:axis_general, :font, "Noto Sans")
+        studio_option!(:labels, :x_label, "\$\\delta\$")
+        window_w = manager.widgets[:plot_width].selection[]
+        files = studio_export("column"; formats = [:pdf, :png], axis_size = (8.5, 6.0, :cm))
+        w, h = only(manager.last_export_axes)
+        @test abs(cm(w) - 8.5) < 0.01 && abs(cm(h) - 6.0) < 0.01
+        @test occursin("axis 8.50 × 6.00 cm", studio_state().status.text)
+        dpi = manager.ui[:export][:dpi]
+        pw, ph = png_size(files[2])
+        box = pdf_mediabox(files[1])
+        @test !isnothing(box) && box[1] == 0 && box[2] == 0
+        # the page in pt (1 unit = 0.75 pt) and the PNG in pixels (dpi / 96 per unit) show the same figure
+        # (Cairo gives the page in whole points)
+        @test isapprox(box[3], pw * 72 / dpi; atol = 1)
+        @test isapprox(box[4], ph * 72 / dpi; atol = 1)
+        @test box[3] > 8.5 / 2.54 * 72   # (the page holds the axis and its labels and legend)
+        # the axis in the PNG: 8.5 cm at the dpi
+        @test abs(w * dpi / 96 - 8.5 / 2.54 * dpi) < 1
+        # the window keeps its size; the state CSV holds the axis size (it reproduces the export)
+        @test manager.widgets[:plot_width].selection[] == window_w && isempty(manager.ui[:export][:axis_size])
+        @test occursin("UI,export,axis_size,\"(8.5, 6.0, :cm)\"", read(files[3], String))
+        cp(files[2], joinpath(mktempdir(), "column.png"))
+        # the width alone keeps the window's ratio; other units
+        studio_export("col_w"; formats = [:png], axis_size = (85, :mm))
+        w, h = only(manager.last_export_axes)
+        @test abs(cm(w) - 8.5) < 0.01 && abs(h / w - manager.widgets[:plot_height].selection[] / window_w) < 1e-3
+        studio_export("col_in"; formats = [:png], axis_size = (3.0, 2.0, :in))
+        @test all(isapprox.(only(manager.last_export_axes), (288.0, 192.0); atol = 0.5))
+        studio_export("col_pt"; formats = [:png], axis_size = (241.0, 170.0, :pt))
+        @test all(isapprox.(only(manager.last_export_axes), (241.0, 170.0) .* (96 / 72); atol = 0.5))
+        # without it, the axis is the window's Plot Width
+        studio_export("col_px"; formats = [:png])
+        @test abs(first(only(manager.last_export_axes)) - window_w) < 0.5
+        for bad in ((8.5, 6.0), (8.5, :furlong), (-1.0, :cm), (0, 6.0, :cm), (8.5, 6.0, 1.0, :cm), :cm, (NaN, :cm))
+            @test_throws ArgumentError studio_export("bad"; formats = [:png], axis_size = bad)
+        end
+        # the export settings page (Files → Settings): the row and the Export button
+        show_editor_page!(:files, PDEStudio.EXPORT_SETTINGS)
+        @test :axis_size in manager.editor_row_keys
+        quiet(() -> type_into!(:axis_size, "(8.5, :furlong)"))
+        @test isempty(manager.ui[:export][:axis_size])
+        type_into!(:axis_size, "(8.5, 6.0, :cm)")
+        @test manager.ui[:export][:axis_size] == (8.5, 6.0, :cm)
+        manager.widgets[:export_text].stored_string[] = "from_button"
+        manager.widgets[:export_button].clicks[] += 1
+        @test isfile(joinpath(figs, "figures", "from_button.png")) && abs(cm(first(only(manager.last_export_axes))) - 8.5) < 0.01
+        # loading the export's CSV restores the axis size
+        manager.ui[:export][:axis_size] = Any[]
+        PDEStudio.load_and_apply_csv!(joinpath(figs, "figures", "from_button.csv"))
+        @test manager.ui[:export][:axis_size] == (8.5, 6.0, :cm)
+        manager.ui[:export][:axis_size] = Any[]
+        studio_option!(:axis_general, :font, "default")
+        studio_option!(:labels, :x_label, "default")
+    end
+    reset_plotter!()
+end
+
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")

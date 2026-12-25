@@ -1192,6 +1192,14 @@ function _editor_text(target, key)
     return _editor_display(v)
 end
 
+# The size of the exported axes in the status line, when `axis_size` sets it: " (axis 8.50 × 6.00 cm)"
+function _axis_size_note()
+    isempty(get(manager.ui[:export], :axis_size, Any[])) && return ""
+    isempty(manager.last_export_axes) && return ""
+    w, h = first(manager.last_export_axes)
+    return " (axis $(_fmt_cm(w)) × $(_fmt_cm(h)) cm)"
+end
+
 # Shows `s` in the editor's text box as its current (stored) value. Makie draws a displayed string that differs
 # from the stored one in the placeholder colour, so values set only through `displayed_string` looked like
 # placeholders. `stored_string.val` is set without notifying, so the text is not re-applied as an edit.
@@ -1237,6 +1245,14 @@ function _invalid_ui_reason(key::Symbol, val)
     key === :data && !_valid_series_data(val) && return "series: Dict(\"label\" => [(x, u), …]) with numbers"
     key === :series_colors && !(val isa AbstractDict && all(v -> v isa Symbol || _valid_color(v), values(val))) &&
         return "colours of series: Dict(\"label\" => colour or method name), e.g. Dict(\"Euler\" => :upwind, \"paper\" => :black)"
+    if key === :font
+        val isa AbstractString || return "font (a name in quotes, the path of a font file, or \"default\")"
+        fonts = _resolve_font(val)
+        return fonts isa AbstractString ? fonts : nothing
+    end
+    key === :axis_size && isnothing(_axis_size_units(val)) &&
+        return "axis size: [] (the window's Plot Width and Height), (width, height, unit) or (width, unit) with " *
+               "positive numbers and a unit of $(join(repr.(_LENGTH_UNIT_ORDER), ", ")), e.g. (8.5, 6.0, :cm)"
     key in (:animation_FPS, :animation_time, :dpi) && !(val isa Real && isfinite(val) && val > 0) &&
         return "$(key === :animation_FPS ? "frame rate" : key === :dpi ? "resolution" : "duration") (a positive number)"
     return nothing
@@ -1252,6 +1268,45 @@ function _valid_line_style(x)
     end
 end
 _valid_ui_value(key::Symbol, val) = isnothing(_invalid_ui_reason(key, val))
+
+# Lengths of the export (`export.axis_size`): Makie's unit is the pixel of a 96-dpi screen, 1/96 inch; CairoMakie writes
+# it as 0.75 pt in PDF/SVG/EPS (its `pt_per_unit`) and as `dpi / 96` pixels in PNG/JPEG (`px_per_unit`).
+const _LENGTH_UNITS = Dict{Symbol, Float64}(:cm => 96 / 2.54, :mm => 96 / 25.4, :in => 96.0, :pt => 96 / 72, :px => 1.0)
+const _LENGTH_UNIT_ORDER = (:cm, :mm, :in, :pt, :px)
+
+# `axis_size` in units: `()` for [] (the window's size), `(width, height)` or `(width, nothing)` (the height keeps the
+# window's ratio); `nothing` for an invalid value
+function _axis_size_units(val)
+    val isa Union{AbstractVector, Tuple} || return nothing
+    isempty(val) && return ()
+    length(val) in (2, 3) || return nothing
+    unit = val[end] isa AbstractString ? Symbol(lowercase(val[end])) : val[end]
+    (unit isa Symbol && haskey(_LENGTH_UNITS, unit)) || return nothing
+    nums = val[1:end-1]
+    all(v -> v isa Real && !(v isa Bool) && isfinite(v) && v > 0, nums) || return nothing
+    f = _LENGTH_UNITS[unit]
+    return (Float64(nums[1]) * f, length(nums) == 2 ? Float64(nums[2]) * f : nothing)
+end
+
+# The size of each axis (plot area) in units: the export's `axis_size` while an export figure is built, else the
+# window's Plot Width and Height
+function _plot_size()
+    isnothing(manager.export_axis_px) || return manager.export_axis_px
+    w = manager.widgets
+    pw = haskey(w, :plot_width) ? w[:plot_width].selection[] : get(manager.layout_cache, :plot_width, 500)
+    ph = haskey(w, :plot_height) ? w[:plot_height].selection[] : get(manager.layout_cache, :plot_height, 400)
+    return Float64(pw), Float64(ph)
+end
+
+# The export's axis size in units for the window's axis size `(pw, ph)`, or `nothing` for the window's size
+function _export_axis_px(val, (pw, ph) = _plot_size())
+    s = _axis_size_units(val)
+    (isnothing(s) || isempty(s)) && return nothing
+    w, h = s
+    return (w, something(h, w * ph / pw))
+end
+
+_fmt_cm(u) = @sprintf("%.2f", u / _LENGTH_UNITS[:cm])
 
 # `more_insets` of the Zoom Inset page: each `(x_lo, x_hi, y_lo, y_hi)`, optionally followed by the corner, the size and
 # the subplot (the page's `position`, `size` and `plot` otherwise)
@@ -2736,6 +2791,9 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
         end
         
         resize_to_layout!(export_fig)
+        # (the sizes of the exported axes, as drawn: the plot areas of the subplots, in units)
+        manager.last_export_axes = [(Float64(a.layoutobservables.computedbbox[].widths[1]),
+                                     Float64(a.layoutobservables.computedbbox[].widths[2])) for a in export_axes]
         return export_fig, export_obs
     end
     manager.listeners[:Export_Click] = on(btn_export.clicks) do _
@@ -2796,7 +2854,7 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             !check_selection_validity(target_name) && return
         end
         # (checked before the main window is shut down: a frame rate of NaN or 0 can't be recorded)
-        for key in (is_anim ? (:animation_FPS, :animation_time, :dpi) : (:dpi,))
+        for key in (is_anim ? (:animation_FPS, :animation_time, :dpi, :axis_size) : (:dpi, :axis_size))
             reason = _invalid_ui_reason(key, get(manager.ui[:export], key, nothing))
             if !isnothing(reason)
                 _report(:warn, "Not exported: $key = $(repr(get(manager.ui[:export], key, nothing))) is not a valid $reason " *
@@ -2828,6 +2886,8 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             
             # 2. BUILD PRISTINE EXPORT FIGURE (Takes exclusive control of manager.caches)
             failures = manager.render_failures
+            manager.export_axis_px = _export_axis_px(get(manager.ui[:export], :axis_size, Any[]))
+            empty!(manager.last_export_axes)
             export_fig, obs = build_pristine_export_figure()
             export_obs = obs
             # (a figure whose plots could not be drawn is not written: the status line of the plot step says why)
@@ -2896,7 +2956,7 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
                     # an absolute path in the name box replaces the save folder (joinpath)
                     note = _export_code_note()
                     _status!("Exported $(basename(base_name)) ($(join(formats, ", "))) to $(dirname(joinpath(save_dir, base_name)))" *
-                             (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
+                             _axis_size_note() * (isempty(note) ? "" : "; " * note), isempty(note) ? :ok : :warn)
                 end
                 
             else
@@ -2909,6 +2969,7 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             _status!("Export failed: $(_short(sprint(showerror, e), 90))", :error)
         finally
             # 3. SHUT DOWN EXPORT LISTENERS (also after a failure: they would re-render into the export figure)
+            manager.export_axis_px = nothing   # (the window keeps its Plot Width and Height)
             isnothing(export_obs) || foreach(off, export_obs)
             manager.is_exporting = false
             
