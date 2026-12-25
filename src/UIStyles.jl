@@ -233,6 +233,10 @@ const PRESET_DESCRIPTIONS = Dict{Symbol, String}(
 )
 
 # --- 2. MASTER UI TEMPLATES ---
+# The default distances of the 3D axis labels from their axes (px; Makie's defaults are 40 for x and y, 50 for z)
+const AXIS3_LABEL_OFFSET = 60.0
+const AXIS3_Z_LABEL_OFFSET = 65.0
+
 """
     create_master_ui_dict()
 
@@ -248,6 +252,9 @@ function create_master_ui_dict()
         :title_size     => 26, 
         :label_size     => 24, 
         :ticklabel_size => 22,
+        # the space between a plot and its colourbar in px (measured from the plot's cell; 3D axes: from the box the
+        # axis is fitted into, its label margin not counted); negative values move the colourbar into the plot's area
+        :colorbar_gap   => 16.0,
         # the font of all text of the plots (labels, ticks, legend, title, colourbar): "default" (Makie's TeX Gyre
         # Heros), a font name installed on the machine ("Liberation Serif") or the path of a font file (`_plot_fonts`)
         :font           => "default",
@@ -357,10 +364,12 @@ function create_master_ui_dict()
                                Dict{Symbol, Any}(:transform => :none, :transform_reference => :none))
     
     # 2D and 3D plots share these: `label_offset` is the gap between tick labels and axis label of the 2D axes
-    # (heatmaps, contours, as in 1D), `label_offset_3d` the distance of the label from the axis line in 3D (Axis3)
-    master[:x_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => 40.0))
-    master[:y_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => 40.0))
-    master[:z_axis_3d] = axis_dict(0.05, 50.0)
+    # (heatmaps, contours, as in 1D), `label_offset_3d` the distance of the label from the axis line in 3D (Axis3).
+    # The 3D distances leave room for tick labels of four or five characters at the default tick label size (Makie's
+    # own 40 and 50 put the x and y labels onto tick labels like "−0.1"); see `_axis3_protrusions`
+    master[:x_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => AXIS3_LABEL_OFFSET))
+    master[:y_axis_nd] = merge(axis_dict(0.0, 15.0), Dict{Symbol, Any}(:label_offset_3d => AXIS3_LABEL_OFFSET))
+    master[:z_axis_3d] = axis_dict(0.05, AXIS3_Z_LABEL_OFFSET)
     
     master[:plot_style] = Dict{Symbol, Any}(
         :colors          => [(:black,.8), :blue, :green, :orange, :purple, :yellow],

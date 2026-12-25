@@ -1355,7 +1355,8 @@ _press!(name::Symbol) = (manager.widgets[_STUDIO_BUTTONS[name][1]].clicks[] += 1
 The options of the look (the *UI* tab), by scope: `:plot_style` (colours, colormap, line width, levels, …),
 `:labels` (title and axis labels; a label enclosed in dollar signs, `"\$\\delta\$"` or `L"\\delta"`, is drawn as math),
 `:axis_general` (font sizes, and `font`: the font of all text of the plots, `"default"`, the exact name of an
-installed font such as `"Liberation Serif"`, or the path of a font file; an unknown one is refused), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
+installed font such as `"Liberation Serif"`, or the path of a font file; an unknown one is refused), and
+`colorbar_gap` (the space between a 3D plot and its colourbar), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
 plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, limits, ticks, …), `:hud` and
 `:outliers_extrema`. `:y_axis_1d` also has `transform`, the display transform of the 1D curves (`:none`, `:abs`,
 `:change`, `:relative_change`, `:abs_relative_change`, `:diff`, `:ratio_to`; see `PDEStudio.CURVE_TRANSFORMS`), and
