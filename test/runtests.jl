@@ -6995,10 +6995,11 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     # Phase 2 of the publication figures (plans/2026-12-25-review-publication-plan.md §3, §5): a `.figure.toml` points
     # to panel state CSVs; `render_figure` draws them through the panel renderer onto one page of an exact width.
     P = PDEStudio
-    # (PDEStudioCore's conversion cache is on for the renders below: they must not write; the studio's own loads go
-    # without it, they would cache the conversion of the lines fixture in its runs)
+    # (between steps a fresh studio that keeps the store and PDEStudioCore's conversion cache: the cache is on for the
+    # renders below, they must not write; the studio's own loads go without it, they would cache the conversion of
+    # the lines fixture in its runs)
     fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!(); set_compute!(true))
-    fresh!(); enable_cache!(false)
+    fresh_studio!()
     root = mktempdir()
     store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
     set_save_path!(store); set_figure_path!(mktempdir())
@@ -7311,7 +7312,7 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     enable_cache!(false)
     @test spec.unit === :mm && spec.width == 170 && spec.margin == (2.0, 2.0, 2.0, 2.0) && spec.tag_font === :regular &&
           only(spec.panels).colspan == 2 && only(spec.panels).csv == joinpath(paper, "lines.csv")
-    fresh!()
+    fresh_studio!()
 end
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")
