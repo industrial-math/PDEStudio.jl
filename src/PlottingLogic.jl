@@ -109,7 +109,7 @@ function _handle_plot_trigger!(
             x_str = frontend_key(x_sel[])
             y_str = frontend_key(y_sel[])
             z_str = frontend_key(z_sel[])
-            u_str = frontend_key(u_obs[])
+            u_str = _dependent_label(u_obs[], target_c_int)
 
             initialize_base_plot!(plot_layout, axes[i], valid_methods, data_tuples, x_str, y_str, z_str, u_str, ts, Val(T), i)
             _set_title!(axes[i], default_title)
@@ -451,7 +451,7 @@ function _handle_ui_trigger!(::Val{T}, master_fig, plot_layout, axes, has_colorb
             _set_title!(ax, default_title)
         end
         
-        _apply_axis_styles!(ax, T; u = _subplot_field(u_sel, i)[])
+        _apply_axis_styles!(ax, T; u = _subplot_field(u_sel, i)[], component = _subplot_component(i))
         apply_axis_limits_overrides!(ax)
         
         if !is_3d_axis && haskey(ui_app, :reference)
@@ -487,7 +487,7 @@ function _handle_ui_trigger!(::Val{T}, master_fig, plot_layout, axes, has_colorb
                 plot_obj = _find_first_drawable_primitive(manager.caches[i])
                 if !isnothing(plot_obj)
                     # Push the mathematically perfect cr_obs to the colorbar
-                    create_or_update_colorbar!(plot_layout, plot_obj, cr_obs, frontend_key(_subplot_field(u_sel, i)[]), i)
+                    create_or_update_colorbar!(plot_layout, plot_obj, cr_obs, _dependent_label(_subplot_field(u_sel, i)[], _subplot_component(i)), i)
                 end
             end
         end

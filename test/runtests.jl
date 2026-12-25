@@ -5375,5 +5375,85 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" be
     @test occursin("upwind", csv) && !occursin("Exact", csv)
 end
 
+ingroup("agent") && @testset "Component names on the colourbar and the y label (R7, headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+    vcfg() = SimulationConfig(create_param_dict(:N => 16, :sim_func_name => :vector_solver_1d), create_method_dict(), Symbol[];
+                              varied = create_varied_dict(:N => [16, 32]))
+    colorbars() = [c.content for c in PDEStudio._plot_layout().content if c.content isa PDEStudio.Makie.Colorbar]
+    ylab(i = 1) = PDEStudio._plot_axes()[i].ylabel[]
+
+    # 1. 1D plot: the y label is "Solution" until the component has a name; the name replaces it
+    launch_plotter(vcfg(); style = :lines)
+    studio_set!(:component => 2)
+    @test ylab() == "Solution"
+    PDEStudio.set_label!(:component_2, "momentum")
+    studio_set!(:component => 2)
+    @test ylab() == "momentum"
+    studio_set!(:component => 1)
+    @test ylab() == "Solution"                                   # (component 1 has no name)
+    PDEStudio.set_label!(:component_1, "Component 1")            # (the default name is no name)
+    studio_set!(:component => 1)
+    @test ylab() == "Solution"
+    studio_set!(:component => 2)
+    @test ylab() == "momentum"
+
+    # 2. the explicit label options win over the component name, and so does set_label!(:Solution, ...)
+    studio_option!(:labels, :y_label, "my y")
+    @test ylab() == "my y"
+    studio_option!(:labels, :y_label, "default")
+    @test ylab() == "momentum"
+    PDEStudio.set_label!(:Solution, "u")
+    studio_set!(:component => 2)
+    @test ylab() == "u"
+    delete!(PDEStudio.manager.labels, :Solution)
+    studio_set!(:component => 2)
+    @test ylab() == "momentum"
+
+    # 3. Compare: component: each subplot its own name (the compared components 3, 2)
+    PDEStudio.set_label!(:component_3, "energy")
+    studio_set!(:compare_target => :component, :compare_values => [3, 2])
+    @test [ylab(i) for i in 1:2] == ["energy", "momentum"]
+    studio_set!(:compare_target => :none)
+
+    # 4. 2D heatmap: the colourbar label
+    launch_plotter(vcfg(); style = :heatmap)
+    studio_set!(:x_axis => :x, :y_axis => :t, :component => 2)
+    @test only(colorbars()).label[] == "momentum"
+    studio_set!(:component => 1)
+    @test only(colorbars()).label[] == "Solution"
+    studio_option!(:labels, :colorbar_label, "density ρ")
+    @test only(colorbars()).label[] == "density ρ"
+    studio_option!(:labels, :colorbar_label, "default")
+    studio_set!(:component => 3)
+    @test only(colorbars()).label[] == "energy"
+    studio_set!(:compare_target => :component, :compare_values => [3, 2], :compare_link => :colorbar_only)
+    @test colorbars() isa Vector                                  # (linked: one colourbar)
+    studio_set!(:compare_link => :decoupled)
+    @test sort([cb.label[] for cb in colorbars()]) == ["energy", "momentum"]
+    studio_set!(:compare_target => :none)
+
+    # 5. A look with labels written before loads unchanged: labels are saved as they are, the names only change the display
+    dir = mktempdir()
+    studio_export(joinpath(dir, "look"); formats = [:png])
+    csv = read(joinpath(dir, "look.csv"), String)
+    @test occursin("Scene,Labels,component_2,momentum", csv) && !occursin("Labels,Solution,momentum", csv)
+    PDEStudio.manager.labels[:component_2] = "other"
+    PDEStudio.load_and_apply_csv!(joinpath(dir, "look.csv"))
+    @test PDEStudio.manager.labels[:component_2] == "momentum"
+    studio_set!(:component => 2)
+    @test only(colorbars()).label[] == "momentum"
+
+    # 6. a scalar field keeps its label, whatever name component_1 has
+    reset_plotter!()
+    launch_plotter(test_advection_1d(); style = :lines)
+    PDEStudio.set_label!(:component_1, "scalar")
+    studio_set!(:t => 0.0)
+    @test ylab() == "Solution"
+    reset_plotter!()
+end
+
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")
