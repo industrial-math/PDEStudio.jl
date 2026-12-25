@@ -31,6 +31,11 @@ group goes into `TEST_GROUPS` in `runtests.jl` **and** into the workflow's `test
 the list silently doesn't run in CI. Group names match `^[a-z0-9][a-z0-9._-]*$`. (The GitHub App can't push
 workflow files; a change of the list goes to the maintainer as a patch.)
 
+The **Syntax** workflow (`.github/workflows/syntax.yml`) fails within about a minute, before any precompilation, when a
+`.jl` file under `src/`, `test/` or `docs/` doesn't parse (a merge that dropped an `end`), when `test/runtests.jl` has two
+top-level testsets of the same name, or when a tracked md/jl/toml/yml file has merge conflict markers. Run it locally
+(a few seconds, no environment needed) before committing a merge or rebase: `julia .github/scripts/syntax_check.jl`.
+
 The suite ends with browser tests (`test/browser/`): the studio served with WGLMakie, driven in headless
 Chromium by `upload.js` (real clicks, file chooser, drops). They run when node, `test/browser/node_modules` and a
 Chromium (`chromium` on the PATH, `PDESTUDIO_CHROMIUM`, or Playwright's) are there, and are skipped otherwise;
