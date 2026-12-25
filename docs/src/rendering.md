@@ -121,3 +121,41 @@ the look, *UI → Y Axis (1D) → transform*: the button **›** of the row step
   a configuration with a reference; without one they are never evaluated, and `describe_studio` and the error of
   `studio_set!(:u_axis => :mass_error)` say so.
 
+#### 6. Log Axes with Zeros: Floor and Symlog
+A log axis can't draw values that are zero or negative: by default, line and scatter plots leave them out and the
+axis stays logarithmic, so the drift of a mass is missing at its first point and a quantity that is conserved exactly
+draws nothing. The axes of 1D plots (*UI → X Axis (1D)* and *UI → Y Axis (1D)*, `:x_axis_1d`, `:y_axis_1d`) have two
+ways to show them:
+
+| Option | Values | Draws |
+|:-------|:-------|:------|
+| `log_floor` | a number > 0; `0.0` (default): none | on a log axis (`log_scale`), the values at or below the floor *at* the floor |
+| `symlog` | `true` / `false` (default) | a symlog scale instead of `log_scale`: linear for `\|v\| ≤ linthresh`, logarithmic beyond |
+| `linthresh` | a number > 0; `0.0` (default): automatic | the linear range of the symlog scale; automatic: the power of ten at or below the smallest magnitude drawn that isn't zero |
+
+```julia
+studio_option!(:y_axis_1d, :transform, :abs_relative_change)   # |M / M₀ − 1|: 0 at t = 0, 0 everywhere if conserved
+studio_option!(:y_axis_1d, :log_scale, true)
+studio_option!(:y_axis_1d, :log_floor, 1e-16)                    # zeros on the floor
+studio_option!(:y_axis_1d, :symlog, true)                        # or: 0 on a linear part, decades above it
+```
+
+* **The floor is never taken for data.** It is drawn as a dotted line across the plot, its tick is labelled `≤ 10⁻¹⁶`,
+  and no tick lies below it. `describe_studio` names it, `studio_state().plots[i].scales` reports
+  it (`floor`), `studio_rates` and the slopes of `studio_export_data` give no slope at points on the floor, and the
+  Markdown table of `studio_export_data` says that the values listed as the floor are at or below it. The numbers of
+  `studio_data` and of the export are those drawn (the floor). A floor above some positive values draws them at the
+  floor as well. The floor applies to log axes only; it stays set while the axis is linear or symlog.
+* **Symlog.** Zero and negative values are drawn as they are, so signed quantities (a signed mass error) show both
+  sides. The ticks are 0 and the decades (or every second, third, … decade) beyond the linear range, `−10⁻⁶` for
+  negative values; a range on one side of the linear part gets the ticks of a log axis. `symlog` and `log_scale`
+  exclude each other: switching one on (button or `studio_option!`) switches the other off; in a file with both,
+  `symlog` wins. `studio_state().plots[i].scales` gives `kind = :symlog` and the `linthresh` in use.
+* **Everywhere the axis is.** Both act after the display transforms (§5), on the curves, External Series (on the floor
+  too), insets (the floor line, the symlog ticks), manual limits (`lims`), reversed axes, zoom and pan
+  (`studio_zoom!`, `studio_pan!` move on the scale) and exports. Gridded and particle plots of 2D and 3D axes are not
+  affected.
+* **Stored in the look.** The options are saved in the state CSV of an export (`UI, y_axis_1d, log_floor`, `symlog`,
+  `linthresh`, and the same for `x_axis_1d`) and in look presets, so loading the export draws the same figure. An
+  export or look written before the options existed loads unchanged: no floor, no symlog.
+

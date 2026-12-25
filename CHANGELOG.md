@@ -18,6 +18,15 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   `studio_state().transform` name the transform. Nothing is written into the data: the transform is a look option,
   stored in the state CSV (`UI, y_axis_1d, transform` and `transform_reference`, new optional keys) and in look
   presets, so an export loaded again draws the same figure. Exports written before load unchanged (untransformed).
+- **Log axes with zeros: floor and symlog scale.** The axes of 1D plots take `log_floor` (on a log axis the values at
+  or below the floor are drawn at it, e.g. an exactly conserved mass drift, marked by a dotted line and a tick label
+  `≤ floor`; `studio_rates` and the export's slopes leave those points out) and `symlog` with `linthresh` (a scale linear
+  for `|v| ≤ linthresh`, automatic by default, and logarithmic beyond, with ticks at 0 and the decades; `symlog` and
+  `log_scale` switch each other off). Set with `studio_option!(:y_axis_1d, :log_floor, 1e-16)` /
+  `studio_option!(:y_axis_1d, :symlog, true)` or on *UI → X/Y Axis (1D)*; they work with display transforms, External
+  Series, insets, manual and reversed limits, zoom and pan. `studio_state().plots[i].scales` and `describe_studio`
+  report the scale, linear range and floor. Stored in the state CSV and looks (`UI, x_axis_1d / y_axis_1d, log_floor`,
+  `symlog`, `linthresh`, new optional keys); exports and looks written before load unchanged.
 - **Why a registered statistic is not offered:** `describe_studio`, `studio_controls` and the error of
   `studio_set!(:u_axis => :mass_error)` say that statistics comparing with a reference (`mass_error`, `relative_mass`,
   the errors) need a configuration with a reference, and that statistics of the data alone are computed by a run.

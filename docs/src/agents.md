@@ -181,6 +181,12 @@ left out of the drawing; the axis stays logarithmic. A log-scaled x axis over a 
 `N`) has its ticks at the swept values (20, 40, 80, …; every second or third one if the labels don't fit), other log
 axes at decades.
 
+To keep such values visible, the axes of 1D plots take a floor or a symlog scale (see *Log Axes with Zeros* in the
+rendering guide): `studio_option!(:y_axis_1d, :log_floor, 1e-16)` draws the values at or below 1e-16 at the floor
+(a dotted line, tick label `≤ 10⁻¹⁶`; `studio_rates` gives no slope there), and `studio_option!(:y_axis_1d, :symlog,
+true)` a scale linear for `|u| ≤ linthresh` (`:linthresh`, 0: automatic) and logarithmic beyond, for signed values
+too (it switches `log_scale` off). `studio_state().plots[i].scales` reports the scale, linear range and floor of each axis.
+
 1D curves can be drawn transformed, without changing the data: `studio_option!(:y_axis_1d, :transform, kind)` with
 `kind` one of `:none`, `:abs`, `:change` (`u − u₀`), `:relative_change` (`u / u₀ − 1`), `:abs_relative_change`,
 `:diff` (`u[i] − u[i−1]`) or `:ratio_to` (`u / u_ref`, the method set with `studio_option!(:y_axis_1d,
@@ -214,7 +220,7 @@ the window. The view they set stays while sliders move and the data updates (the
 Camera* button), until [`studio_reset_view!`](@ref) or until [`studio_set!`](@ref) or [`studio_press!`](@ref) changes
 the plotted variables, the plot style or the comparison: the old limits would show the wrong range, so the plots follow
 the data again. A view locked with the *Lock Camera* button, or loaded with a preset or CSV file, stays. Angles
-are in degrees; log-scaled axes zoom and pan on the log scale. Zooming a 3D plot narrows its limits, so what lies
+are in degrees; log and symlog axes zoom and pan on their scale. Zooming a 3D plot narrows its limits, so what lies
 outside is cut off, as when zooming with the mouse.
 
 ## An agent's loop
