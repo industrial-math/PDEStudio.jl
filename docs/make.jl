@@ -30,6 +30,7 @@ makedocs(
             "Volume" => "render/volume.md",
         ],
         "Exploration" => "sliders.md",
+        "Publication Figures" => "figures.md",
         "Scripting & AI Agents" => "agents.md",
         "API Reference" => "api.md",
         "AI Signoff Report" => "aisignoff.md",

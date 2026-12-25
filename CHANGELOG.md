@@ -4,6 +4,20 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Publication figures: `render_figure` and figure manifests.** A small TOML file (`<name>.figure.toml`, version 1)
+  lists panels, each an exported state CSV of the studio, with their cells (row, column, spans) and tags, and owns
+  only the page: width and unit (cm, mm, in, pt), gaps, margins, background, PNG resolution and the tags' text style.
+  `render_figure(path; out, save_path, formats)` draws every panel as the export draws it, in a headless studio of its
+  own, read-only (nothing computed, nothing written into the store), scales the whole page uniformly to its exact
+  width (PNG in whole pixels, PDF page in whole points) and writes the images and a render report
+  (`<out>.render.toml`: resolved CSVs, blueprints, run files with sizes, warnings, page scale and sizes, versions of
+  the loaded modules). Manifests with unknown keys (plot settings belong in the panel CSVs), overlapping cells,
+  look-only CSVs and similar mistakes are refused; a failing panel (runs missing from the store, an unsupported plot
+  style) names its id and leaves earlier output untouched. New docs page *Publication Figures*. TOML (a standard
+  library) is a new dependency.
+
 ## 0.9.5 - 2026-12-25
 
 ### Added

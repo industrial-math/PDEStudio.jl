@@ -6,6 +6,10 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- New: `render_figure("fig.figure.toml")` composes a page of exported panel CSVs (a small TOML manifest gives the
+  page width, cells and tags) into a PNG/PDF of exact width, with a render report; see *Publication Figures* in the
+  docs. Lines and heatmaps (flat and surface) are supported so far; panels can't share a legend or colourbar yet.
+
 ## 0.9.5 - 2026-12-25
 
 - New: 1D curves can be drawn transformed (relative change, its absolute value, difference, ratio to a method, …)
