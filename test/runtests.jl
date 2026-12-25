@@ -5422,6 +5422,8 @@ ingroup("agent") && @testset "External Series with line width 0 (headless)" begi
     img = shot("method0")
     h, w = size(img)
     @test dark(img, 1:(h ÷ 8), 1:w) > 200 && dark(img, 1:h, (3w ÷ 4):w) > 500
+end
+
 ingroup("agent") && @testset "Component names on the colourbar and the y label (R7, headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
