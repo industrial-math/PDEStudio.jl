@@ -5694,5 +5694,158 @@ ingroup("agent") && @testset "Component names on the colourbar and the y label (
     reset_plotter!(); reset_manager!()   # (the component names, e.g. component_1 = "scalar", would stay)
 end
 
+ingroup("agent") && @testset "Open stored runs: run files as one configuration, computing off (headless)" begin
+    studio_headless!()
+    reset_plotter!(); reset_manager!()
+    if !PDEStudio._HAS_CONFIG_FROM_FILES
+        # (the PDEStudioCore installed has no `config_from_files`: the features say so instead of failing late)
+        @info "Skipping the tests of opening stored runs: the installed PDEStudioCore " *
+              "$(pkgversion(PDEStudioCore)) has no `config_from_files` (needs the release after 0.12.3)."
+        err = try launch_plotter([joinpath(mktempdir(), "a.jld2")]); nothing catch e; e end
+        @test err isa ErrorException && occursin("newer PDEStudioCore", err.msg)
+        @test_throws ErrorException set_sim_config!(joinpath(mktempdir(), "a.jld2"))
+        @test_skip "opening stored runs (needs PDEStudioCore with config_from_files)"
+    else
+        store = mktempdir()
+        set_save_path!(store); set_figure_path!(mktempdir())
+        data_dir = joinpath(store, "data")
+        ex = test_advection_1d(); ex.shared[:N] = 24
+        s = run_all_simulations(ex)
+        files = String[f for f in s.files if f !== nothing]
+        params = [PDEStudioCore._store_params(f) for f in files]
+        pick(scheme) = files[findfirst(p -> p[:scheme] == scheme && p[:cfl] == 0.5, params)]
+        two = [pick("upwind"), pick("lax_wendroff")]
+        sums() = Dict(f => bytes2hex(open(PDEStudioCore.sha256, joinpath(data_dir, f))) for f in readdir(data_dir))
+        before = sums()
+        unchanged() = all(get(sums(), f, "") == c for (f, c) in before)
+        status() = studio_state().status
+
+        # 1. launch_plotter(files): one configuration, one method per file, computing off; restored afterwards
+        set_compute!(true)
+        launch_plotter(two; labels = ["upwind", "lw"], style = :lines)
+        st = studio_state()
+        @test st.config.methods == [:lw, :upwind] && st.config.active_methods == [:upwind, :lw]
+        @test isempty(st.config.swept) && st.config.solver === :solve_advection_1d
+        @test st.opened_files == abspath.(two)
+        @test !PDEStudio._COMPUTE[] && isempty(st.missing_runs)
+        @test all(r -> r !== nothing, values(st.plots[1].value_ranges)) && length(st.plots[1].value_ranges) == 2
+        @test occursin("Stored runs", sprint(describe_studio))
+        # (computing stays off for them: also with statistics registered that the files lack, nothing is written)
+        @test set_compute!(true) == false && !PDEStudio._COMPUTE[]
+        set_stat_preset!("hyperbolic")
+        studio_press!(:run)
+        @test unchanged() && readdir(data_dir) == sort!(collect(keys(before)))
+        @test occursin("Stored runs, computing off: 2 runs, 2 shown", status().text)
+        reset_stat_registry!()
+        # (another configuration gets the setting back: set_compute!(true) was asked for while the runs were shown)
+        launch_plotter(test_heat_1d(); style = :lines, compute = false)
+        @test !PDEStudio._COMPUTE[] && isempty(studio_state().opened_files)
+        launch_plotter(two; style = :lines)
+        @test studio_state().config.methods == [:run_1, :run_2] && !PDEStudio._COMPUTE[]
+        set_sim_config!(test_heat_1d())
+        @test !PDEStudio._COMPUTE[]   # (it was off before the runs)
+        set_compute!(true)
+
+        # 2. set_sim_config!(files) in an open window, a single run file (no methods), labels refused by Core
+        launch_plotter(test_heat_1d(); style = :lines)
+        @test PDEStudio._COMPUTE[]
+        set_sim_config!(two; labels = [:a, :b]); studio_press!(:run)
+        @test studio_state().config.active_methods == [:a, :b] && !PDEStudio._COMPUTE[]
+        set_sim_config!(two[1]); studio_press!(:run)                     # (one .jld2 path)
+        @test studio_state().config.active_methods == [PDEStudio.DEFAULT_METHOD]
+        @test studio_state().opened_files == [abspath(two[1])]
+        @test_throws ArgumentError set_sim_config!(two; labels = ["default", "b"])
+        @test_throws ArgumentError set_sim_config!(two; labels = ["a"])
+
+        # 3. files outside the store are refused with the remedy, and nothing is copied
+        listing = readdir(data_dir)
+        elsewhere = mktempdir()
+        outside = joinpath(elsewhere, basename(two[1])); cp(two[1], outside)
+        err = try set_sim_config!([outside]); nothing catch e; e end
+        @test err isa ArgumentError && occursin("import_sim_data", err.msg)
+        other_store = mktempdir(); mkpath(joinpath(other_store, "data"))
+        foreign = joinpath(other_store, "data", basename(two[2])); cp(two[2], foreign)
+        err = try launch_plotter([foreign]); nothing catch e; e end
+        @test err isa ArgumentError && occursin("set_save_path!", err.msg)
+        @test readdir(data_dir) == listing && readdir(elsewhere) == [basename(outside)]
+
+        # 4. The window: Load (path box, several paths and names of the store), drop, Browse (a .jld2 path)
+        launch_plotter(test_heat_1d(); style = :lines)
+        w = PDEStudio.manager.widgets
+        load!(text) = (PDEStudio._show_editor_text!(w[:export_text], text); w[:load_config_button].clicks[] += 1)
+        load!(join(basename.(two), "; "))                                 # (names: looked up in the store)
+        @test studio_state().config.active_methods == [:run_1, :run_2] && !PDEStudio._COMPUTE[]
+        @test occursin("Opened 2 stored runs", status().text) && status().level === :ok
+        @test length(studio_state().plots[1].value_ranges) == 2          # (shown at once)
+        load!(outside)                                                     # (refused; the studio stays as it was)
+        @test status().level === :error && occursin("Not opened", status().text) &&
+              occursin("import_sim_data", status().text)
+        @test studio_state().opened_files == abspath.(two)
+        launch_plotter(test_heat_1d(); style = :lines)
+        @test PDEStudio._COMPUTE[]
+        events(PDEStudio.manager.master_fig.scene).dropped_files[] = reverse(two)
+        @test studio_state().opened_files == abspath.(reverse(two)) && !PDEStudio._COMPUTE[]
+        events(PDEStudio.manager.master_fig.scene).dropped_files[] = [foreign]
+        @test status().level === :error && occursin("set_save_path!", status().text)
+        PDEStudio._request_load(two[2])                                    # (Browse… gives one path)
+        @test studio_state().opened_files == [abspath(two[2])]
+
+        # 5. Browser uploads: a run the store holds (same content) opens from the store, any other is refused
+        @test PDEStudio.receive_upload!([basename(f) => read(f) for f in two]) == two[1]
+        @test studio_state().opened_files == abspath.(two)
+        listing = readdir(data_dir)
+        changed = read(two[1]); changed[end] ⊻= 0x01
+        @test isnothing(PDEStudio.receive_upload!([basename(two[1]) => changed]))
+        @test status().level === :warn && occursin("isn't a run of the store", status().text)
+        @test readdir(data_dir) == listing && !isdir(joinpath(PDEStudio.upload_dir(), first(splitext(basename(two[1])))))
+
+        # 6. The state CSV reloads the view: from the CSV alone, or dropped together with the run files
+        launch_plotter(two; labels = ["upwind", "lw"], style = :lines)
+        studio_set!(:t => 1.0)
+        studio_option!(:labels, :title, "two stored runs")
+        studio_set!(:methods => [:lw, :upwind]); studio_press!(:run)
+        view() = (s = studio_state(); (s.config.methods, s.config.active_methods, s.axes, s.style,
+                  [(sl.name, round(sl.value; digits = 6)) for sl in s.sliders], [p.value_ranges for p in s.plots],
+                  PDEStudio.manager.ui[:labels][:title]))
+        exported = view()
+        csv = studio_export("two_runs"; formats = [:png])[end]
+        rows = readlines(csv)
+        @test any(startswith("Metadata,General,opened_files,"), rows) && any(startswith("Metadata,General,opened_labels,"), rows)
+        launch_plotter(test_heat_1d(); style = :lines)
+        set_sim_config!(csv); studio_press!(:run)
+        @test view() == exported && !PDEStudio._COMPUTE[] && studio_state().opened_files == abspath.(two)
+        launch_plotter(test_heat_1d(); style = :lines)
+        events(PDEStudio.manager.master_fig.scene).dropped_files[] = [csv; two]
+        studio_press!(:run)
+        @test view() == exported
+        launch_plotter(test_heat_1d(); style = :lines)
+        set_sim_config!([csv; two]); studio_press!(:run)
+        @test view() == exported
+        @test_throws ArgumentError set_sim_config!([csv; outside])        # (the run files must be runs of the store)
+        # (a run the store doesn't hold any more is left out, with a note; none at all: an error saying what to do)
+        moved = joinpath(mktempdir(), basename(two[2])); mv(two[2], moved)
+        try
+            set_sim_config!(csv); studio_press!(:run)
+            @test studio_state().config.methods == [:upwind] && occursin("1 of its 2 runs are not in", status().text * PDEStudio.manager.source_note)
+        finally
+            mv(moved, two[2])
+        end
+        set_save_path!(mktempdir())
+        err = try set_sim_config!(csv); nothing catch e; e end
+        @test err isa ArgumentError && occursin("set_save_path!", err.msg)
+        set_save_path!(store)
+        # (a CSV of an ordinary configuration with run files is refused)
+        launch_plotter(test_heat_1d(); style = :lines)
+        plain = studio_export("plain"; formats = [:png])[end]
+        @test_throws ArgumentError set_sim_config!([plain; two])
+        @test !any(startswith("Metadata,General,opened_files,"), readlines(plain))
+
+        # nothing was written into the run files
+        @test unchanged()
+        set_compute!(true)
+    end
+    reset_plotter!(); reset_manager!()
+end
+
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")

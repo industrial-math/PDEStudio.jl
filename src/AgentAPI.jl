@@ -575,9 +575,10 @@ What the studio shows, as data (the same as [`describe_studio`](@ref) prints): t
 configuration (solver, methods, swept parameters), the plot style and the variables on the axes, the comparison,
 the sliders, and per subplot its title, axis labels, shown limits (and 3D camera angles in degrees) and the range of
 the plotted values per method (`value_ranges`, by the keys of [`studio_data`](@ref); `labels`: the legend's name of
-each); with `set_compute!(false)` the runs that are missing (`missing_runs`); the display transform of the 1D curves
-(`transform`: `kind`, `reference`, whether the shown style `applied` it, its `label`, and `notes` on curves it can't
-draw). Use it to check
+each); with `set_compute!(false)` the runs that are missing (`missing_runs`); for stored runs opened from their files
+(`launch_plotter(files)`) the files, in the order of their methods (`opened_files`, else empty); the display transform
+of the 1D curves (`transform`: `kind`, `reference`, whether the shown style `applied` it, its `label`, and `notes` on
+curves it can't draw). Use it to check
 the result of an action; [`studio_data`](@ref) gives the plotted
 numbers themselves.
 
@@ -611,6 +612,7 @@ function studio_state()
         compare = (target = target, plots = copy(labels)),
         transform = _transform_state(),
         missing_runs = copy(manager.missing_runs),   # (set_compute!(false): runs not stored, not computed)
+        opened_files = copy(manager.opened_files),   # (stored runs opened as the configuration, one per method)
         camera_locked = manager.camera_locked[],
         pending = [k for k in (:Simulation, :Layout, :Plot) if manager.flags[k][]],
         sliders = [_slider_state(key) for key in _shown_sliders()],
@@ -695,6 +697,12 @@ function describe_studio(io::IO = stdout)
             println(io, "  swept $k = ", _short(join(string.(v), ", "), 100),
                     k in unslid ? "  (no slider: the plots show the first value; set_max_params! opens more)" : "")
         end
+    end
+    if !isempty(s.opened_files)
+        names = isempty(manager.opened_labels) ? fill("", length(s.opened_files)) :
+                string.(manager.opened_labels) .* " = "
+        println(io, "Stored runs (opened from their files, computing off): ",
+                _short(join(names .* basename.(s.opened_files), ", "), 300))
     end
     isempty(s.missing_runs) || println(io, "Missing runs (not computed, set_compute!(false)): ",
                                         _short(join(_run_label.(s.missing_runs), "; "), 300))

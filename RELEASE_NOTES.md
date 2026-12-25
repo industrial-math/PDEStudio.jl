@@ -10,6 +10,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
   with `studio_option!(:y_axis_1d, :transform, …)` or *UI → Y Axis (1D)*; the runs are not changed. State CSV files
   get two new rows (`UI, y_axis_1d, transform` and `transform_reference`); older PDEStudio versions ignore them and
   draw the curves untransformed.
+- **New:** open stored runs (`.jld2`) in the studio as one configuration, one method per file, with computing off:
+  `launch_plotter(files)`, `set_sim_config!(files)`, or Load / drop of the files. Needs the PDEStudioCore release that
+  has `config_from_files` (after 0.12.3); with an older one PDEStudio says that a newer PDEStudioCore is needed.
 
 ## 0.9.4 - 2026-12-09
 
