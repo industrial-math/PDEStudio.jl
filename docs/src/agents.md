@@ -106,6 +106,24 @@ where the style has one, count for the limits of 1D plots and are drawn by expor
 (`studio_option!(:series, :line_style, :dot)`, `:data` holds the points), saved with the look;
 `studio_clear_series!()` removes them. In the window the same comes from loading a plain two-column CSV.
 
+Each series can have its own look and error bars, and the columns of a table can be chosen by name:
+
+```julia
+studio_add_series!("experiment", Ns, errs; style = :markers, marker = :rect, marker_size = 12, color = :black,
+                   errors = σ)                                  # markers only, symmetric bars y ± σ
+studio_add_series!("fit", Ns, fit; style = :lines, line_style = :dot, line_width = 2,
+                   errors = (down, up))                         # line only, asymmetric bars
+studio_add_series!("forces.csv"; x = :t, y = :CD_cv, errors = (:lo, :hi), group = :label)   # one series per label
+```
+
+`style` is `:lines`, `:markers` or `:markers_lines`; `marker`, `marker_size`, `line_style` and `line_width` override
+the scope's options for that series (kept in `series_styles`, `label => Dict(:style => :markers, …)`), the error bars
+are kept in `series_errors` (`label => [(down, up), …]`). The points of a CSV are copied into the look, so an
+exported state CSV dropped into the studio draws the series again, error bars and looks included. On a log axis
+the points it can't show are left out, with their error bars, and so is a bar whose low end isn't positive. The
+window offers the same on the page *UI → External Series*: the rows `series_styles` and `series_errors`, and
+`csv_x`, `csv_y`, `csv_errors`, `csv_group`, the columns that **Load** (or a drop) of a CSV with a header reads.
+
 **Zoom insets:** [`studio_inset!`](@ref) adds a small axis in a corner of a 1D subplot that shows its curves in a
 region (e.g. a contact discontinuity), with a box marking the region; exports draw it, `studio_clear_insets!()` removes
 them. The insets are the UI option page *UI → Zoom Inset*, saved with the look: the first has the named options

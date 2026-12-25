@@ -10,6 +10,10 @@ stores the simulations; each note says when a release needs a newer one. Before 
   with `studio_option!(:y_axis_1d, :transform, …)` or *UI → Y Axis (1D)*; the runs are not changed. State CSV files
   get two new rows (`UI, y_axis_1d, transform` and `transform_reference`); older PDEStudio versions ignore them and
   draw the curves untransformed.
+- External Series can have their own look (markers only, line only, marker, sizes, line style) and error bars, and
+  a CSV table's columns can be chosen by name (`studio_add_series!(path; x = :t, y = :CD_cv, errors = :err)`, or the
+  `csv_*` rows of *UI → External Series* before **Load**). The look stores them in new keys of the UI scope `series`;
+  older PDEStudio versions ignore these keys (they draw the series with the common look, without error bars).
 
 ## 0.9.4 - 2026-12-09
 

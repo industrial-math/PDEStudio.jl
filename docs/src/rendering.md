@@ -29,7 +29,10 @@ Instead of constantly tweaking sliders to compare states, you can unroll your di
 ### 🔀 Grid and Particle Styles
 
 The style page groups the styles by geometry; the last group, **Particles**, draws the data as particles at their
-positions (Lagrangian, as computed, nothing is resampled), every other style draws it on a grid (Eulerian).
+positions (Lagrangian, as computed, nothing is resampled), every other style draws it on a grid (Eulerian), at the
+display resolution (*Files → Resolution ›*, `set_resolution!`; 100 points per space axis by default): grid data of
+another resolution is resampled onto it. Data from outside (`studio_add_series!`, a CSV table) is drawn at its own
+points as an External Series, with its own look and error bars if given.
 PDEStudioCore converts data of the other kind (particle data is interpolated onto a grid, grid data becomes
 particles), so every style shows every dataset:
 
