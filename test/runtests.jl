@@ -248,6 +248,34 @@ function dummy_tuple_solver(params::ParamDict)
     return create_sim_data(x, u, t, params; time_dim=:t)
 end
 # ==============================================================================
+# --- A FRESH STUDIO: the state every top-level testset starts from ---
+# ==============================================================================
+# Every top-level testset of the agent group (and the shared setup of the UI groups) starts with `fresh_studio!()`,
+# so it doesn't depend on what an earlier testset left behind (loaded configurations, looks, labels, series, options,
+# settings), and the order of the testsets doesn't matter. `reset_manager!` resets everything held by the manager; the
+# rest is global state of PDEStudio and PDEStudioCore, listed here.
+const BASE_STAT_REGISTRY = deepcopy(PDEStudioCore.get_stat_registry())   # (:pointwise_diff, registered above)
+const DEFAULT_FILE_DIALOG = PDEStudio.FILE_DIALOG[]
+function fresh_studio!(; headless::Bool = true)
+    headless && studio_headless!()               # CairoMakie, figures never shown
+    reset_plotter!()                             # closes the window, stops an animation
+    set_save_path!(mktempdir())                  # empty data store, no preset files (reset_manager! loads those found)
+    set_figure_path!()                           # figures under the save path (the default)
+    PDEStudioCore.set_target_module!(@__MODULE__)
+    PDEStudioCore.set_stat_registry!(BASE_STAT_REGISTRY)   # (testsets that want "hyperbolic" load it themselves)
+    PDEStudioCore.enable_cache!(false)
+    # (kept by reset_manager!; set only when they differ: each call resets the plotter again)
+    manager.mode[] === :eulerian || set_mode!(:eulerian)
+    manager.allowed_dims == (:x, :y, :z, :t) || set_allowed_dims!((:x, :y, :z, :t))
+    manager.max_params == 2 || set_max_params!(2)
+    reset_manager!()                             # configuration, looks, labels, value labels, series, insets, UI options
+    set_compute!(true)                           # (after reset_manager!: no stored runs are open then)
+    set_error_field!(false)
+    PDEStudio.FILE_DIALOG[] = DEFAULT_FILE_DIALOG
+    return nothing
+end
+
+# ==============================================================================
 # --- HELPERS (no window needed) ---
 # ==============================================================================
 ingroup("helpers") && @testset "PDEStudio: Helpers" begin
@@ -1373,10 +1401,7 @@ end
 # --- SCRIPTING AND AGENT API (no display: the group runs without DISPLAY, CairoMakie only) ---
 # ==============================================================================
 ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     launch_plotter(test_advection_1d())
     snapdir_hunt = mktempdir()
     hunt_ax() = first(PDEStudio._plot_axes())
@@ -1512,10 +1537,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: editor input and options (hea
 end
 
 ingroup("agent") && @testset "Bug hunt 2026-12-08: removed dead options and contour page lists (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     launch_plotter(test_advection_1d())
     removed = [(:plot_style, :bottom_margin), (:plot_style, :show_lines), (:plot_style, :show_scatter),
                (:axis_general, :sort_legend), (:axis_general, :legend_pos)]
@@ -1586,10 +1608,8 @@ end
 
 
 ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
+    fresh_studio!()
     snapdir = mktempdir()
-    reset_plotter!()
     @test_throws ArgumentError describe_studio(devnull)          # no window yet
     @test_throws ArgumentError studio_snapshot()
 
@@ -2377,9 +2397,7 @@ ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" beg
 end
 
 ingroup("agent") && @testset "Review fixes 2026-11-12 (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     set_stat_preset!("hyperbolic")
     shared = create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d)
     methods = create_method_dict(:upwind => create_param_dict(:scheme => "upwind"),
@@ -2465,10 +2483,7 @@ ingroup("agent") && @testset "Review fixes 2026-11-12 (headless)" begin
 end
 
 ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configurations (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     set_stat_preset!("hyperbolic")
     # what an export shows: style, axes, comparison, lines, sliders and the plotted values
     view(s = studio_state()) = (style = s.style, axes = s.axes, compare = s.compare, lines = manager.line_state[[1, 3]],
@@ -2568,10 +2583,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: loading and binding configura
 end
 
 ingroup("agent") && @testset "Reversed log axes, colours of External Series (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     set_stat_preset!("hyperbolic")
     config = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
                               create_method_dict(:upwind => create_param_dict(:scheme => "upwind"),
@@ -2619,11 +2631,9 @@ ingroup("agent") && @testset "Reversed log axes, colours of External Series (hea
 end
 
 ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
+    fresh_studio!()
     figs = mktempdir()
     set_figure_path!(figs)
-    reset_plotter!()
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     config = SimulationConfig(create_param_dict(:N => 24, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
                               create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
@@ -2685,11 +2695,9 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: export path (headless)" begin
 end
 
 ingroup("agent") && @testset "Export decisions 2026-12-09: pending run, .csv name (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
+    fresh_studio!()
     figs = mktempdir()
     set_figure_path!(figs)
-    reset_plotter!()
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     mkconfig(N) = SimulationConfig(create_param_dict(:N => N, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
                                    create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
@@ -2722,10 +2730,7 @@ ingroup("agent") && @testset "Export decisions 2026-12-09: pending run, .csv nam
 end
 
 ingroup("agent") && @testset "Studio features: window access, lines with compared methods" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     set_stat_preset!("hyperbolic")
     config = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
                               create_method_dict(:upwind => create_param_dict(:scheme => "upwind"),
@@ -2841,10 +2846,7 @@ ingroup("agent") && @testset "Studio features: window access, lines with compare
 end
 
 ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
 
     # 1. A dimension slider reports the time of the snapshot drawn (the one the title prints), not its grid position:
     #    stored at t = 0 and 0.5, the slider at 0.2 draws t = 0 (u[2] = 2 + t)
@@ -2918,10 +2920,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: agent API (headless)" begin
 end
 
 ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     set_stat_preset!("hyperbolic")
     config = SimulationConfig(create_param_dict(:N => 48, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
                               create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind];
@@ -2965,10 +2964,7 @@ ingroup("agent") && @testset "Study recommendations 2026-11-29 (headless)" begin
 end
 
 ingroup("agent") && @testset "Bug hunt 2026-12-08: plot data (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     set_stat_preset!("hyperbolic")
     nearest_idx(a, v) = argmin(abs.(a .- v))
 
@@ -3055,10 +3051,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot data (headless)" begin
 end
 
 ingroup("agent") && @testset "Bug hunt 2026-12-08: times of compare and lines over time (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     # A sweep over the final time changes the time axis (T_end = 0.5: 8 snapshots up to 0.55, T_end = 4: 52 up to
     # 4.0); `tag` doesn't (the solver ignores it). Comparisons and lines over time are at the selected run's times.
     tcfg = SimulationConfig(create_param_dict(:cfl => 0.5, :N => 40, :T_end => 0.5, :tag => 1,
@@ -3152,10 +3145,9 @@ end
 
 any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" begin
     # 0. Setup Temporary Environment & 3D Simulation Sweep
-    set_stat_preset!("hyperbolic")
-    set_save_path!(mktempdir())
+    fresh_studio!(headless = false)
     @test isnothing(reset_manager!())
-    set_mode!(:eulerian)
+    set_stat_preset!("hyperbolic")
 
     GLMakie.activate!()
 
@@ -5423,10 +5415,7 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
 end
 
 ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
 
     # 1. Colour, marker and line style of a drawn method come from its style index (as in the legend), also when an
     #    earlier method has no data
@@ -5484,10 +5473,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" be
 end
 
 ingroup("agent") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     # A solution whose mass drifts by a known amount: M(t) = M(0)(1 + a t²); `:conserved` keeps it exactly
     src = mktempdir()
     write(joinpath(src, "drift_solver.jl"), """
@@ -5666,11 +5652,9 @@ ingroup("agent") && @testset "Display transforms of 1D curves, hint for missing 
 end
 
 ingroup("agent") && @testset "External Series with line width 0 (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
+    fresh_studio!()
     figs = mktempdir()
     set_figure_path!(figs)
-    reset_plotter!()
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     launch_plotter(test_advection_1d())
     studio_add_series!("paper", [0.1, 0.2, 0.5], [2.0, 2.5, 2.2])
@@ -5716,10 +5700,7 @@ ingroup("agent") && @testset "External Series with line width 0 (headless)" begi
 end
 
 ingroup("agent") && @testset "Component names on the colourbar and the y label (R7, headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     vcfg() = SimulationConfig(create_param_dict(:N => 16, :sim_func_name => :vector_solver_1d), create_method_dict(), Symbol[];
                               varied = create_varied_dict(:N => [16, 32]))
     colorbars() = [c.content for c in PDEStudio._plot_layout().content if c.content isa PDEStudio.Makie.Colorbar]
@@ -5798,10 +5779,7 @@ end
 # Particle pictures (R6 a–c): marker size in particle spacings, one colour and a legend entry per value of a field,
 # and the clip of the 3D particles; all of it part of the look (CSV), a look written before loads as it was drawn
 ingroup("agent") && @testset "Particle pictures: markers in spacings, categories, clip (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     # K×K (K×K×K) lattices in the unit square (cube), tags 1 bottom, 2 top, 3 sides, 0 inside
     @eval Main function pp_lattice_2d(p)
         K = p[:K]; g = range(0.5 / K, 1 - 0.5 / K, length = K)
@@ -5944,10 +5922,7 @@ ingroup("agent") && @testset "Particle pictures: markers in spacings, categories
 end
 
 ingroup("agent") && @testset "3D axis labels and colourbar gap (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
 
     # a vessel of particles: tick labels like "−0.1" and "0.15" at the default sizes
     @eval Main function vessel_particles_3d(p)
@@ -6048,10 +6023,7 @@ ingroup("agent") && @testset "3D axis labels and colourbar gap (headless)" begin
 end
 
 ingroup("agent") && @testset "Log axes with zeros: floor and symlog scale (R4, headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
-    set_figure_path!(mktempdir())
-    reset_plotter!()
+    fresh_studio!()
     # The mass drift of the R3 tests: M(t) = M(0)(1 + a t²); its relative change is 0 at t = 0, and 0 everywhere for
     # `:conserved`
     src = mktempdir()
@@ -6282,6 +6254,7 @@ ingroup("agent") && @testset "Log axes with zeros: floor and symlog scale (R4, h
 end
 
 ingroup("agent") && @testset "External Series: style and error bars per series, CSV columns by name (headless)" begin
+    fresh_studio!()
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     launch_plotter(test_advection_1d())
     studio_set!(:x_axis => :x, :u_axis => :Solution)
@@ -6396,11 +6369,9 @@ ingroup("agent") && @testset "External Series: style and error bars per series, 
     studio_clear_series!()
 end
 ingroup("agent") && @testset "Publication layout: font, axis size in cm, math labels through the CSV (headless)" begin
-    studio_headless!()
-    set_save_path!(mktempdir())
+    fresh_studio!()
     figs = mktempdir()
     set_figure_path!(figs)
-    reset_plotter!()
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     LaTeXString = PDEStudio.Makie.LaTeXStrings.LaTeXString
     family(f) = f.family_name * " " * f.style_name
@@ -6576,8 +6547,7 @@ ingroup("agent") && @testset "Publication layout: font, axis size in cm, math la
     reset_plotter!()
 end
 ingroup("agent") && @testset "Open stored runs: run files as one configuration, computing off (headless)" begin
-    studio_headless!()
-    reset_plotter!(); reset_manager!()
+    fresh_studio!()
     if !PDEStudio._HAS_CONFIG_FROM_FILES
         # (the PDEStudioCore installed has no `config_from_files`: the features say so instead of failing late)
         @info "Skipping the tests of opening stored runs: the installed PDEStudioCore " *
