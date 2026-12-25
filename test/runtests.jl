@@ -5299,11 +5299,11 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         @test only(PDEStudio._plot_axes()).xlabelpadding[] == 7.0
         studio_set!(:plot_style => :heatmap_surface)
         ax3 = only(PDEStudio._plot_axes())
-        @test ax3 isa Makie.Axis3 && ax3.xlabeloffset[] == 40.0 && ax3.ylabeloffset[] == 40.0 && ax3.zlabeloffset[] == 50.0
+        @test ax3 isa Makie.Axis3 && ax3.xlabeloffset[] == 60.0 && ax3.ylabeloffset[] == 60.0 && ax3.zlabeloffset[] == 65.0
         studio_option!(:y_axis_nd, :label_offset_3d, 30.0)
         @test only(PDEStudio._plot_axes()).ylabeloffset[] == 30.0
         studio_option!(:x_axis_nd, :label_offset, 15.0)
-        studio_option!(:y_axis_nd, :label_offset_3d, 40.0)
+        studio_option!(:y_axis_nd, :label_offset_3d, 60.0)
 
         # a quoted label of spaces (to hide a label but keep its room) keeps them; unquoted cells are stripped
         path = joinpath(mktempdir(), "blank.csv")
@@ -5692,6 +5692,109 @@ ingroup("agent") && @testset "Component names on the colourbar and the y label (
     studio_set!(:t => 0.0)
     @test ylab() == "Solution"
     reset_plotter!(); reset_manager!()   # (the component names, e.g. component_1 = "scalar", would stay)
+end
+
+ingroup("agent") && @testset "3D axis labels and colourbar gap (headless)" begin
+    studio_headless!()
+    set_save_path!(mktempdir())
+    set_figure_path!(mktempdir())
+    reset_plotter!()
+
+    # a vessel of particles: tick labels like "−0.1" and "0.15" at the default sizes
+    @eval Main function vessel_particles_3d(p)
+        n = p[:n]
+        pts = vec([SVector(0.15 * j / n * cos(2π * i / n), 0.15 * j / n * sin(2π * i / n), 0.6 * k / n)
+                   for i in 1:n, j in 1:n, k in 1:n])
+        return create_sim_data([pts, pts], [[SVector(1000.0 + 50 * q[3]) for q in pts] for _ in 1:2], [0.0, 1.0], p)
+    end
+    vessel = SimulationConfig(create_param_dict(:n => 5, :sim_func_name => :vessel_particles_3d),
+                              create_method_dict(:a => create_param_dict()), [:a])
+    cb_gap() = (gl = PDEStudio._plot_layout(); c = last(only(manager.layout_dict[][:Colorbars]));
+                gl.addedcolgaps[c - 1].x)
+    window_width() = PDEStudio._studio_window().scene.viewport[].widths[1]
+
+    # 1. defaults: the labels clear the tick labels, the margins make room for them, the colourbar is near the box
+    @test PDEStudio.MASTER_UI_DICT[:x_axis_nd][:label_offset_3d] == 60.0
+    @test PDEStudio.MASTER_UI_DICT[:y_axis_nd][:label_offset_3d] == 60.0
+    @test PDEStudio.MASTER_UI_DICT[:z_axis_3d][:label_offset] == 65.0
+    @test PDEStudio.MASTER_UI_DICT[:axis_general][:colorbar_gap] == 16.0
+    launch_plotter(vessel; style = :particles_3d)
+    ax = only(PDEStudio._plot_axes())
+    @test ax isa Makie.Axis3 && (ax.xlabeloffset[], ax.ylabeloffset[], ax.zlabeloffset[]) == (60.0, 60.0, 65.0)
+    @test ax.protrusions[] == (45.0, 30.0, 50.0, 30.0)   # (z label on the left, x and y labels below)
+    @test cb_gap() == 16.0 - 30.0                        # (Makie's 30 px margin of the 3D axis counted in)
+
+    # 2. the gap is an option (studio_option! and the UI tab), negative values move the colourbar closer
+    studio_option!(:axis_general, :colorbar_gap, -10.0)
+    @test cb_gap() == -40.0
+    show_editor_page!(:ui, :axis_general)
+    i = findfirst(isequal(:colorbar_gap), manager.editor_row_keys)
+    @test !isnothing(i)
+    row_text, row_button = manager.widgets[Symbol("editor_row_", i, "_text")], manager.widgets[Symbol("editor_row_", i, "_button")]
+    row_text.stored_string[] = "4"; yield()
+    @test manager.ui[:axis_general][:colorbar_gap] == 4.0 && cb_gap() == 4.0 - 30.0
+    @test PDEStudio._apply_editor_input!(:ui, :axis_general, :colorbar_gap, manager.ui[:axis_general], ":far", nothing) == false
+    @test manager.ui[:axis_general][:colorbar_gap] == 4.0
+    row_button.clicks[] += 1; yield()                      # (the row's button: back to the default)
+    @test manager.ui[:axis_general][:colorbar_gap] == 16.0 && cb_gap() == -14.0
+    @test_throws Exception studio_option!(:axis_general, :colorbar_gap, "far")
+    studio_option!(:axis_general, :colorbar_gap, 16.0)
+
+    # 3. a turned camera: the z label on the right gets its whole room there (clear of the colourbar), the window grows
+    w0 = window_width()
+    studio_view!(azimuth = rad2deg(1.275π) + 90)
+    ax = only(PDEStudio._plot_axes())
+    @test ax.protrusions[] == (30.0, 65.0 + 24.0 + 6.0, 50.0, 30.0)
+    @test window_width() > w0
+    @test cb_gap() == -14.0
+    studio_reset_view!()
+    ax = only(PDEStudio._plot_axes())
+    @test ax.protrusions[] == (45.0, 30.0, 50.0, 30.0)
+    # (the side of the z axis, as Makie draws it: left at the default camera, right after a quarter turn, reversed axes)
+    @test !PDEStudio._axis3_z_on_right(1.275π) && PDEStudio._axis3_z_on_right(1.775π)
+    @test !PDEStudio._axis3_z_on_right(0.275π) && PDEStudio._axis3_z_on_right(0.775π)
+    studio_option!(:x_axis_nd, :reversed, true)             # (a reversed axis: the z axis stays on its side)
+    @test only(PDEStudio._plot_axes()).protrusions[] == (45.0, 30.0, 50.0, 30.0)
+    studio_option!(:x_axis_nd, :reversed, false)
+    # (a camera from below: the x and y labels above the box)
+    @test PDEStudio._axis3_protrusions(60.0, 60.0, 65.0, 24.0, false, false) == (45.0, 30.0, 30.0, 50.0)
+
+    # 4. a 2D colourbar: the gap as given, the default as before
+    launch_plotter(test_heat_2d(); style = :heatmap_flat)
+    studio_set!(:x_axis => :x, :y_axis => :y)
+    @test only(PDEStudio._plot_axes()) isa Makie.Axis && cb_gap() == 16.0
+    studio_option!(:axis_general, :colorbar_gap, 40.0)
+    @test cb_gap() == 40.0
+
+    # 5. the CSV state keeps the gap; a look written before (Makie's label distances, no gap) loads unchanged and
+    #    draws with Makie's margins
+    rows = PDEStudio._CSVRows(); PDEStudio._add_ui_rows!(rows)
+    path = joinpath(mktempdir(), "look.csv"); PDEStudio._write_rows(path, rows)
+    @test occursin("UI,axis_general,colorbar_gap,40.0", read(path, String))
+    studio_option!(:axis_general, :colorbar_gap, 16.0)
+    PDEStudio.load_and_apply_csv!(path)
+    @test manager.ui[:axis_general][:colorbar_gap] == 40.0
+    studio_option!(:axis_general, :colorbar_gap, 16.0)
+    launch_plotter(vessel; style = :particles_3d)
+    old = joinpath(mktempdir(), "old_look.csv")
+    write(old, """
+        Category,Scope,Parameter,Value
+        UI,axis_general,label_size,24
+        UI,x_axis_nd,label_offset,15.0
+        UI,x_axis_nd,label_offset_3d,40.0
+        UI,y_axis_nd,label_offset_3d,40.0
+        UI,z_axis_3d,label_offset,50.0
+        """)
+    PDEStudio.load_and_apply_csv!(old)
+    studio_press!(:update_plot)
+    ax = only(PDEStudio._plot_axes())
+    @test (ax.xlabeloffset[], ax.ylabeloffset[], ax.zlabeloffset[]) == (40.0, 40.0, 50.0)
+    @test ax.protrusions[] == (30.0, 30.0, 30.0, 30.0)
+    @test manager.ui[:axis_general][:colorbar_gap] == 16.0
+    # (the presets that move the labels in keep Makie's margins)
+    set_plot_preset!(:compact3d)
+    @test only(PDEStudio._plot_axes()).protrusions[] == (30.0, 30.0, 30.0, 30.0)
+    reset_plotter!()
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)

@@ -730,6 +730,10 @@ function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
     for i in 1:num_plots
         r, c_idx = layout_dict[:Plots][i]
         ax = is_3d_axis ? Axis3(plot_layout[r, c_idx], perspectiveness=0.5) : Axis(plot_layout[r, c_idx])
+        if ax isa Axis3
+            # (the label margins follow the camera: the z label changes sides; the axis and its listeners go together)
+            onany((_...) -> _update_axis3_protrusions!(ax; resize = true), ax.azimuth, ax.elevation)
+        end
         push!(axes, ax)
     end
     
@@ -737,6 +741,8 @@ function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
     p_h = w[:plot_height].selection[]
     for i in 1:plot_layout.size[1]; rowsize!(plot_layout, i, Auto()); end
     for i in 1:plot_layout.size[2]; colsize!(plot_layout, i, Auto()); end
+    # (the gaps too: a colourbar's gap, `axis_general.colorbar_gap`, belongs to the layout it was set in)
+    for i in 1:(plot_layout.size[2] - 1); colgap!(plot_layout, i, plot_layout.default_colgap); end
     
     for i in 1:num_plots
         r, c_idx = layout_dict[:Plots][i]

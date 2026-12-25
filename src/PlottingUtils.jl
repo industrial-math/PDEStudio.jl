@@ -1110,6 +1110,32 @@ function create_or_update_colorbar!(plot_layout::GridLayout, plot_object, color_
     catch e
         @error "Failed to create colorbar." exception=(e, catch_backtrace())
     end
+
+    # (the gap before the colourbar's column, which exists now; a 3D axis keeps a label margin outside its cell, of
+    # which Makie's 30 px are counted in: it is empty unless the z label is on the right, whose margin is larger)
+    ax = _axis_in_cell(plot_layout, is_global ? 1 : plot_idx)
+    margin = ax isa Axis3 ? _AXIS3_PROTRUSION : 0.0
+    cb_col = last(cb_pos)
+    1 < cb_col <= plot_layout.size[2] && colgap!(plot_layout, cb_col - 1, Fixed(_colorbar_gap(ui_gen) - margin))
+end
+
+# The colourbar gap of the look (`axis_general.colorbar_gap`, px; a value that is not a finite number: the default)
+function _colorbar_gap(ui_gen)
+    g = get(ui_gen, :colorbar_gap, MASTER_UI_DICT[:axis_general][:colorbar_gap])
+    return g isa Real && isfinite(g) ? Float64(g) : Float64(MASTER_UI_DICT[:axis_general][:colorbar_gap])
+end
+
+# The axis of subplot `i` of the plot layout (`nothing` if it has none)
+function _axis_in_cell(plot_layout::GridLayout, i::Int)
+    plots = manager.layout_dict[][:Plots]
+    i <= length(plots) || return nothing
+    r, c = plots[i]
+    for gc in plot_layout.content
+        gc.content isa Union{Axis, Axis3} || continue
+        sp = gc.span
+        (r in sp.rows && c in sp.cols) && return gc.content
+    end
+    return nothing
 end
 
 # The smallest relative width of an axis range that Makie's tick labels resolve (below it every label reads the same):
@@ -1419,6 +1445,66 @@ function set_axis_styles!(ax::Axis, def_x::String, def_y::String, def_title::Str
     _set_ticks!(ax, x_ui, y_ui)
 end
 
+# Makie's label margin of an `Axis3` (`protrusions`) and the label distances it is made for
+const _AXIS3_PROTRUSION = 30.0
+const _MAKIE_AXIS3_OFFSETS = (40.0, 40.0, 50.0)
+
+"""
+    _axis3_z_on_right(azimuth)
+
+`true` if an `Axis3` seen from `azimuth` (radians) draws its z axis (and the z label) on the right of the box. The z axis
+is the vertical edge Makie picks (`Makie/src/makielayout/blocks/axis3d.jl`, the label of dimension 3), seen along the
+camera's horizontal right vector `(-sin(azimuth), cos(azimuth))`. (A reversed x or y axis picks the other edge of the
+data, which is drawn at the same place: the side doesn't change.)
+"""
+function _axis3_z_on_right(azimuth::Real)
+    az = mod1(Float64(azimuth), 2π)
+    px = !(π / 2 <= az < 3π / 2) ? 1.0 : -1.0   # (the edge at the high end of x, or the low end)
+    py = 0 <= az < π ? -1.0 : 1.0
+    return -sin(az) * px + cos(az) * py > 0
+end
+
+"""
+    _axis3_protrusions(ax::Axis3)
+    _axis3_protrusions(x_offset, y_offset, z_offset, label_size, z_on_right, below)
+
+The label margins `(left, right, bottom, top)` of a 3D axis, outside its cell (the plot area keeps its size; the figure
+grows by the margins). Makie's margin is 30 px on every side. The side of the x and y labels (below the box when the
+camera looks from above, `below`, else above) gets as much more as they are moved further out than Makie's distance of
+40 px. The z label's side: on the left (the default camera) as much more as it is moved further out than Makie's 50 px
+(the box rarely fills the width of its cell, so that is enough); on the right the whole room of the label (its distance
+and size), so that it stays clear of the colourbar. With Makie's distances and the default camera (looks written before
+0.9.5) the margins are Makie's.
+"""
+function _axis3_protrusions(x_offset::Real, y_offset::Real, z_offset::Real, label_size::Real, z_on_right::Bool,
+                            below::Bool = true)
+    m = _AXIS3_PROTRUSION
+    mx, my, mz = _MAKIE_AXIS3_OFFSETS
+    fin(o) = o isa Real && isfinite(o) ? Float64(o) : 0.0
+    xy = m + max(0.0, fin(x_offset) - mx, fin(y_offset) - my)
+    left = z_on_right ? m : m + max(0.0, fin(z_offset) - mz)
+    right = z_on_right ? max(m, fin(z_offset) + fin(label_size) + 6.0) : m
+    return (left, right, below ? xy : m, below ? m : xy)
+end
+function _axis3_protrusions(ax::Axis3)
+    z_right = _axis3_z_on_right(ax.azimuth[])
+    return _axis3_protrusions(ax.xlabeloffset[], ax.ylabeloffset[], ax.zlabeloffset[], ax.zlabelsize[], z_right,
+                              ax.elevation[] >= 0)
+end
+
+# Sets the label margins of a 3D axis (`_axis3_protrusions`); `resize`: the window follows when they change (a turn of
+# the camera that moves the z label to the other side)
+function _update_axis3_protrusions!(ax::Axis3; resize::Bool = false)
+    prot = _axis3_protrusions(ax)
+    ax.protrusions[] == prot && return
+    ax.protrusions = prot
+    if resize && !manager.is_exporting
+        fig = ax.parent
+        fig isa Figure && resize_to_layout!(fig)
+    end
+    return
+end
+
 function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String, def_title::String)
     
     gen = manager.ui[:axis_general]
@@ -1446,6 +1532,7 @@ function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String
     ax.xlabeloffset = get(x_ui, :label_offset_3d, get(x_ui, :label_offset, 40.0))
     ax.ylabeloffset = get(y_ui, :label_offset_3d, get(y_ui, :label_offset, 40.0))
     haskey(z_ui, :label_offset) && (ax.zlabeloffset = z_ui[:label_offset]) 
+    _update_axis3_protrusions!(ax)
 
     ax.perspectiveness = 0.5
     if !manager.camera_locked[]
