@@ -25,6 +25,14 @@ UI testset, needs an `ingroup("<group>") &&` in front (keep the groups balanced)
 setup first. The `agent` group runs without a display: it doesn't load GLMakie and removes `DISPLAY` and
 `WAYLAND_DISPLAY` itself, also when it is started on its own with a display.
 
+Testsets don't depend on their order: every top-level testset of the `agent` group starts with `fresh_studio!()`
+(defined above the helpers in `runtests.jl`), and so does the shared setup of the UI groups
+(`fresh_studio!(headless = false)`). It closes the window and resets the manager, the save path (a new temporary
+one), the figure path, the statistic registry (to `:pointwise_diff` only: load `"hyperbolic"` where needed), the
+mode, dimensions, compute and error-field settings and the file dialog. A new top-level testset starts with it too
+and sets up everything else it needs itself; new global state goes into `fresh_studio!`, not into a testset that
+happens to run earlier.
+
 CI (`.github/workflows/julia-ci.yml`, the organisation's `test-groups` input) runs **one job per test group** and
 Julia version, under `xvfb-run`, with the group in `PDESTUDIO_TEST_GROUP`; the check names end in the group. A new
 group goes into `TEST_GROUPS` in `runtests.jl` **and** into the workflow's `test-groups` list: a group missing from
