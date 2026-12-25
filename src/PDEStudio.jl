@@ -15,6 +15,11 @@ if !(isdefined(PDEStudioCore, :StatsView) && hasfield(SimulationConfig, :varied)
           "`bundle_sources`, …), but an older version is loaded from $(pathof(PDEStudioCore)). Use the new version, " *
           "e.g. `pkg> dev /path/to/PDEStudioCore.jl`.")
 end
+# Opening stored runs (`launch_plotter(files)`, `set_sim_config!(files)`, Load of `.jld2` files) needs PDEStudioCore's
+# `config_from_files` (the release after 0.12.3). Everything else works without it, so a PDEStudioCore without it is
+# accepted here, and those functions say that a newer PDEStudioCore is needed (`_require_config_from_files`) instead of
+# failing late. (Move it into the check above once PDEStudio's [compat] requires that release.)
+const _HAS_CONFIG_FROM_FILES = isdefined(PDEStudioCore, :config_from_files)
 
 export launch_plotter, @launch, set_sim_config!, reset_plotter!, reset_manager!, set_mode!, set_allowed_dims!, set_max_params!, set_plot_preset!, force_simulation, set_resolution!
 export set_figure_path!, get_figure_path, set_label!, set_value_label!
@@ -217,6 +222,14 @@ Base.@kwdef mutable struct PlotManager
     is_exporting::Bool = false
     transform_notes::Dict{Symbol, String} = Dict{Symbol, String}()    # curves a display transform can't draw, and why
     missing_runs::Vector{ParamDict} = ParamDict[]                    # runs the last dry run (set_compute!(false)) didn't find
+    # Stored runs opened as the configuration (`launch_plotter(files)`, Load of `.jld2` files): their files (absolute,
+    # in the order of the methods), the method names (empty: one file, no methods), the compute setting to restore when
+    # another configuration is bound (computing is off while they are shown), and the configuration last built from run
+    # files with its files and labels (binding exactly that object opens them; see `_config_of_run_files`)
+    opened_files::Vector{String} = String[]
+    opened_labels::Vector{Symbol} = Symbol[]
+    compute_before::Union{Nothing, Bool} = nothing
+    files_candidate::Any = nothing
     load_failures::Vector{String} = String[]                         # why stored runs couldn't be loaded for display (status line)
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button
     last_export::Vector{String} = String[]                           # the files the last export wrote
@@ -523,6 +536,7 @@ widgets, with its animation running.
 """
 function reset_manager!()
     manager.is_open && reset_plotter!()
+    _leave_opened!()   # (the compute setting from before stored runs were opened)
     for (_, listener_node) in manager.listeners
         if listener_node isa Vector
             for l in listener_node; off(l); end

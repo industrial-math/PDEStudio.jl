@@ -173,7 +173,7 @@ function create_file_controls!(layout::GridLayout)
     w[:load_config_button]     = Button(layout[3, 2], label = "Load", buttoncolor = :lightgray, width = nothing)
     w[:export_button]          = Button(layout[3, 3], label = "Export", buttoncolor = :lightblue, width = nothing)
     w[:export_settings_button] = Button(layout[3, 4], label = "Settings ›", width = nothing)
-    Label(layout[4, 1:4], "Load: a CSV, or a Julia file returning a SimulationConfig (runs its code). Files can also be dropped.",
+    Label(layout[4, 1:4], "Load: a CSV, a Julia config file (runs its code) or stored runs (.jld2; several: a; b). Files can also be dropped.",
           halign = :left, fontsize = 11, color = :gray40)
     Label(layout[5, 1], "Data", halign = :left, fontsize = 13)
     w[:resolution_button]  = Button(layout[5, 2], label = "Resolution ›", width = nothing)

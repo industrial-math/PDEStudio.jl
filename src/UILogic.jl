@@ -391,6 +391,7 @@ that names a blueprint) needs a second request for the same file: the first one 
 line.
 """
 function _request_load(path::AbstractString)
+    _is_run_file(path) && return _handle_open_runs([path])   # (a stored run: opened, nothing runs)
     key = _load_key(path)
     if _load_runs_code(path) && !_code_confirmed(path) && manager.pending_code_load != key
         manager.pending_code_load = key
@@ -530,6 +531,72 @@ function _handle_load(path::AbstractString)
     return nothing
 end
 
+# The message of an error from opening stored runs for the status line: PDEStudioCore's text (with the remedy), the
+# given paths shortened to their file names so that it fits
+function _open_error_text(e, paths)
+    msg = e isa ArgumentError || e isa ErrorException ? e.msg : sprint(showerror, e)
+    msg = replace(first(split(msg, '\n')), "config_from_files: " => "")
+    for p in sort!(unique(String[String(x) for x in paths]), by = length, rev = true)
+        length(basename(p)) < length(p) && (msg = replace(msg, p => basename(p)))
+    end
+    data_dir = joinpath(get_save_path(), "data")
+    msg = replace(msg, " ($data_dir)" => "", " ($(abspath(data_dir)))" => "")   # ("the data folder of the save path")
+    return replace(msg, r"\b([0-9a-f]{8})[0-9a-f]{56}\.jld2" => s"\1….jld2")   # (hash names: their first digits)
+end
+
+"""
+    _handle_open_runs(paths)
+
+Opens stored runs from the Files tab (Load, drop, Browse…, a browser upload): run files (`.jld2`) become one
+configuration (`set_sim_config!(files)`: one method per file, computing off) and are shown at once (nothing is
+computed); one exported CSV of a studio of stored runs with run files loads the CSV (the run files must be runs of
+the store). Refused files (e.g. outside the data folder of the save path) leave the studio as it was, and the status
+line says what to do (PDEStudioCore's message); nothing is copied.
+"""
+function _handle_open_runs(paths::AbstractVector{<:AbstractString})
+    w = manager.widgets
+    load_btn = w[:load_config_button]
+    runs = filter(_is_run_file, paths)
+    csvs = filter(p -> endswith(lowercase(p), ".csv"), paths)
+    if length(runs) + length(csvs) != length(paths) || length(csvs) > 1
+        _report(:warn, "Load run files (.jld2), or one exported CSV of stored runs together with its run files; got " *
+                       join(basename.(paths), ", ") * ".")
+        load_btn.buttoncolor[] = :lightcoral
+        return nothing
+    end
+    if !isempty(csvs)
+        try
+            _check_runs_with_csv(only(csvs), runs)
+        catch e
+            e isa InterruptException && rethrow()
+            @error "Not loaded: $(join(paths, ", "))" exception = (e, catch_backtrace())
+            _status!("Not loaded: " * _open_error_text(e, paths), :error)
+            load_btn.buttoncolor[] = :lightcoral
+            return nothing
+        end
+        manager.pending_code_load = ""
+        return _handle_load(only(csvs))
+    end
+    try
+        set_sim_config!(runs)
+    catch e
+        e isa InterruptException && rethrow()
+        @error "Not opened: $(join(runs, ", "))" exception = (e, catch_backtrace())
+        _status!("Not opened: " * _open_error_text(e, runs), :error)
+        load_btn.buttoncolor[] = :lightcoral
+        return nothing
+    end
+    load_btn.buttoncolor[] = :lightgreen
+    force_simulation()   # (nothing is computed: the stored runs are shown)
+    # (a run or drawing that reported a problem keeps its message)
+    if w[:status_color][] == STATUS_COLORS[:ok]
+        names = isempty(manager.opened_labels) ? "" : " (" * _short(join(string.(manager.opened_labels), ", "), 60) * ")"
+        _status!("Opened $(length(runs)) stored run$(length(runs) == 1 ? "" : "s") as one configuration$names; " *
+                 "computing is off for them.", :ok)
+    end
+    return nothing
+end
+
 """
     FILE_DIALOG
 
@@ -555,15 +622,15 @@ function _system_file_dialog()
                  "browser (WGLMakie) to upload the file.", :warn)
         return nothing
     end
-    prompt = "Open a PDEStudio configuration (CSV or Julia file)"
+    prompt = "Open a PDEStudio configuration (CSV or Julia file) or a stored run (.jld2)"
     cmd = if Sys.isapple()
         `osascript -e "POSIX path of (choose file with prompt \"$prompt\")"`
     elseif Sys.iswindows()
-        `powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; \$d = New-Object System.Windows.Forms.OpenFileDialog; \$d.Title = '$prompt'; \$d.Filter = 'Configurations (*.csv;*.jl)|*.csv;*.jl|All files (*.*)|*.*'; if (\$d.ShowDialog() -eq 'OK') { \$d.FileName }"`
+        `powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; \$d = New-Object System.Windows.Forms.OpenFileDialog; \$d.Title = '$prompt'; \$d.Filter = 'Configurations and runs (*.csv;*.jl;*.jld2)|*.csv;*.jl;*.jld2|All files (*.*)|*.*'; if (\$d.ShowDialog() -eq 'OK') { \$d.FileName }"`
     elseif !isnothing(Sys.which("zenity"))
-        `zenity --file-selection --title=$prompt --file-filter=$("Configurations | *.csv *.jl") --file-filter=$("All files | *")`
+        `zenity --file-selection --title=$prompt --file-filter=$("Configurations and runs | *.csv *.jl *.jld2") --file-filter=$("All files | *")`
     elseif !isnothing(Sys.which("kdialog"))
-        `kdialog --title $prompt --getopenfilename $(pwd()) $("*.csv *.jl")`
+        `kdialog --title $prompt --getopenfilename $(pwd()) $("*.csv *.jl *.jld2")`
     else
         _status!("No file dialog found (on Linux it needs zenity or kdialog): type the path or drop the file.", :warn)
         return nothing
@@ -596,6 +663,11 @@ the same name are replaced): the files of the blueprint a CSV names (its source 
 the blueprint's folder there, where the loader looks for them, and the helpers a Julia file includes relative to
 `@__DIR__` next to it. Returns the stored path of the configuration, or `nothing` (with a status message)
 if the files contain no single configuration.
+
+Run files (`.jld2`, stored runs) are not stored: the studio opens runs of its store only (`<save path>/data`), so an
+uploaded run is opened from the store if the store holds the same file (same name and content), alone or together
+with an exported CSV of stored runs (see `_handle_open_runs`); otherwise nothing is opened and the status line says
+what to do on the computer running Julia. Returns the path of the first run in the store when only runs were uploaded.
 """
 function receive_upload!(files::AbstractVector)
     names = [basename(replace(String(first(f)), '\\' => '/')) for f in files]   # never a path from the browser
@@ -612,6 +684,35 @@ function receive_upload!(files::AbstractVector)
         return nothing
     end
     ext(n) = lowercase(splitext(n)[2])
+    # Run files (.jld2): the studio opens runs of its store only, and an upload doesn't become one (nothing is copied
+    # into the data folder). A run the store holds with the same content is opened from the store.
+    run_idx = findall(n -> ext(n) == ".jld2", names)
+    stored_runs = String[]
+    if !isempty(run_idx)
+        data_dir = joinpath(get_save_path(), "data")
+        for i in run_idx
+            f = joinpath(data_dir, names[i])
+            if isfile(f) && !islink(f) && filesize(f) == length(last(files[i])) && read(f) == last(files[i])
+                push!(stored_runs, f)
+            else
+                @warn "Not opened: $(names[i]) is not a run of the store ($data_dir), and an upload doesn't become " *
+                      "one (nothing is copied). On the computer running Julia set the save path to its store " *
+                      "(set_save_path!) or bring it in with import_sim_data, then load it by its path."
+                short = replace(names[i], r"^([0-9a-f]{8})[0-9a-f]{56}\.jld2$" => s"\1….jld2")
+                _status!("Not opened: $short isn't a run of the store (uploads aren't copied in): import_sim_data or " *
+                         "set_save_path! on the Julia computer, then load its path.", :warn)
+                return nothing
+            end
+        end
+        keep = setdiff(eachindex(files), run_idx)
+        if isempty(keep)
+            manager.pending_code_load = ""
+            _show_editor_text!(manager.widgets[:export_text], join(stored_runs, "; "))
+            _handle_open_runs(stored_runs)
+            return first(stored_runs)
+        end
+        files, names = files[keep], names[keep]
+    end
     csvs = findall(n -> ext(n) == ".csv" && n != _BLUEPRINT_FILE, names)   # (`blueprint.csv` belongs to a blueprint folder)
     # without a CSV: the Julia file none of the other files mentions (those are the helpers it includes)
     mentioned(i) = any(j -> j != i && occursin(names[i], String(copy(last(files[j])))), eachindex(files))
@@ -678,7 +779,7 @@ function receive_upload!(files::AbstractVector)
     manager.pending_code_load = ""   # every upload asks for its own confirmation
     @info "Uploaded $(join(names, ", ")) to $dir"
     _show_editor_text!(manager.widgets[:export_text], path)
-    _request_load(path)
+    isempty(stored_runs) ? _request_load(path) : _handle_open_runs(String[path; stored_runs])
     return path
 end
 
@@ -721,9 +822,15 @@ function _setup_run_and_drop_interactions!(master_fig::Figure)
 
     manager.listeners[:Drag_Drop] = on(events(master_fig.scene).dropped_files) do files
         isempty(files) && return
+        if any(_is_run_file, files)   # stored runs (with the exported CSV that shows them)
+            _show_editor_text!(path_box, join(files, "; "))
+            _handle_open_runs(String[String(f) for f in files])
+            return
+        end
         path = files[1]
         if !any(ext -> endswith(lowercase(path), ext), (".csv", ".jl"))
-            _report(:warn, "Only CSV and Julia (.jl) configuration files can be loaded, not $(basename(path)).")
+            _report(:warn, "Only CSV and Julia (.jl) configuration files and stored runs (.jld2) can be loaded, not " *
+                           "$(basename(path)).")
             return
         end
         _show_editor_text!(path_box, path)
@@ -739,6 +846,12 @@ function _setup_run_and_drop_interactions!(master_fig::Figure)
         path = _box_text(path_box)
         if isempty(path)
             _report(:warn, "Enter a path or file name in the Name / path box first (or use Browse…).")
+            return
+        end
+        # (stored runs: run files by path or by name in the store, separated by `;`, with an exported CSV of them)
+        items = filter(!isempty, String.(strip.(split(path, ';'))))
+        if any(_is_run_file, items)
+            _handle_open_runs(String[_is_run_file(p) ? _run_file_path(p) : something(find_config_csv(p), p) for p in items])
             return
         end
         found = find_config_csv(path)
@@ -942,7 +1055,9 @@ end
 function _run_status(summary, elapsed::Real, n_methods::Integer)
     if hasproperty(summary, :dry_run) && summary.dry_run   # (set_compute!(false))
         missing_runs = length(summary.ran)
-        msg = "Not computed (set_compute!(false)): $(length(summary.tasks)) runs, $(length(summary.cached)) stored"
+        msg = isempty(manager.opened_files) ?
+              "Not computed (set_compute!(false)): $(length(summary.tasks)) runs, $(length(summary.cached)) stored" :
+              "Stored runs, computing off: $(length(summary.tasks)) runs, $(length(summary.cached)) shown"
         missing_runs == 0 && return (msg * ".", :ok)
         return (msg * ", $missing_runs missing (gaps in the plots): " * _short(join(_run_label.(summary.ran), "; "), 120) *
                 " (studio_state().missing_runs)", :warn)
