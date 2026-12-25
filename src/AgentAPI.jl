@@ -386,7 +386,7 @@ const _SNAPSHOTS = Ref(0)   # (numbers the default file names: two snapshots in 
 
 """
     studio_export(name = "plot_export"; formats = nothing, dpi = nothing, fps = nothing, duration = nothing,
-                  rasterize = nothing) -> Vector{String}
+                  rasterize = nothing, axis_size = nothing) -> Vector{String}
 
 Exports the plots as the *Export* button does (Files tab), and returns the paths of the files written: a clean
 figure without the controls, in `<figure path>/figures/` (see [`set_figure_path!`](@ref)), with the state of the
@@ -404,7 +404,11 @@ resolution. `dpi` (PNG/JPEG and animations), `fps` and `duration` (animations, i
 settings for this export, and so does `rasterize`: `true` draws the plots (heatmaps, lines, contours, …) as images
 inside vector formats (PDF/SVG: much smaller files for fine grids; the text and axes stay vectors), an integer sets the
 resolution factor of those images (`rasterize = 3`), `false` draws everything as vectors (Files → Settings →
-Rasterization). A name ending in `.md`, `.txt` or `.csv` writes the plotted numbers instead of a figure
+Rasterization). `axis_size = (8.5, 6.0, :cm)` draws each axis (the plot area of a subplot, without its tick labels,
+axis labels, legend and colourbar) at that physical size, `(8.5, :cm)` sets the width and keeps the window's ratio of
+width to height (units `:cm`, `:mm`, `:in`, `:pt`, `:px`; Files → Settings → `axis_size`, `[]` for the window's *Plot
+Width* and *Plot Height*). Font sizes, line widths and marker sizes keep their values in Makie's unit, 1/96 inch: a
+font size of 12 is 9 pt in a PDF (see the docs page *Files*). A name ending in `.md`, `.txt` or `.csv` writes the plotted numbers instead of a figure
 ([`studio_export_data`](@ref)); `"table.csv"` writes `table_data.csv`, since `table.csv` is the state CSV of the
 export `table`. A failed export throws an `ErrorException` with the status line, also an export while *Run
 Simulation* is pending (the plots would show the previous data while the CSV holds the new configuration; nothing is
@@ -414,11 +418,12 @@ written): press `:run` (or reset the simulation) first.
 studio_export("profiles")                          # profiles.png and profiles.csv (the default settings)
 studio_export("profiles"; formats = [:svg])
 studio_export("density"; formats = [:pdf], rasterize = true)   # a heatmap of a fine grid: a small PDF
+studio_export("column"; formats = [:pdf, :png], axis_size = (8.5, 6.0, :cm))   # a journal column
 studio_set!(:anim_target => :t); studio_export("evolution.mp4"; fps = 24, duration = 5)
 ```
 """
 function studio_export(name::AbstractString = "plot_export"; formats = nothing, dpi = nothing, fps = nothing,
-                       duration = nothing, rasterize = nothing)
+                       duration = nothing, rasterize = nothing, axis_size = nothing)
     _studio_window()
     isempty(_plot_axes()) && throw(ArgumentError("nothing is plotted yet: run a simulation first (`studio_press!(:run)`)"))
     ext = lowercase(lstrip(splitext(name)[2], '.'))
@@ -444,8 +449,13 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
               # (typed pairs: `[:a => true, :b => 3]` would promote `true` to the Int 1, which the renderer can't take)
               Pair{Symbol, Any}[:rasterization_enabled => true, :rasterization_quality => Int(rasterize)]) :
              rasterize isa Bool ? Pair{Symbol, Any}[:rasterization_enabled => rasterize] : Pair{Symbol, Any}[]
+    if !isnothing(axis_size)
+        reason = _invalid_ui_reason(:axis_size, axis_size)
+        isnothing(reason) || throw(ArgumentError("studio_export: axis_size = $(repr(axis_size)) is not a valid $reason"))
+    end
     given = filter(p -> !isnothing(p[2]),
-                   Pair{Symbol, Any}[:dpi => dpi, :animation_FPS => fps, :animation_time => duration, raster...])
+                   Pair{Symbol, Any}[:dpi => dpi, :animation_FPS => fps, :animation_time => duration,
+                                     :axis_size => axis_size, raster...])
     saved = [k => get(settings, k, nothing) for (k, _) in given]
     empty!(manager.last_export)
     manager.export_request = (name = String(name), formats = fmts)
@@ -588,9 +598,10 @@ What the studio shows, as data (the same as [`describe_studio`](@ref) prints): t
 configuration (solver, methods, swept parameters), the plot style and the variables on the axes, the comparison,
 the sliders, and per subplot its title, axis labels, shown limits (and 3D camera angles in degrees) and the range of
 the plotted values per method (`value_ranges`, by the keys of [`studio_data`](@ref); `labels`: the legend's name of
-each); with `set_compute!(false)` the runs that are missing (`missing_runs`); the display transform of the 1D curves
-(`transform`: `kind`, `reference`, whether the shown style `applied` it, its `label`, and `notes` on curves it can't
-draw). Use it to check
+each); with `set_compute!(false)` the runs that are missing (`missing_runs`); for stored runs opened from their files
+(`launch_plotter(files)`) the files, in the order of their methods (`opened_files`, else empty); the display transform
+of the 1D curves (`transform`: `kind`, `reference`, whether the shown style `applied` it, its `label`, and `notes` on
+curves it can't draw). Use it to check
 the result of an action; [`studio_data`](@ref) gives the plotted
 numbers themselves.
 
@@ -624,6 +635,7 @@ function studio_state()
         compare = (target = target, plots = copy(labels)),
         transform = _transform_state(),
         missing_runs = copy(manager.missing_runs),   # (set_compute!(false): runs not stored, not computed)
+        opened_files = copy(manager.opened_files),   # (stored runs opened as the configuration, one per method)
         camera_locked = manager.camera_locked[],
         pending = [k for k in (:Simulation, :Layout, :Plot) if manager.flags[k][]],
         sliders = [_slider_state(key) for key in _shown_sliders()],
@@ -708,6 +720,12 @@ function describe_studio(io::IO = stdout)
             println(io, "  swept $k = ", _short(join(string.(v), ", "), 100),
                     k in unslid ? "  (no slider: the plots show the first value; set_max_params! opens more)" : "")
         end
+    end
+    if !isempty(s.opened_files)
+        names = isempty(manager.opened_labels) ? fill("", length(s.opened_files)) :
+                string.(manager.opened_labels) .* " = "
+        println(io, "Stored runs (opened from their files, computing off): ",
+                _short(join(names .* basename.(s.opened_files), ", "), 300))
     end
     isempty(s.missing_runs) || println(io, "Missing runs (not computed, set_compute!(false)): ",
                                         _short(join(_run_label.(s.missing_runs), "; "), 300))
@@ -1335,7 +1353,9 @@ _press!(name::Symbol) = (manager.widgets[_STUDIO_BUTTONS[name][1]].clicks[] += 1
     studio_options([scope]) -> Dict
 
 The options of the look (the *UI* tab), by scope: `:plot_style` (colours, colormap, line width, levels, …),
-`:labels` (title and axis labels), `:axis_general` (font sizes), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
+`:labels` (title and axis labels; a label enclosed in dollar signs, `"\$\\delta\$"` or `L"\\delta"`, is drawn as math),
+`:axis_general` (font sizes, and `font`: the font of all text of the plots, `"default"`, the exact name of an
+installed font such as `"Liberation Serif"`, or the path of a font file; an unknown one is refused), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
 plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, limits, ticks, …), `:hud` and
 `:outliers_extrema`. `:y_axis_1d` also has `transform`, the display transform of the 1D curves (`:none`, `:abs`,
 `:change`, `:relative_change`, `:abs_relative_change`, `:diff`, `:ratio_to`; see `PDEStudio.CURVE_TRANSFORMS`), and
@@ -1564,7 +1584,8 @@ function studio_export_data(path::AbstractString; plot = :all)
 end
 
 """
-    studio_add_series!(label, x, y; color = nothing) -> Int
+    studio_add_series!(label, x, y; color, style, marker, marker_size, line_style, line_width, errors) -> Int
+    studio_add_series!([label,] path; x, y, errors, group, color, style, …) -> Int
     studio_clear_series!()
 
 Draws data from outside the studio (the errors a paper reports, a measurement, a curve `y(x)` separating regions
@@ -1573,21 +1594,43 @@ plotted x variable and the vertical one, the dependent field of a 1D plot (`stud
 :l1error)` first, then a paper's errors over `N`) or the y variable of a 2D plot (`(:x_axis => :x, :y_axis => :t)`,
 then a front `t(x)` over the heatmap). The series belong to the axes shown when they are added and are drawn (with
 a legend entry where the style has one, counting for the limits of 1D plots, also in exports) while the plot shows
-those; they are hidden when the axes change and shown again when they are back. Colours and markers
-continue the methods' lists (`plot_style`), after the methods. `color` gives the series its own colour: a colour
-(`:black`, `"#1f77b4"`, `(:red, 0.5)`), or the name of an active method, whose colour it takes (e.g. the Euler limit
-in the colour of the kinetic method it belongs to: `color = :mood_u2`); it is kept in `series_colors` (`label =>
-colour or method`), which the same label keeps when it is added again without one. Line style, width and marker
-size are the options of *UI → External
-Series* (`studio_option!(:series, …)`), where the points can be edited too (`data`: `Dict("label" => [(x, u), …])`),
-and which presets and exports save. The same label again replaces the series; adding a series under other axes
-replaces all of them. In the window, a plain CSV file with two numeric columns loads the same way, named after the
-file (*Load*, or drop it): one point per line, its first two numbers, separated by a comma, a semicolon, a tab or
-spaces (a decimal comma with a semicolon or tab); quotes and a header line are skipped. Returns the number of series.
-Without an open studio `studio_add_series!` throws an `ArgumentError` (the series belong to the axes it shows);
-`studio_clear_series!` works without one.
+those; they are hidden when the axes change and shown again when they are back. On a log axis the points it can't
+show (and their error bars) are left out. The same label again replaces the series; adding a series under other
+axes replaces all of them. Returns the number of series.
+
+**Look of a series.** Colours and markers continue the methods' lists (`plot_style`), after the methods; line style,
+width and marker size are the options of *UI → External Series* (`studio_option!(:series, …)`). Each series can
+have its own:
+- `color`: a colour (`:black`, `"#1f77b4"`, `(:red, 0.5)`), or the name of an active method, whose colour it takes
+  (e.g. the Euler limit in the colour of the kinetic method it belongs to: `color = :mood_u2`); kept in
+  `series_colors` (`label => colour or method`).
+- `style`: `:lines` (no markers), `:markers` (markers only, no line) or `:markers_lines`; `marker` (`:rect`, `'x'`,
+  `:none`), `marker_size`, `line_style` (`:solid`, `:dot`, …) and `line_width` (`0`: markers only). Kept in
+  `series_styles` (`label => Dict(:style => :markers, :marker => :rect, …)`), only the entries given.
+The same label added again without them keeps its colour and look (given ones replace those entries).
+
+**Error bars.** `errors`: a vector (symmetric: `y ± e`) or a tuple of two vectors `(down, up)` (`y - down` to
+`y + up`), one number ≥ 0 per point; drawn as vertical bars in the series' colour and counted for the limits. Kept in
+`series_errors` (`label => [(down, up), …]`); a series added again without `errors` has none.
+
+**From a CSV file.** With a `path` instead of the points the columns of a table are read: `x` and `y` name them
+(`:t`, `"CD_cv"`; the header line gives the names; default: the first two numeric columns), `errors` one column
+(symmetric) or two (`(:lo, :hi)`), `group` a column whose values split the rows into one series each (labelled
+`"label: value"`, or the value without `label`); `label` defaults to the file name. Cells are separated by a comma,
+a semicolon, a tab or spaces (a decimal comma with a semicolon or tab); quotes are skipped; rows with a missing or
+non-numeric value are left out. The points are copied: the look carries them, the file isn't needed again.
+
+All of it is the UI scope `series` (`data`: `Dict("label" => [(x, u), …])`, `series_colors`, `series_styles`,
+`series_errors`), editable on the page *UI → External Series* and saved by presets and exports: an exported state
+CSV dropped into the studio draws the series again. In the window, **Load** or a drop of a CSV file that isn't a
+studio CSV adds it the same way, named after the file: the columns named by the options `csv_x`, `csv_y`,
+`csv_errors` (`"e"` or `"low, high"`) and `csv_group` of that page, the first two numbers of each line where they
+are empty. Without an open studio `studio_add_series!` throws an `ArgumentError` (the series belong to the axes it
+shows); `studio_clear_series!` works without one.
 """
-function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y::AbstractVector{<:Real}; color = nothing)
+function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y::AbstractVector{<:Real}; color = nothing,
+                            style = nothing, marker = nothing, marker_size = nothing, line_style = nothing,
+                            line_width = nothing, errors = nothing)
     _studio_window()   # (the series belong to the axes shown: without a studio they would never be drawn)
     length(x) == length(y) || throw(ArgumentError("studio_add_series!: x has $(length(x)) values, y $(length(y))"))
     isempty(x) && throw(ArgumentError("studio_add_series!: no points"))
@@ -1596,9 +1639,23 @@ function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y:
     isnothing(color) || color isa Symbol || _valid_color(color) ||
         throw(ArgumentError("studio_add_series!: color = $(repr(color)) is no colour (e.g. :black, \"#1f77b4\", (:red, 0.5)) " *
                             "nor the name of a method"))
+    look = Dict{Symbol, Any}()
+    for (k, v) in ((:style, style), (:marker, marker), (:marker_size, marker_size), (:line_style, line_style),
+                   (:line_width, line_width))
+        isnothing(v) && continue
+        look[k] = v isa Real ? Float64(v) : v
+        _valid_series_style(Dict(k => look[k])) ||
+            throw(ArgumentError("studio_add_series!: $k = $(repr(v)) is not valid (" *
+                                (k === :style ? ":lines, :markers or :markers_lines" :
+                                 k === :marker ? "a marker such as :circle, :rect, 'x' or :none" :
+                                 k === :line_style ? "a line style such as :solid, :dash, :dot" : "a number ≥ 0") * ")"))
+    end
+    errs = _series_error_pairs(errors, length(y))
     haskey(manager.ui, :series) || (manager.ui[:series] = deepcopy(MASTER_UI_DICT[:series]))
     ui = manager.ui[:series]
-    haskey(ui, :series_colors) || (ui[:series_colors] = Dict{String, Any}())   # (a look saved before the option)
+    for key in (:series_colors, :series_styles, :series_errors)   # (a look saved before the option)
+        haskey(ui, key) || (ui[key] = Dict{String, Any}())
+    end
     x_sel = haskey(manager.widgets, :x_axis) ? something(_menu_value(:x_axis), :none) : :none
     vertical = something(_series_vertical(), :none)   # (the dependent field of a 1D plot, the y variable of a 2D one)
     vertical === :none && haskey(manager.widgets, :plot_style) &&
@@ -1607,18 +1664,56 @@ function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y:
         @warn "The External Series were added for $(ui[:x_axis]) / $(ui[:y_axis]); the plot now shows $x_sel / $vertical: " *
               "they are replaced."
         empty!(ui[:data])
+        empty!(ui[:series_errors])
     end
     ui[:x_axis], ui[:y_axis] = x_sel, vertical
-    ui[:data][String(strip(label))] = [(Float64(xi), Float64(yi)) for (xi, yi) in zip(x, y)]
-    isnothing(color) || (ui[:series_colors][String(strip(label))] = color)
+    name = String(strip(label))
+    ui[:data][name] = [(Float64(xi), Float64(yi)) for (xi, yi) in zip(x, y)]
+    isnothing(color) || (ui[:series_colors][name] = color)
+    if !isempty(look)
+        old = get(ui[:series_styles], name, nothing)
+        merged = old isa AbstractDict ? Dict{Symbol, Any}(Symbol(a) => b for (a, b) in old) : Dict{Symbol, Any}()
+        ui[:series_styles][name] = merge!(merged, look)
+    end
+    isnothing(errs) ? delete!(ui[:series_errors], name) : (ui[:series_errors][name] = errs)
     ui[:visible] = true
     _redraw_series!()
     return length(ui[:data])
 end
 
+function studio_add_series!(label::AbstractString, path::AbstractString; x = nothing, y = nothing, errors = nothing,
+                            group = nothing, kwargs...)
+    _studio_window()
+    tables = _series_csv_table(path; x, y, errors, group)
+    n = 0
+    for (g, t) in tables
+        name = isnothing(g) ? label : isempty(strip(label)) ? g : "$(strip(label)): $g"
+        n = studio_add_series!(name, t.x, t.y; errors = t.errors, kwargs...)
+    end
+    return n
+end
+studio_add_series!(path::AbstractString; kwargs...) = studio_add_series!(_series_default_label(path; kwargs...), path; kwargs...)
+_series_default_label(path; group = nothing, kwargs...) = isnothing(group) ? first(splitext(basename(path))) : ""
+
+# `errors` of `studio_add_series!` as `[(down, up), …]` for `n` points (`nothing`: none)
+function _series_error_pairs(errors, n::Int)
+    isnothing(errors) && return nothing
+    down, up = errors isa Tuple && length(errors) == 2 ? errors : (errors, errors)
+    ok(v) = v isa AbstractVector{<:Real} && length(v) == n && all(e -> isfinite(e) && e >= 0, v)
+    (ok(down) && ok(up)) ||
+        throw(ArgumentError("studio_add_series!: errors must be a vector of $n numbers ≥ 0 (one per point), or a tuple " *
+                            "of two such vectors (down, up)"))
+    return [(Float64(d), Float64(u)) for (d, u) in zip(down, up)]
+end
+
 function studio_clear_series!()
-    haskey(manager.ui, :series) && empty!(manager.ui[:series][:data])
-    haskey(manager.ui, :series) && haskey(manager.ui[:series], :series_colors) && empty!(manager.ui[:series][:series_colors])
+    if haskey(manager.ui, :series)
+        ui = manager.ui[:series]
+        empty!(ui[:data])
+        for key in (:series_colors, :series_styles, :series_errors)
+            haskey(ui, key) && empty!(ui[key])
+        end
+    end
     _redraw_series!()
     return nothing
 end
@@ -1693,6 +1788,7 @@ function _draw_insets!(plot_layout, axes)
         ia = Axis(plot_layout[r, c]; width = Relative(s.size), height = Relative(s.size), halign = ha, valign = va,
                   tellwidth = false, tellheight = false, backgroundcolor = :white,
                   xticklabelsize = 0.75 * ax.xticklabelsize[], yticklabelsize = 0.75 * ax.yticklabelsize[],
+                  xticklabelfont = ax.xticklabelfont[], yticklabelfont = ax.yticklabelfont[],
                   xscale = ax.xscale[], yscale = ax.yscale[], alignmode = Mixed(left = 12, right = 12, top = 12, bottom = 12))
         # (a small axis: few ticks; a symlog axis the main axis's kind of ticks and labels, a floor its line)
         for (scale, ticks, format, horizontal) in ((ax.xscale[], :xticks, :xtickformat, true), (ax.yscale[], :yticks, :ytickformat, false))

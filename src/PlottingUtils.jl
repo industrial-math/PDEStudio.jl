@@ -284,7 +284,7 @@ function _set_title!(ax, default_title)
            join((first(p) for p in default_title), " | ")
     manager.title_texts[objectid(ax)] = replace(text, "\n" => " | ")   # (the title in one line, as the API reports it)
     if custom != "default"
-        ax.title[] = custom
+        ax.title[] = _math_label(custom)
     elseif ax isa Axis3
         # (the space above a 3D axis doesn't grow with the title: one line, shortened to the plot width)
         width, font, size = _title_metrics(ax)
@@ -298,8 +298,7 @@ end
 
 # The plot width and the title font of an axis (the size of the UI settings: the axis gets it after its title)
 function _title_metrics(ax)
-    width = Float64(haskey(manager.widgets, :plot_width) ? manager.widgets[:plot_width].selection[] :
-                    get(manager.layout_cache, :plot_width, 500))
+    width = first(_plot_size())
     gen = get(manager.ui, :axis_general, Dict{Symbol, Any}())
     return width, ax.titlefont[], Float64(get(gen, :title_size, ax.titlesize[]))
 end
@@ -465,6 +464,7 @@ function plot_reference_lines!(
         m, below = _slope_label_place(ax, xs, ys, p < 0, length(text), placed, others)
         left = (p < 0) == below   # (beside the line, not on it)
         t = text!(ax, xs[m], ys[m]; text = text, color = color, label = label, fontsize = ax.xticklabelsize[],
+                  font = ax.xticklabelfont[],
                   align = (left ? :right : :left, below ? :top : :bottom), offset = (left ? -4 : 4, below ? -4 : 4))
         push!(plotted_lines, t)
     end
@@ -1242,8 +1242,9 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
         # (compared methods are the subplots' titles: the legend names the values only)
         title_str = length(manager.methods[]) > 1 && manager.compare_state[1] !== :methods ? "Methods, $name" : name
     end
-    final_title = isempty(strip(title_str)) ? nothing : title_str
+    final_title = isempty(strip(title_str)) ? nothing : _math_label(title_str)
     font_size = ui_style[:font_size] 
+    regular, bold = _plot_fonts()
     
     is_detached, halign, valign = _parse_legend_position()
 
@@ -1257,12 +1258,12 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
             th = !tw 
             Legend(plot_layout[leg_pos...], plotted_objects, labels, final_title;
                 orientation=orientation, tellheight=th, tellwidth=tw, merge=true, unique=true,
-                titlesize=font_size, labelsize=font_size)
+                titlesize=font_size, labelsize=font_size, titlefont=bold, labelfont=regular)
         else
             Legend(plot_layout[leg_pos...], plotted_objects, labels, final_title;
                 orientation=:vertical, tellheight=false, tellwidth=false,
                 halign=halign, valign=valign, merge=true, unique=true,
-                titlesize=font_size, labelsize=font_size, margin=(10, 10, 10, 10)
+                titlesize=font_size, labelsize=font_size, titlefont=bold, labelfont=regular, margin=(10, 10, 10, 10)
             )
         end
     catch e
@@ -1298,13 +1299,16 @@ function create_or_update_colorbar!(plot_layout::GridLayout, plot_object, color_
     
     ui_lbl = manager.ui[:labels]
     ui_gen = manager.ui[:axis_general]
-    final_label = ui_lbl[:colorbar_label] == "default" ? default_label : ui_lbl[:colorbar_label] 
+    final_label = ui_lbl[:colorbar_label] == "default" ? default_label : _math_label(ui_lbl[:colorbar_label])
+    regular, _ = _plot_fonts()
     
     try
         Colorbar(plot_layout[cb_pos...];
             colormap = ui_stl[:color_map], 
             limits = safe_limits,
             label = final_label,
+            labelfont = regular,
+            ticklabelfont = regular,
             labelsize = ui_gen[:label_size], 
             ticklabelsize = ui_gen[:ticklabel_size] 
         )
@@ -1585,9 +1589,10 @@ function set_axis_styles!(ax::Axis, def_x::String, def_y::String, def_title::Str
     lbl = manager.ui[:labels]
     x_ui, y_ui = _axis_ui(:x_axis), _axis_ui(:y_axis)
 
-    ax.xlabel = lbl[:x_label] == "default" ? def_x : lbl[:x_label] 
-    ax.ylabel = lbl[:y_label] == "default" ? def_y : lbl[:y_label] 
-    ax.title  = lbl[:title]   == "default" ? def_title : lbl[:title] 
+    ax.xlabel = lbl[:x_label] == "default" ? def_x : _math_label(lbl[:x_label])
+    ax.ylabel = lbl[:y_label] == "default" ? def_y : _math_label(lbl[:y_label])
+    ax.title  = lbl[:title]   == "default" ? def_title : _math_label(lbl[:title])
+    _set_axis_fonts!(ax)
     # (a grid of subplots shows the axis labels once per row and column: they are the same in every subplot)
     show_x, show_y = _outer_labels(ax)
     ax.xlabelvisible[] == show_x || (ax.xlabelvisible = show_x)
@@ -1630,10 +1635,11 @@ function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String
     lbl = manager.ui[:labels]
     x_ui, y_ui, z_ui = _axis_ui(:x_axis), _axis_ui(:y_axis), _axis_ui(:z_axis)
 
-    ax.xlabel = lbl[:x_label] == "default" ? def_x : lbl[:x_label] 
-    ax.ylabel = lbl[:y_label] == "default" ? def_y : lbl[:y_label] 
-    ax.zlabel = lbl[:z_label] == "default" ? def_z : lbl[:z_label] 
-    ax.title  = lbl[:title]   == "default" ? def_title : lbl[:title] 
+    ax.xlabel = lbl[:x_label] == "default" ? def_x : _math_label(lbl[:x_label])
+    ax.ylabel = lbl[:y_label] == "default" ? def_y : _math_label(lbl[:y_label])
+    ax.zlabel = lbl[:z_label] == "default" ? def_z : _math_label(lbl[:z_label])
+    ax.title  = lbl[:title]   == "default" ? def_title : _math_label(lbl[:title])
+    _set_axis_fonts!(ax)
 
     ax.titlesize = gen[:title_size] 
     ax.xlabelsize = ax.ylabelsize = ax.zlabelsize = gen[:label_size] 
@@ -1656,6 +1662,99 @@ function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String
     if !manager.camera_locked[]
         ax.aspect = (1, 1, 0.6)
     end
+end
+
+# --- fonts and math labels ----------------------------------------------------------------------------------------
+
+# A label of the `labels` scope whose whole text is enclosed in dollar signs (`"$\delta$"`, at least one character
+# between them) is math: it is drawn as a `LaTeXString`, whether it was given as one (`L"\delta"`), typed into the text
+# box or read from a CSV file or look preset (which store the text). Any other text, also one with dollar signs inside
+# it ("cost in $"), is drawn as text.
+function _math_label(s)
+    (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
+    return length(s) >= 3 && startswith(s, '$') && endswith(s, '$') ? Makie.LaTeXStrings.LaTeXString(String(s)) : s
+end
+
+_font_key(s) = join(split(lowercase(s)), " ")
+
+# The installed font named exactly `name` (its family, or family and style: "Liberation Serif", "Liberation Serif
+# Bold"; case and spaces don't matter), searched where Makie searches (the system's font folders and Makie's own
+# fonts), and the closest other font (or `nothing`). Makie's own search takes the best partial match, e.g.
+# "DejaVu Serif" finds "Liberation Serif" when only that is installed: such a match is not taken.
+function _find_font(name::AbstractString)
+    f = Makie.FreeTypeAbstraction.findfont(String(name); additional_fonts = Makie.assetpath("fonts"))
+    isnothing(f) && return nothing, nothing
+    want = _font_key(name)
+    exact = want == _font_key(f.family_name) || want == _font_key(f.family_name * " " * f.style_name)
+    return exact ? (f, nothing) : (nothing, f)
+end
+
+const _FONT_CACHE = Dict{String, Any}()
+const _FONT_CACHE_LOCK = ReentrantLock()
+
+"""
+    _resolve_font(name) -> (regular, bold) or a String
+
+The fonts for the option `axis_general.font`: the regular and bold font of Makie's theme for `"default"` (TeX Gyre
+Heros, or what `Makie.update_theme!(fonts = …)` set), the font
+of a file path (for both), or the installed font of that name and its bold variant (`"<name> Bold"`, the regular one
+if there is none) for the titles. A name that isn't installed returns why, as text: it is never replaced by another
+font. Always loaded fonts (`FTFont`), never Makie's names `:regular` / `:bold`: a text attribute of Makie keeps the type
+it was created with, so the axes are created with these fonts (`_axis_font_kwargs`) and can switch between them.
+"""
+function _resolve_font(name::AbstractString)
+    key = String(strip(name))
+    if isempty(key) || key == "default"
+        fonts = Makie.CURRENT_DEFAULT_THEME[:fonts]
+        return (Makie.to_font(fonts, :regular), Makie.to_font(fonts, :bold))
+    end
+    return lock(_FONT_CACHE_LOCK) do
+        get!(_FONT_CACHE, key) do
+            if isfile(key)
+                f = try
+                    Makie.FreeTypeAbstraction.FTFont(key)
+                catch
+                    nothing
+                end
+                return isnothing(f) ? "font: the file $(repr(key)) is no font Makie can read" : (f, f)
+            end
+            regular, near = _find_font(key)
+            if isnothing(regular)
+                hint = isnothing(near) ? "" : " (the closest installed font is \"$(near.family_name) $(near.style_name)\")"
+                return "font: no font named $(repr(key)) is installed on this machine$hint; give the exact name of an " *
+                       "installed font, the path of a font file, or \"default\""
+            end
+            bold, _ = _find_font(key * " Bold")
+            (isnothing(bold) || bold.family_name != regular.family_name) && (bold = regular)
+            return (regular, bold)
+        end
+    end
+end
+
+# The regular and bold font of the plots' text (`axis_general.font`); an error if the font isn't installed (the option
+# is checked when it is set, so only a value written into the dictionary by hand gets here)
+function _plot_fonts()
+    fonts = _resolve_font(string(get(get(manager.ui, :axis_general, Dict{Symbol, Any}()), :font, "default")))
+    fonts isa AbstractString && error(fonts)
+    return fonts
+end
+
+# The fonts of a new axis (as keywords of `Axis` / `Axis3`), see `_resolve_font`
+function _axis_font_kwargs(is_3d::Bool = false)
+    regular, bold = _plot_fonts()
+    kw = (titlefont = bold, xlabelfont = regular, ylabelfont = regular, xticklabelfont = regular, yticklabelfont = regular)
+    return is_3d ? merge(kw, (zlabelfont = regular, zticklabelfont = regular)) : kw
+end
+
+function _set_axis_fonts!(ax::Union{Axis, Axis3})
+    regular, bold = _plot_fonts()
+    ax.titlefont = bold
+    ax.xlabelfont = ax.ylabelfont = regular
+    ax.xticklabelfont = ax.yticklabelfont = regular
+    if ax isa Axis3
+        ax.zlabelfont = ax.zticklabelfont = regular
+    end
+    return nothing
 end
 
 """
@@ -1746,11 +1845,12 @@ function _series_vertical(u_field = nothing)
     return dim == 1 ? something(u_field, w[:u_axis].selection[]) : w[:y_axis].selection[]
 end
 
-# The External Series (`manager.ui[:series]`, `studio_add_series!`) as `(label, x, y)`, sorted by label, if the plot
-# shows the x variable and the vertical variable they were added for (else none); `u_field`: the subplot's field
+# The External Series (`manager.ui[:series]`, `studio_add_series!`) as `(label, x, y, errors)`, sorted by label, if
+# the plot shows the x variable and the vertical variable they were added for (else none); `u_field`: the subplot's
+# field. `errors`: the `(down, up)` of each point (`series_errors`), `nothing` without (or with a different count)
 function _shown_series(u_field = nothing)
     ui = get(manager.ui, :series, nothing)
-    out = Tuple{String, Vector{Float64}, Vector{Float64}}[]
+    out = Tuple{String, Vector{Float64}, Vector{Float64}, Union{Nothing, Vector{NTuple{2, Float64}}}}[]
     (isnothing(ui) && return out)
     (ui[:visible] === true && _valid_series_data(ui[:data]) && !isempty(ui[:data])) || return out
     vertical = _series_vertical(u_field)
@@ -1758,10 +1858,54 @@ function _shown_series(u_field = nothing)
     x_sel = haskey(manager.widgets, :x_axis) ? manager.widgets[:x_axis].selection[] : nothing
     (ui[:x_axis] === :none || ui[:x_axis] === x_sel) || return out
     (ui[:y_axis] === :none || ui[:y_axis] === vertical) || return out
+    all_errors = get(ui, :series_errors, nothing)
+    all_errors = _valid_series_errors(all_errors) ? all_errors : Dict{String, Any}()
     for (label, pts) in sort!(collect(ui[:data]); by = p -> string(first(p)))
-        push!(out, (string(label), Float64[p[1] for p in pts], Float64[p[2] for p in pts]))
+        errs = get(all_errors, string(label), nothing)
+        errs = isnothing(errs) || length(errs) != length(pts) ? nothing :
+               NTuple{2, Float64}[(Float64(e[1]), Float64(e[2])) for e in errs]
+        push!(out, (string(label), Float64[p[1] for p in pts], Float64[p[2] for p in pts], errs))
     end
     return out
+end
+
+# The look of the series `label` (style index `k`): its `series_styles` entry over the scope's options and the
+# methods' markers. Returns `(; lw, ls, marker, ms)`; `lw == 0`: no line, `marker === nothing`: no markers.
+function _series_look(label::AbstractString, k::Int)
+    ui, ui_app = manager.ui[:series], manager.ui[:plot_style]
+    own = get(get(ui, :series_styles, Dict{String, Any}()), label, nothing)
+    st = own isa AbstractDict && _valid_series_style(own) ? Dict{Symbol, Any}(Symbol(a) => b for (a, b) in own) :
+         Dict{Symbol, Any}()
+    style = get(st, :style, :auto)
+    lw = Float32(get(st, :line_width, ui[:line_width]))
+    ls = get(st, :line_style, ui[:line_style])
+    ms = Float32(get(st, :marker_size, ui[:marker_size]))
+    marker = if haskey(st, :marker)
+        _no_marker(st[:marker]) ? nothing : st[:marker]
+    else
+        m, on = _marker_and_size(ui_app, k)
+        on > 0 && !_no_marker(m) ? m : nothing
+    end
+    style === :lines && (marker = nothing)
+    style === :markers && (lw = 0.0f0)
+    style in (:markers, :markers_lines) && isnothing(marker) && (marker = :circle)   # (the style asks for markers)
+    ms > 0 || (marker = nothing)
+    return (; lw, ls, marker, ms)
+end
+
+# The points of a series that a log axis can draw (the others NaN: left out) and the error bars to draw: the indices
+# of the drawn points whose bar fits the axis too (on a log y axis the low end must be positive)
+function _series_on_axes(x, u, errs)
+    ui_x, ui_y = _axis_ui(:x_axis), _axis_ui(:y_axis)
+    log_x, log_y = _axis_kind(ui_x) === :log, _axis_kind(ui_y) === :log
+    floor_x, floor_y = _log_floor(ui_x), _log_floor(ui_y)
+    keep = [(!log_x || xi > 0 || floor_x > 0) && (!log_y || ui > 0 || floor_y > 0) for (xi, ui) in zip(x, u)]
+    xs = [k ? _log_value(xi, log_x, floor_x) : NaN for (k, xi) in zip(keep, x)]
+    us = [k ? _log_value(ui, log_y, floor_y) : NaN for (k, ui) in zip(keep, u)]
+    bars = isnothing(errs) ? Int[] :
+           [i for i in eachindex(x) if keep[i] && (!log_y || u[i] - errs[i][1] > 0 || floor_y > 0) &&
+                                            (errs[i][1] > 0 || errs[i][2] > 0)]
+    return xs, us, bars
 end
 
 # The colour / marker index of the `j`-th series: after the methods (or the lines) in the lists of `plot_style`
@@ -1791,22 +1935,28 @@ function plot_series!(ax::Axis, u_field)
     delete_plots_by_label!(ax, "External Series")
     ui_app, ui = manager.ui[:plot_style], get(manager.ui, :series, nothing)
     isnothing(ui) && return nothing
-    for (j, (label, x, u)) in enumerate(_shown_series(u_field))
-        x, u = _series_drawn(x, u)   # (on a log axis as the curves: a floor, or the values that aren't positive left out)
+    for (j, (label, x, u, errs)) in enumerate(_shown_series(u_field))
         k = _series_style_index(j)
         color = _series_color(label, k)
-        mrk, ms = _marker_and_size(ui_app, k)
-        lw, ls = Float32(ui[:line_width]), ui[:line_style]
-        has_marker = ms > 0 && !_no_marker(mrk)
+        (; lw, ls, marker, ms) = _series_look(label, k)
+        xs, us, bars = _series_on_axes(x, u, errs)
+        if !isempty(bars)   # (vertical error bars, below the markers, in the series' colour)
+            ui_y = _axis_ui(:y_axis)
+            log_y, floor_y = _axis_kind(ui_y) === :log, _log_floor(ui_y)
+            lowers = [max(_log_value(u[i] - errs[i][1], log_y, floor_y), oftype(u[i], 0)) for i in bars]
+            downs = [us[i] - lowers[j] for (j, i) in enumerate(bars)]
+            eb = errorbars!(ax, xs[bars], us[bars], downs, [errs[i][2] for i in bars]; color,
+                            linewidth = lw > 0 ? lw : 1.5f0, whiskerwidth = max(ms, 6.0f0) * 0.8f0, label = "External Series")
+            translate!(eb, 0, 0, 49)
+        end
         # (a width of 0 draws no line at all, whatever the style: Cairo can't stroke a dashed line of width 0)
         p = if lw <= 0
-            has_marker || continue
-            scatter!(ax, x, u; color, marker = mrk, markersize = Float32(ui[:marker_size]), label = "External Series")
-        elseif has_marker
-            scatterlines!(ax, x, u; color, linewidth = lw, linestyle = ls, marker = mrk, markersize = Float32(ui[:marker_size]),
-                          label = "External Series")
+            isnothing(marker) && continue
+            scatter!(ax, xs, us; color, marker, markersize = ms, label = "External Series")
+        elseif !isnothing(marker)
+            scatterlines!(ax, xs, us; color, linewidth = lw, linestyle = ls, marker, markersize = ms, label = "External Series")
         else
-            lines!(ax, x, u; color, linewidth = lw, linestyle = ls, label = "External Series")
+            lines!(ax, xs, us; color, linewidth = lw, linestyle = ls, label = "External Series")
         end
         translate!(p, 0, 0, 50)   # (above a heatmap or filled contours; CairoMakie draws by z)
     end
@@ -1815,19 +1965,26 @@ end
 plot_series!(ax::Axis3, u_field) = nothing
 
 # The slices of a 1D subplot with the shown External Series added (for the axis limits); `field` is `:x` or `:y`
+# (on a log axis without the points it leaves out; with the ends of the drawn error bars)
 function _with_series(slices, field::Symbol)
     shown = _shown_series()
     isempty(shown) && return slices
-    return Any[collect(slices); [_series_drawn(s[2], s[3])[field === :x ? 1 : 2] for s in shown]]
-end
-
-# The coordinates of an External Series as the axes draw them (`_log_value`: on a log axis with a floor, the values at
-# or below it at the floor; without one, those that aren't positive left out)
-function _series_drawn(x, u)
-    ui_x, ui_y = _axis_ui(:x_axis), _axis_ui(:y_axis)
-    lx, ly = _axis_kind(ui_x) === :log, _axis_kind(ui_y) === :log
-    fx, fy = _log_floor(ui_x), _log_floor(ui_y)
-    return (lx ? [_log_value(a, true, fx) for a in x] : x, ly ? [_log_value(a, true, fy) for a in u] : u)
+    extra = Any[]
+    for (_, x, u, errs) in shown
+        xs, us, bars = _series_on_axes(x, u, errs)
+        push!(extra, field === :x ? xs : us)
+        isempty(bars) && continue
+        if field === :y
+            ui_y = _axis_ui(:y_axis)
+            log_y, floor_y = _axis_kind(ui_y) === :log, _log_floor(ui_y)
+            push!(extra, [_log_value(u[i] - errs[i][1], log_y, floor_y) for i in bars])
+            push!(extra, [_log_value(u[i] + errs[i][2], log_y, floor_y) for i in bars])
+        else
+            push!(extra, xs[bars])
+            push!(extra, xs[bars])
+        end
+    end
+    return Any[collect(slices); extra]
 end
 
 
@@ -1970,13 +2127,14 @@ function _collect_legend_elements(ui_app::Dict)
     end
     # (the External Series, after the methods, if the plot shows them)
     ui = get(manager.ui, :series, nothing)
-    for (j, (label, _, _)) in enumerate(_shown_series())
+    for (j, (label, _, _, _)) in enumerate(_shown_series())
         k = _series_style_index(j)
         c = _series_color(label, k)
+        (; lw, ls, marker, ms) = _series_look(label, k)
         group = Any[]
-        ui[:line_width] > 0 && push!(group, Makie.LineElement(color = c, linewidth = Float32(ui[:line_width]), linestyle = ui[:line_style]))
-        mrk, ms = _marker_and_size(ui_app, k)
-        (ms > 0 && !_no_marker(mrk)) && push!(group, Makie.MarkerElement(color = c, marker = mrk, markersize = Float32(ui[:marker_size])))
+        lw > 0 && push!(group, Makie.LineElement(color = c, linewidth = lw, linestyle = ls))
+        isnothing(marker) || push!(group, Makie.MarkerElement(; color = c, marker, markersize = ms))
+        isempty(group) && continue   # (neither line nor markers: nothing is drawn)
         push!(plotted_objects, group)
         push!(labels_for_legend, label)
     end

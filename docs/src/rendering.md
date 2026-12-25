@@ -8,7 +8,7 @@ The Layout Options section dictates the physical structure of the Makie grid. Be
 
 #### 1. Plot Style
 *   **Plot Style:** the button shows the current plot type and opens a page with every supported style, grouped by geometry (*Lines*, *Scatter*, *Contour*, *Heatmap*, *Volume*); the current one is highlighted, a click chooses another (◀ Back keeps it). The page adapts to the mode: Lagrangian (particle) data offers the scatter styles matching the dimension of the particles.
-*   **Plot Width / Plot Height:** the size of each subplot in pixels, any whole number from 50 to 5000 (type it and press Enter; other input is refused with a message in the status line).
+*   **Plot Width / Plot Height:** the size of each subplot in pixels, any whole number from 50 to 5000 (type it and press Enter; other input is refused with a message in the status line). It is the size of the axis (the plot area, without tick labels, axis labels, legend and colourbar), in Makie's unit (1/96 inch). Exports can draw the axis at a physical size instead: the export option `axis_size` (see [File Operations](file_ops.md)).
 
 #### 2. The Comparison Engine
 Instead of constantly tweaking sliders to compare states, you can unroll your dimensions across a multi-column grid.
@@ -29,7 +29,10 @@ Instead of constantly tweaking sliders to compare states, you can unroll your di
 ### 🔀 Grid and Particle Styles
 
 The style page groups the styles by geometry; the last group, **Particles**, draws the data as particles at their
-positions (Lagrangian, as computed, nothing is resampled), every other style draws it on a grid (Eulerian).
+positions (Lagrangian, as computed, nothing is resampled), every other style draws it on a grid (Eulerian), at the
+display resolution (*Files → Resolution ›*, `set_resolution!`; 100 points per space axis by default): grid data of
+another resolution is resampled onto it. Data from outside (`studio_add_series!`, a CSV table) is drawn at its own
+points as an External Series, with its own look and error bars if given.
 PDEStudioCore converts data of the other kind (particle data is interpolated onto a grid, grid data becomes
 particles), so every style shows every dataset:
 

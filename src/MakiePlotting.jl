@@ -96,6 +96,11 @@ several configurations are shown by combining them into one (methods, a swept pa
 """
 function set_sim_config!(config::SimulationConfig; snapshot::Bool = true, copy_config::Bool = true,
                          keep_blueprint::Bool = false)
+    # stored runs (the configuration built from their files) are shown with computing off; any other configuration
+    # from outside gets the compute setting from before back (the studio's own configuration, `copy_config = false`,
+    # stays what it is)
+    opened = _opened_match(config)
+    isnothing(opened) ? (copy_config && _leave_opened!()) : _enter_opened!(opened)
     copy_config && (config = deepcopy(config))   # the studio edits its own copy: the caller's configuration stays as it was
     # (a configuration from outside isn't a realization of the loaded blueprint; the loaders and presets keep it)
     keep_blueprint || (manager.blueprint = nothing)
@@ -292,15 +297,195 @@ Loads a configuration from a file: a CSV (exports, presets; applied with `load_a
 whose last expression is the `SimulationConfig` (or a function returning it; run with `load_config_file!`, which
 **executes its code**). `file` is a path or a file name searched for with `find_config_csv` (a name without
 extension means a CSV). Returns `true` if the file changes structural UI limits (the change is staged until *Run
-Simulation*), `false` otherwise, and `nothing` if no file was found.
+Simulation*), `false` otherwise, and `nothing` if no file was found. A run file (`.jld2`) is opened as a stored run,
+`set_sim_config!([file])` (see `set_sim_config!(files)`).
+
+An export of a studio of stored runs (see `set_sim_config!(files)`) rebuilds its configuration from the run files it
+names that are in the data folder of the current save path (those missing are left out, and the status line says
+so), with the exported view.
 """
 function set_sim_config!(file::AbstractString)
+    _is_run_file(file) && return set_sim_config!([file])   # (a stored run, see `set_sim_config!(files)`)
     filepath = find_config_csv(file)
     if isnothing(filepath)
         @warn "Configuration file '$file' not found."
         return nothing
     end
     return endswith(lowercase(filepath), ".jl") ? load_config_file!(filepath) : load_and_apply_csv!(filepath)
+end
+
+# ------------------------------------------------------------------------------
+# Stored runs as the configuration (PDEStudioCore's `config_from_files`)
+# ------------------------------------------------------------------------------
+
+# Throws a clear error if the loaded PDEStudioCore can't open stored runs (see `_HAS_CONFIG_FROM_FILES`)
+function _require_config_from_files()
+    _HAS_CONFIG_FROM_FILES && return nothing
+    version = something(pkgversion(PDEStudioCore), "unknown")
+    throw(ErrorException("Opening stored runs needs a newer PDEStudioCore: the loaded version $version " *
+                         "($(pathof(PDEStudioCore))) has no `config_from_files` (added after 0.12.3). Update PDEStudioCore " *
+                         "(`pkg> up PDEStudioCore`), or `pkg> dev` a PDEStudioCore that has it."))
+end
+
+_is_run_file(path::AbstractString) = endswith(lowercase(strip(path)), ".jld2")
+
+# A run file given by its path, or by its name in the data folder of the save path (`<hash>.jld2`)
+function _run_file_path(name::AbstractString)
+    path = expanduser(String(strip(name)))
+    (isfile(path) || islink(path) || dirname(path) != "") && return path
+    in_store = joinpath(get_save_path(), "data", path)
+    return isfile(in_store) ? in_store : path
+end
+
+"""
+    _config_of_run_files(files; labels = nothing) -> SimulationConfig
+
+The configuration of stored runs: PDEStudioCore's `config_from_files` (one method per file, named by `labels`, default
+`run_1`, `run_2`, …; one file without a label: no methods), which refuses files that aren't runs of the store (e.g.
+outside the data folder of the save path) with an `ArgumentError` saying what to do: nothing is copied or written. The
+result is remembered (`manager.files_candidate`): binding exactly this object opens the runs (computing off).
+"""
+function _config_of_run_files(files::AbstractVector; labels = nothing)
+    _require_config_from_files()
+    paths = String[_run_file_path(String(f)) for f in files]
+    config = Base.invokelatest(PDEStudioCore.config_from_files, paths; labels = labels)
+    manager.files_candidate = (config = config, files = String[abspath(p) for p in paths],
+                               labels = Symbol[Symbol(m) for m in config.defaults])
+    return config
+end
+
+# The stored runs `config` was built from (`_config_of_run_files`), or `nothing` for any other configuration
+function _opened_match(config)
+    c = manager.files_candidate
+    return !isnothing(c) && c.config === config ? c : nothing
+end
+
+# Shows stored runs: computing is off while they are shown (`_run_simulations` never computes for them), and the
+# setting from before comes back with the next configuration (`_leave_opened!`)
+function _enter_opened!(c)
+    isempty(manager.opened_files) && (manager.compute_before = _COMPUTE[])
+    manager.opened_files = copy(c.files)
+    manager.opened_labels = copy(c.labels)
+    set_compute!(false)
+    return nothing
+end
+
+function _leave_opened!()
+    isempty(manager.opened_files) && return nothing
+    before = something(manager.compute_before, true)
+    manager.opened_files = String[]
+    manager.opened_labels = Symbol[]
+    manager.compute_before = nothing
+    set_compute!(before)
+    return nothing
+end
+
+# The run files and the method names an exported CSV of a studio of stored runs names (`Metadata, General,
+# opened_files` / `opened_labels`), or `nothing` for any other CSV
+function _csv_opened_runs(parsed::Dict)
+    general = get(get(parsed, "Metadata", Dict()), "General", Dict())
+    as_list(v) = v isa AbstractString ? (isempty(strip(v)) ? String[] : String[v]) :
+                 v isa Symbol ? String[string(v)] :
+                 v isa AbstractVector ? String[string(x) for x in v] : nothing
+    files = as_list(get(general, "opened_files", nothing))
+    (isnothing(files) || isempty(files)) && return nothing
+    labels = something(as_list(get(general, "opened_labels", String[])), String[])
+    if !isempty(labels) && length(labels) != length(files)
+        @warn "The CSV names $(length(files)) opened run files and $(length(labels)) labels: the runs are named run_1, run_2, …"
+        labels = String[]
+    end
+    return (files = files, labels = labels)
+end
+
+# The configuration of an exported studio of stored runs: rebuilt from the run files it names that are in the data
+# folder of the current save path (`config_from_files`; the others are left out and noted), with the active methods
+# and their order as exported. An error if none of them is there.
+function _csv_runs_config(opened, parsed::Dict, filepath::AbstractString)
+    _require_config_from_files()
+    data_dir = joinpath(get_save_path(), "data")
+    found = findall(f -> isfile(joinpath(data_dir, f)), opened.files)
+    general = get(get(parsed, "Metadata", Dict()), "General", Dict())
+    origin = get(general, "save_path", nothing)
+    where_ = isnothing(origin) ? "" : " (they were in $(origin)/data)"
+    isempty(found) &&
+        throw(ArgumentError("$(basename(filepath)) shows stored runs, and none of its $(length(opened.files)) run files " *
+                            "is in $data_dir$where_: set the save path to their store (`set_save_path!`), or bring " *
+                            "them in with `import_sim_data`"))
+    if length(found) < length(opened.files)
+        gone = setdiff(eachindex(opened.files), found)
+        names = isempty(opened.labels) ? opened.files[gone] : ["$(opened.labels[i]) ($(opened.files[i]))" for i in gone]
+        note = "$(length(gone)) of its $(length(opened.files)) runs are not in $data_dir$where_ and are left out"
+        @warn "Loading $(basename(filepath)): $note: " * join(names, ", ")
+        manager.source_note = join(filter(!isempty, [manager.source_note, note]), "; ")
+    end
+    labels = isempty(opened.labels) ? nothing : opened.labels[found]
+    config = _config_of_run_files([joinpath(data_dir, f) for f in opened.files[found]]; labels = labels)
+    defaults = get(get(get(parsed, "Simulation", Dict()), "Config", Dict()), "defaults", nothing)
+    defaults isa Union{Symbol, AbstractString} && (defaults = [defaults])
+    if defaults isa AbstractVector
+        active = Symbol[Symbol(string(m)) for m in defaults if Symbol(string(m)) in config.defaults]
+        isempty(active) || (config.defaults = active)   # (the labels stay in the order of the files)
+    end
+    return config
+end
+
+# Run files opened together with an exported CSV (a drop, `set_sim_config!([csv, files...])`): the CSV opens the runs
+# it names from the store; the run files given must be runs of the store as well (checked by `config_from_files`,
+# whose error says what to do; nothing is copied), and the CSV must be an export of stored runs.
+function _check_runs_with_csv(csv::AbstractString, runs::AbstractVector)
+    _require_config_from_files()
+    opened = _csv_opened_runs(first(_read_csv(csv)))
+    isnothing(opened) &&
+        throw(ArgumentError("$(basename(csv)) doesn't show stored runs (it names no opened_files): load it alone, or " *
+                            "open the run files alone"))
+    isempty(runs) || Base.invokelatest(PDEStudioCore.config_from_files, String[_run_file_path(r) for r in runs])
+    return nothing
+end
+
+"""
+    set_sim_config!(files::AbstractVector{<:AbstractString}; labels = nothing) -> SimulationConfig
+
+Opens stored runs: binds **one** configuration built from the run files (`<save path>/data/<hash>.jld2`, by path or by
+name), one method per file, with PDEStudioCore's `config_from_files`: the methods are named by `labels` (one per
+file, in their order; default `run_1`, `run_2`, …; one file without a label is the configuration without methods,
+`:default`), the parameters all files share are `shared`, all others (also one that differs between them) are the
+methods' parameters, so the runs have no slider of their own but are compared as methods. Only the parameters of the
+files are read, without the solver or the code that made them.
+
+**Computing is off** while the runs are shown ([`set_compute!`](@ref)`(false)`; *Run Simulation* only loads what is
+stored, and nothing is written into the run files); the setting from before comes back when another configuration is
+bound. Only runs of the store are opened: files outside the data folder of the save path, or not at their own name,
+are refused with an `ArgumentError` that says what to do (set the save path to their store, `set_save_path!`, or
+bring them in with `import_sim_data`); they are never copied. Run *Run Simulation* (`studio_press!(:run)`) to show
+them in an open window (Load in the window does both); `launch_plotter(files)` opens a
+window with them. An export of such a studio (CSV) names its run files: loading it again
+(`set_sim_config!` with the CSV, or the CSV together with the run files)
+rebuilds the configuration from those that are in the store, with the exported view.
+
+`files` may hold one exported CSV of a studio of stored runs together with run files (as dropped together onto the
+window): the run files are checked to be runs of the store and the CSV is loaded (its return value).
+
+Needs a PDEStudioCore with `config_from_files` (newer than 0.12.3); with an older one it throws an error saying so.
+
+```julia
+set_save_path!("results")
+files = find_sim_data(Dict(:sim_func_name => :cad_solver); verbose = false)
+set_sim_config!(files; labels = ["cons", "ghost", "gas"]); studio_press!(:run)
+```
+"""
+function set_sim_config!(files::AbstractVector{<:AbstractString}; labels = nothing)
+    csvs = filter(f -> endswith(lowercase(strip(f)), ".csv"), files)
+    others = filter(f -> !_is_run_file(f) && !endswith(lowercase(strip(f)), ".csv"), files)
+    (isempty(others) && length(csvs) <= 1) ||
+        throw(ArgumentError("open run files (.jld2), or one exported CSV of stored runs with its run files; got " *
+                            join(basename.(files), ", ")))
+    if !isempty(csvs)
+        isnothing(labels) || throw(ArgumentError("labels: the CSV names the runs' labels"))
+        csv = something(find_config_csv(only(csvs)), only(csvs))
+        _check_runs_with_csv(csv, filter(_is_run_file, files))
+        return set_sim_config!(csv)
+    end
+    return set_sim_config!(_config_of_run_files(files; labels = labels))
 end
 
 """
@@ -373,6 +558,22 @@ function launch_plotter(builder::Function; kwargs...)
 end
 
 """
+    launch_plotter(files::AbstractVector{<:AbstractString}; labels = nothing, style = nothing) -> Figure
+
+Opens a studio window with stored runs: one configuration built from the run files, one method per file (`labels`,
+default `run_1`, `run_2`, …), with computing off, as `set_sim_config!(files)` describes (see [`set_sim_config!`](@ref)) (files outside the data folder of the save path are
+refused with an error that says what to do). `style` as for `launch_plotter(config)`.
+
+```julia
+set_save_path!("results")
+fig = launch_plotter(find_sim_data(Dict(:N => 200); verbose = false); labels = ["cons", "gas"], style = :lines)
+```
+"""
+function launch_plotter(files::AbstractVector{<:AbstractString}; labels = nothing, style::Union{Nothing, Symbol} = nothing)
+    return launch_plotter(_config_of_run_files(files; labels = labels); style = style)
+end
+
+"""
     launch_plotter(config = nothing; style = nothing, compute = nothing) -> Figure
 
 Builds the studio window and returns its `Figure` (show it with `display`, or use [`@launch`](@ref), which does).
@@ -401,6 +602,10 @@ display(fig)
 """
 function launch_plotter(config::Union{Nothing, SimulationConfig} = nothing; style::Union{Nothing, Symbol} = nothing,
                         compute::Union{Nothing, Bool} = nothing)
+    if !isnothing(config)   # (stored runs: computing off before they are run; another configuration: the setting before)
+        opened = _opened_match(config)
+        isnothing(opened) ? _leave_opened!() : _enter_opened!(opened)
+    end
     isnothing(compute) || set_compute!(compute)
     manager.launch_run = nothing
     plot_style = isnothing(style) ? nothing : _resolve_plot_style(style)   # (an unknown style throws before running)

@@ -35,6 +35,8 @@ To show results of different configurations together:
 *   **Combine them into one configuration:** methods with different parameters are entries of one method
     dictionary (`create_method_dict`), different setups a swept parameter (`varied`, or a `joint_sweep` for several
     at once). Compare, *Lines* and the legend then do the rest.
+    Stored runs are combined this way when they are opened: `launch_plotter(files)` (or Load of the `.jld2` files)
+    makes them one configuration, one method per file (see [File Operations](file_ops.md)).
 *   **Bring numbers in as data:** tabulated results (a paper's errors, a reference curve) are drawn with
     [`studio_add_series!`](@ref) or by loading a two-column CSV, in the plot's coordinates.
 *   **Otherwise plot them separately:** one studio (or one export) per configuration.
