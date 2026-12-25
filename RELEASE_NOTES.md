@@ -9,6 +9,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
 - New: `render_figure("fig.figure.toml")` composes a page of exported panel CSVs (a small TOML manifest gives the
   page width, cells and tags) into a PNG/PDF of exact width, with a render report; see *Publication Figures* in the
   docs. Lines and heatmaps (flat and surface) are supported so far; panels can't share a legend or colourbar yet.
+  Set `min_scale` in the manifest to make a page that would shrink the panels too far an error; tags sit at each
+  cell's top-left corner.
 
 ## 0.9.5 - 2026-12-25
 

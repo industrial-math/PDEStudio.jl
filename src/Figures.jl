@@ -11,11 +11,12 @@
 const _FIGURE_SUFFIX = ".figure.toml"
 const _FIGURE_VERSIONS = (1,)
 const _FIGURE_KEYS = ("version", "unit", "width", "colgap", "rowgap", "margin", "dpi", "background",
-                      "tag_fontsize", "tag_font", "tag_color")
+                      "tag_fontsize", "tag_font", "tag_color", "min_scale")
 const _PANEL_KEYS = ("id", "csv", "row", "col", "rowspan", "colspan", "tag")
 const _PAGE_UNITS = (:cm, :mm, :in, :pt)                  # (lengths of the page; `_LENGTH_UNITS` converts them)
 const _TAG_FONTS = ("regular", "bold", "italic", "bold_italic")
 const _FIGURE_FORMATS = (:png, :pdf, :svg)
+const _SCALE_WARNING = 0.5                                # (a page scale below this is warned about without min_scale)
 
 struct _FigurePanel
     id::String
@@ -41,6 +42,7 @@ struct _FigureSpec
     tag_fontsize::Float64              # (pt on the page)
     tag_font::Symbol
     tag_color::Any
+    min_scale::Union{Nothing, Float64}  # (`nothing`: no limit, a warning below `_SCALE_WARNING`)
     panels::Vector{_FigurePanel}
 end
 
@@ -150,6 +152,16 @@ function _read_figure(path::AbstractString)
         bad!("[figure]: tag_color = $(repr(tag_color)) is no colour")
         tag_color = "black"
     end
+    min_scale = get(fig, "min_scale", nothing)
+    if !isnothing(min_scale)
+        if _is_real(min_scale) && 0 < min_scale <= 1
+            min_scale = Float64(min_scale)
+        else
+            bad!("[figure]: min_scale = $(repr(min_scale)) must be a number in (0, 1] (the smallest page scale " *
+                 "accepted, e.g. 0.5)")
+            min_scale = nothing
+        end
+    end
 
     # the panels
     entries = get(toml, "panel", nothing)
@@ -219,7 +231,7 @@ function _read_figure(path::AbstractString)
     isempty(errs) ||
         throw(ArgumentError("invalid figure manifest $(basename(file)):\n  - " * join(unique(errs), "\n  - ")))
     return _FigureSpec(file, version, unit, width, colgap, rowgap, margin, dpi, background, tag_fontsize,
-                       Symbol(tf), tag_color, panels)
+                       Symbol(tf), tag_color, min_scale, panels)
 end
 
 # --- the render -------------------------------------------------------------------------------------------------
@@ -301,9 +313,9 @@ function _layout_page!(fig, spec, tags, s)
     nrows > 1 && rowgap!(fig.layout, spec.rowgap * u / s)
     fig.layout.alignmode[] = Outside((spec.margin .* (u / s))...)
     fontsize = spec.tag_fontsize * _LENGTH_UNITS[:pt] / s
-    for (cell, label) in tags
+    for label in tags   # (a little space towards the plot area below and to the right of the tag)
         label.fontsize[] = fontsize
-        rowgap!(cell, 1, 0.3fontsize)
+        label.padding[] = (0, 0.3fontsize, 0.3fontsize, 0)
     end
     resize_to_layout!(fig)
     return Float64(size(fig.scene)[1])
@@ -325,7 +337,9 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path).
 - Page width exact: one uniform scale for the whole page (Makie's unit is 1/96 inch); each panel keeps its own
   axis size and fonts. The PNG is the page width at the manifest's `dpi` rounded to whole pixels, the PDF page is
-  rounded to whole points (both are in the report).
+  rounded to whole points (both are in the report). Below the manifest's `min_scale` the render fails ("page scale X
+  is below min_scale Y"); without that key a scale below 0.5 is warned about.
+- Tags are drawn at the outer top-left corner of their cell, over the y labels and beside the title, never on them.
 - All or nothing: the files are written into a temporary folder and moved into place only after every panel
   succeeded. A failure (missing store or runs, an unsupported plot style, pending changes, a blank image) throws an
   error naming the panel id, its CSV and a repair hint, and leaves earlier output untouched.
@@ -362,17 +376,21 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         studio_headless!()
         _use_store!(store)
         fig = isnothing(spec.background) ? Figure() : Figure(; backgroundcolor = spec.background)
-        has_tags = any(p -> !isempty(p.tag), spec.panels)
-        tags = Tuple{GridLayout, Label}[]
-        drawn = Vector{Any}[]                               # (the axes of each panel)
+        tags = Label[]
+        drawn = Tuple{Vector{Any}, Union{Nothing, Label}}[]   # (the axes and the tag of each panel)
         for p in spec.panels
             cell = fig.layout[p.row:(p.row + p.rowspan - 1), p.col:(p.col + p.colspan - 1)] = GridLayout()
             target = cell
-            if has_tags   # (a row for the tag above every panel, so the panels of a row stay aligned)
-                label = Label(cell[1, 1], p.tag; halign = :left, tellwidth = false, font = spec.tag_font,
+            label = nothing
+            if !isempty(p.tag)
+                # the tag at the cell's outer top-left corner: the panel in a layout of its own, the tag in the corner
+                # beside it, left of the plot area (over the y labels) and above it (beside the title). The corner
+                # widens the cell's protrusions where the tag needs more room than the labels and titles, so the tag
+                # never overlaps them; the plot areas of a row (and a column) stay aligned across the page.
+                target = cell[1, 1] = GridLayout()
+                label = Label(cell[1, 1, TopLeft()], p.tag; halign = :left, valign = :top, font = spec.tag_font,
                               color = spec.tag_color)
-                target = cell[2, 1] = GridLayout()
-                push!(tags, (cell, label))
+                push!(tags, label)
             end
             collector = _WarnCollector(Base.CoreLogging.current_logger(), String[])
             axes = try
@@ -390,7 +408,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                                       "tag" => p.tag, "style" => string(manager.widgets[:plot_style].selection[]),
                                       "axes" => length(axes), "run_files" => _panel_run_files(store),
                                       "warnings" => unique(collector.warnings))
-            push!(drawn, axes)
+            push!(drawn, (axes, label))
             bp = _panel_blueprint(p.csv)
             isempty(bp) || (entry["blueprint"] = bp)
             push!(report_panels, entry)
@@ -413,9 +431,21 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                   "the panels after the gaps and margins")
         H = Float64(size(fig.scene)[2])
         # where each panel landed: the plot area of its first axis, in units of the page figure (from the bottom left)
-        for (entry, axes) in zip(report_panels, drawn)
+        # and its tag (the box of the tag's text with its padding), both in units of the page figure
+        for (entry, (axes, label)) in zip(report_panels, drawn)
             box = first(axes).layoutobservables.computedbbox[]
             entry["first_axis_box"] = Float64[box.origin..., box.widths...]
+            if !isnothing(label)
+                tb = label.layoutobservables.computedbbox[]
+                entry["tag_box"] = Float64[tb.origin..., tb.widths...]
+            end
+        end
+        if !isnothing(spec.min_scale) && s < spec.min_scale
+            error("figure $(basename(spec.path)): page scale $(round(s; digits = 3)) is below min_scale " *
+                  "$(spec.min_scale): widen the page or shrink the panels' window size\n  repair: give the panels a " *
+                  "smaller axis size in the studio (Plot Width/Height, or the export setting axis_size, e.g. " *
+                  "`axis_size = (7, :cm)` for a two-column page) and export them again, or raise `width` (or lower " *
+                  "`min_scale`) in the manifest")
         end
 
         files = String[]
@@ -440,9 +470,13 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             "pdf_page_pt" => [round(Int, W * pt), round(Int, H * pt)],
             "png_px" => [round(Int, W * s * spec.dpi / 96), round(Int, H * s * spec.dpi / 96)], "dpi" => spec.dpi,
             "note" => "1 unit = 1/96 inch; the PDF/SVG page is rounded to whole points, the PNG to whole pixels")
-        s < 0.5 && (page["warning"] = "the panels are scaled to $(round(100s; digits = 1)) % on the page: " *
-                                      "their text shrinks accordingly (make their axis_size smaller in the studio)")
-        s < 0.5 && @warn "render_figure: $(page["warning"])"
+        isnothing(spec.min_scale) || (page["min_scale"] = spec.min_scale)
+        if isnothing(spec.min_scale) && s < _SCALE_WARNING
+            page["warning"] = "the panels are scaled to $(round(100s; digits = 1)) % on the page: their text shrinks " *
+                              "accordingly (make their axis_size smaller in the studio, or set min_scale in the " *
+                              "manifest to make this an error)"
+            @warn "render_figure: $(page["warning"])"
+        end
         report = Dict{String, Any}(
             "render" => Dict{String, Any}("manifest" => spec.path, "version" => spec.version,
                                           "time" => string(Dates.now()), "store" => store,

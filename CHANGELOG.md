@@ -17,6 +17,13 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   look-only CSVs and similar mistakes are refused; a failing panel (runs missing from the store, an unsupported plot
   style) names its id and leaves earlier output untouched. New docs page *Publication Figures*. TOML (a standard
   library) is a new dependency.
+- **Figure manifests: a minimum page scale, tags in the cell's corner.** The optional `[figure]` key `min_scale` (a
+  number in (0, 1]) makes a page whose uniform scale falls below it fail ("page scale X is below min_scale Y: widen
+  the page or shrink the panels' window size", with a repair hint) instead of rendering shrunken text; the report
+  records it. Without the key a scale below 0.5 is only warned about, as before. Page tags sit at the cell's outer
+  top-left corner, over the y labels and beside the title, instead of in a row above the plot area: the corner grows
+  where a tag needs more room than the labels and titles, so a tag never covers them, and the plot areas of a row stay
+  aligned whether all, some or no cells have tags. The report gives each tag's box (`tag_box`).
 ### Fixed
 
 - `launch_plotter(config)` (also with a function or run files) no longer fails with "the sources of a loaded export
