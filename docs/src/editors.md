@@ -35,8 +35,9 @@ tab, the presets in the **Files** tab.
 ### 🎨 The UI Tab
 
 The look of the renderer and the display names. The overview is fixed and lists every page:
-*   **General:** *Axis General* (font sizes; *Colorbar Gap*, the space in px between a plot and its colourbar, default 16, measured from the box a 3D plot is fitted into, negative values move the colourbar closer), *HUD*, *Outliers & Extrema*.
-*   **Labels:** *Plot* (the title and the axis, colorbar and legend labels of the plot), the display names of
+*   **General:** *Axis General* (font sizes and font; *Colorbar Gap*, the space in px between a plot and its colourbar, default 16, measured from the box a 3D plot is fitted into, negative values move the colourbar closer), *HUD*, *Outliers & Extrema*.
+*   **Labels:** *Plot* (the title and the axis, colorbar and legend labels of the plot; a label enclosed in dollar
+    signs is math, see below), the display names of
     *Components* (`component_1`, …), *Variables* (dimensions and swept parameters) and *Methods*, and *Swept Values*:
     one row per value of every swept parameter (`Cfl = 0.250`, the tuples of a joint sweep); a name typed there
     (`set_value_label!`) replaces `parameter = value` in titles, compared subplots, lines and the slider label.
@@ -50,6 +51,24 @@ The look of the renderer and the display names. The overview is fixed and lists 
     row: every dropdown, legend and slider label now says "Density". Display names are text; `default` restores the
     built-in name. They are stored in exports and look presets.
 *   **Axes:** one page per axis variant: *X/Y Axis (1D)* for 1D plots, *X/Y Axis (2D/3D)* for 2D and 3D plots, *Z Axis (3D)*. Each variant keeps its own settings, so switching between a 1D and a 2D plot doesn't lose them. *Label Offset* is the gap between the tick labels and the axis label of a 1D or 2D axis (heatmaps, contours); the 3D plots use *Label Offset 3D* of the 2D/3D pages (the distance of the label from the axis line) and *Label Offset* of the Z axis (defaults 60, 60 and 65 px, room for tick labels like `−0.15` at the default sizes; looks saved before 0.9.5 keep Makie's 40, 40 and 50). Labels moved out further than Makie's distances get that much more margin, so they are not cut off; when the camera turns the z axis to the right of the box, the margin there makes room for the whole z label, clear of the colourbar (the window grows).
+
+**Math labels.** A label of *Labels → Plot* whose whole text is enclosed in dollar signs, e.g. `$\delta$` or
+`$T / T_\mathrm{fm}$`, is drawn as LaTeX math (Makie's `LaTeXString`), whether it is typed into the text box, given
+to `studio_option!(:labels, :x_label, L"\delta")` or read from an export CSV or a look preset (which store the text
+`$\delta$`). Any other text is drawn as it is, also one with dollar signs inside it (`cost in $`). To show a text that
+begins and ends with a dollar sign as text, add a space at one end. A `LaTeXString` that mixes text and math
+(`L"error $\epsilon$"`) is drawn as math in the window but read back from a CSV as text: write the whole label as
+math instead (`L"$\mathrm{error}\ \epsilon$"`).
+
+**Font.** `font` on *Axis General* is the font of all text of the plots: axis and tick labels, title, legend,
+colourbar and insets, in the window and in exports. `default` is Makie's TeX Gyre Heros; otherwise give the exact
+name of an installed font (`Liberation Serif`, `Noto Sans`; case and spaces don't matter) or the path of a font file
+(`.ttf`, `.otf`). Titles use the bold variant (`<name> Bold`) when it is installed. Makie looks for fonts in the
+system's font folders (`/usr/share/fonts`, `~/.local/share/fonts`, …) and its own fonts, which is not always what
+`fc-list` lists (e.g. TeX Live's fonts). A name that is not installed is refused with a message naming the closest
+installed font, also when a CSV or look preset names it (a warning; the font stays as it was): it is never replaced
+by another font. So the font must be installed on the machine that draws and exports the figure; a font file in the
+project folder, given by its path, travels with the project. Math labels keep the math font (New Computer Modern).
 *   **Plot styles:** one page per plot type with the options that type uses (colours, colormap, line width, markers, levels, …). The options are shared between the plot types that use them (e.g. one colormap for all colormap plots).
 *   The pages of the active plot (its plot type and axis variants) are highlighted. The look presets, the export settings and the resolution are in the **Files** tab.
 *   **Trigger Behavior:** changes trigger a visual update; options that change the drawn data (e.g. the method index of a comparison) redraw the plot.
