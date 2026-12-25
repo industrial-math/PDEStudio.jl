@@ -105,6 +105,11 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   cache (`enable_cache!`) is on. `_render_panel_csv!` loads a state CSV with both off and puts them back.
 - Only the styles in `_PANEL_STYLES` are drawn (those the agent testset "Panel renderer seam" covers); add a style
   there only together with its fidelity test.
+- `render_figure` (`src/Figures.jl`, phase 2) is the public user of the seam: it reads a `.figure.toml` manifest
+  (`_read_figure`, all checks before drawing), draws each panel with `_render_panel_csv!` in a fresh headless studio
+  (`reset_manager!` + `launch_plotter()` per panel; an open studio is refused), scales the page uniformly and stages
+  its output. The manifest owns page-level things only (decision pdestudiodev-D11): don't add plot settings or
+  per-panel look overrides to it; new keys need a new manifest version or an optional key with a test.
 
 ## Conventions
 

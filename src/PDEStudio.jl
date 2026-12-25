@@ -3,7 +3,7 @@ module PDEStudio
 # --- 1. Global Dependencies ---
 using Makie, CairoMakie, Reexport
 using Observables: ObserverFunction, onany
-using Dates, CSV, DataFrames, Pkg, LibGit2, Printf, Statistics, StaticArrays
+using Dates, CSV, DataFrames, Pkg, LibGit2, Printf, Statistics, StaticArrays, TOML
 using PrecompileTools: @setup_workload, @compile_workload
 
 @reexport using PDEStudioCore
@@ -29,6 +29,8 @@ export set_compute!, set_error_field!
 export studio_headless!, describe_studio, studio_state, studio_snapshot, studio_export, studio_rates, studio_export_data, studio_add_series!, studio_clear_series!, studio_inset!, studio_clear_insets!, studio_data, studio_controls, studio_set!,
        studio_press!, studio_options, studio_option!, studio_clip!, studio_clear_clip!, studio_categories, studio_view!, studio_zoom!, studio_pan!, studio_rotate!,
        studio_reset_view!
+# publication figures: a page of panel state CSVs (src/Figures.jl)
+export render_figure
 
 
 # ==============================================================================
@@ -407,6 +409,7 @@ include("Render.jl")
 include("ConfigIO.jl")
 include("Presets.jl")
 include("AgentAPI.jl")
+include("Figures.jl")
 
 """
     get_base_layout_options()

@@ -6991,6 +6991,329 @@ ingroup("agent") && @testset "Panel renderer seam: a state CSV drawn into a cell
     enable_cache!(false)
     fresh!()
 end
+ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel CSVs (headless)" begin
+    # Phase 2 of the publication figures (plans/2026-12-25-review-publication-plan.md §3, §5): a `.figure.toml` points
+    # to panel state CSVs; `render_figure` draws them through the panel renderer onto one page of an exact width.
+    P = PDEStudio
+    # (between steps a fresh studio that keeps the store and PDEStudioCore's conversion cache: the cache is on for the
+    # renders below, they must not write; the studio's own loads go without it, they would cache the conversion of
+    # the lines fixture in its runs)
+    fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!(); set_compute!(true))
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    loadpng(f) = P.Makie.FileIO.load(f)
+    png_size(f) = (b = read(f); (Int(ntoh(reinterpret(UInt32, b[17:20])[1])), Int(ntoh(reinterpret(UInt32, b[21:24])[1]))))
+    # (the page of a PDF: its MediaBox, in the page objects Cairo compresses, inflated with the zlib Julia ships)
+    function pdf_mediabox(f)
+        libz = Base.Libc.Libdl.dlopen("libz")
+        inflate(d) = (n = 64 * length(d) + 4096; out = Vector{UInt8}(undef, n); len = Ref{Culong}(n);
+                      r = ccall(Base.Libc.Libdl.dlsym(libz, :uncompress), Cint, (Ptr{UInt8}, Ref{Culong}, Ptr{UInt8}, Culong),
+                                out, len, d, length(d)); r == 0 ? String(resize!(out, len[])) : "")
+        bytes = read(f); text = String(copy(bytes))
+        for chunk in [text; [inflate(bytes[m.offset + length(m.match):first(something(findnext("endstream", text, m.offset), 0:0)) - 1])
+                             for m in eachmatch(r"stream\r?\n", text) if !isnothing(findnext("endstream", text, m.offset))]]
+            m = match(r"/MediaBox\s*\[\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*\]", chunk)
+            isnothing(m) || return parse.(Float64, m.captures)
+        end
+        return nothing
+    end
+    # every file of the store with its checksum (and the folders): nothing may be written there
+    function tree(dir)
+        out = Dict{String, String}()
+        for (d, dirs, files) in walkdir(dir)
+            for x in dirs; out[relpath(joinpath(d, x), dir)] = "dir"; end
+            for f in files; out[relpath(joinpath(d, f), dir)] = bytes2hex(open(PDEStudioCore.sha256, joinpath(d, f))); end
+        end
+        return out
+    end
+    # a manifest: the [figure] table and the panels as (id, csv, row, col[, extra lines])
+    function manifest(file, panels; figure = "width = 17\ncolgap = 0.5\nmargin = 0.2")
+        io = IOBuffer()
+        println(io, "[figure]\nversion = 1\n", occursin("unit", figure) ? "" : "unit = \"cm\"\n", figure)
+        for p in panels
+            println(io, "\n[[panel]]\nid = \"$(p[1])\"\ncsv = \"$(p[2])\"\nrow = $(p[3])\ncol = $(p[4])")
+            length(p) > 4 && println(io, p[5])
+        end
+        write(file, String(take!(io)))
+        return file
+    end
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    # the pixels of a panel in a page against the panel drawn alone at the same scale, aligned at the plot area of the
+    # first axis (boxes in units, from the bottom left; ppu pixels per unit); the fraction that differ by > 0.1
+    function crop_difference(alone_png, alone_box, page_png, page_box, ppu; shift = 0, pad = 16)
+        a = loadpng(alone_png); r = loadpng(page_png)
+        fx = (page_box[1] - alone_box[1]) * ppu
+        fy = (size(r, 1) - page_box[2] * ppu) - (size(a, 1) - alone_box[2] * ppu)
+        dx, dy = round(Int, fx) + shift, round(Int, fy)
+        rows, cols = (1 + pad):(size(a, 1) - pad), (1 + pad):(size(a, 2) - pad)
+        bad = 0
+        for i in rows, j in cols
+            ca, cr = a[i, j], r[i + dy, j + dx]
+            d = max(abs(Float64(P.Makie.red(ca)) - Float64(P.Makie.red(cr))),
+                    abs(Float64(P.Makie.green(ca)) - Float64(P.Makie.green(cr))),
+                    abs(Float64(P.Makie.blue(ca)) - Float64(P.Makie.blue(cr))))
+            d > 0.1 && (bad += 1)
+        end
+        return bad / (length(rows) * length(cols))
+    end
+    # two pages of the same size compared in a box (units, from the bottom left): the fraction of pixels that differ
+    function crop_difference_pages(p1, p2, box, ppu)
+        a, b = loadpng(p1), loadpng(p2)
+        size(a) == size(b) || return 1.0
+        cols = max(1, floor(Int, box[1] * ppu)):min(size(a, 2), ceil(Int, (box[1] + box[3]) * ppu))
+        rows = max(1, floor(Int, size(a, 1) - (box[2] + box[4]) * ppu)):min(size(a, 1), ceil(Int, size(a, 1) - box[2] * ppu))
+        return count(((x, y),) -> max(abs(Float64(P.Makie.red(x)) - Float64(P.Makie.red(y))),
+                                      abs(Float64(P.Makie.green(x)) - Float64(P.Makie.green(y))),
+                                      abs(Float64(P.Makie.blue(x)) - Float64(P.Makie.blue(y)))) > 0.1,
+                     zip(a[rows, cols], b[rows, cols])) / (length(rows) * length(cols))
+    end
+    # a panel CSV drawn alone through the seam (a studio is opened for it and closed again): its PNG and first axis box
+    function alone(csv; ppu = 1)
+        fresh!(); launch_plotter()
+        fig = Figure(); gl = fig[1, 1] = GridLayout()
+        axes = P._render_panel_csv!(fig, gl, csv)
+        resize_to_layout!(fig)
+        file = joinpath(mktempdir(), "alone.png")
+        save(file, fig; backend = P.CairoMakie, px_per_unit = ppu)
+        box = first(axes).layoutobservables.computedbbox[]
+        w = size(fig.scene)[1]
+        fresh!()
+        return (png = file, box = Float64[box.origin..., box.widths...], width = w)
+    end
+
+    # --- the fixtures: panel CSVs exported by the studio into the paper folder ----------------------------------
+    launch_plotter(test_heat_1d(); style = :lines)
+    set_resolution!(:t, 10_000); set_resolution!(:x, 37)     # (shown at another resolution: needs a conversion)
+    studio_press!(:run)
+    studio_export(joinpath(paper, "lines"); formats = [:png])
+    launch_plotter(test_heat_2d(); style = :heatmap)
+    studio_export(joinpath(paper, "heat"); formats = [:png])
+    studio_set!(:plot_style => :contour)
+    studio_export(joinpath(paper, "contour"); formats = [:png])  # (a style the panel renderer doesn't support)
+    bpdir = joinpath(paper, "cfg"); mkpath(bpdir)
+    write(joinpath(bpdir, "panel_cfg.jl"), "c = test_advection_1d(); c.shared[:N] = 30; c\n")
+    reset_plotter!(); reset_manager!(); launch_plotter(test_heat_1d(); style = :lines)
+    set_sim_config!(joinpath(bpdir, "panel_cfg.jl")); studio_press!(:run)
+    studio_export(joinpath(paper, "blueprint"); formats = [:png])
+    @test any(startswith("Metadata,General,blueprint,"), readlines(joinpath(paper, "blueprint.csv")))
+    fresh!()
+    enable_cache!(true)                                          # (on: the renderer turns it off for its panels)
+    store_before = tree(store)
+
+    # 1. One panel: the page is the lone panel (margins = the figure padding, width = its width, 96 dpi: scale 1)
+    a1 = alone(joinpath(paper, "lines.csv"))
+    one = manifest(joinpath(paper, "one.figure.toml"), [("a", "lines.csv", 1, 1)];
+                   figure = "unit = \"pt\"\nwidth = $(a1.width * 0.75)\nmargin = 12\ndpi = 96")
+    files = render_figure(one; formats = [:png])
+    @test basename.(files) == ["one.png", "one.render.toml"] && all(isfile, files)
+    rep = report(files)
+    @test rep["page"]["scale"] ≈ 1 atol = 1e-12
+    @test png_size(files[1]) == png_size(a1.png)
+    @test crop_difference(a1.png, a1.box, files[1], rep["panel"][1]["first_axis_box"], 1) < 1e-9
+    @test !P.manager.is_open && P._conversion_cache_on() && P._COMPUTE[]   # (its studio closed, settings back)
+
+    # 2. Two panels side by side, at scale 1 (the width chosen from a first render): each equals the lone panel
+    two = manifest(joinpath(paper, "two.figure.toml"), [("a", "lines.csv", 1, 1), ("b", "heat.csv", 1, 2)];
+                   figure = "unit = \"pt\"\nwidth = 600\ncolgap = 9\nmargin = 6\ndpi = 96")
+    # (the figure's size in units is whole, so scale 1 needs a width of whole units: two renders find it)
+    figure2(w) = "unit = \"pt\"\nwidth = $w\ncolgap = 9\nmargin = 6\ndpi = 96"
+    r0 = report(render_figure(two; formats = [:png]))["page"]
+    K = (9 + 12) * 96 / 72                                       # (the page lengths in units)
+    manifest(two, [("a", "lines.csv", 1, 1), ("b", "heat.csv", 1, 2)]; figure = figure2((r0["panel_units"][1] - K / r0["scale"] + K) * 0.75))
+    r1 = report(render_figure(two; formats = [:png]))["page"]
+    manifest(two, [("a", "lines.csv", 1, 1), ("b", "heat.csv", 1, 2)]; figure = figure2(r1["panel_units"][1] * 0.75))
+    files2 = render_figure(two; formats = [:png])
+    rep2 = report(files2)
+    @test rep2["page"]["scale"] ≈ 1 atol = 1e-12
+    b1 = alone(joinpath(paper, "heat.csv"))
+    for (i, lone) in enumerate((a1, b1))
+        box = rep2["panel"][i]["first_axis_box"]
+        @test crop_difference(lone.png, lone.box, files2[1], box, 1) < 0.005
+        @test crop_difference(lone.png, lone.box, files2[1], box, 1; shift = 2) > 0.002   # (the control)
+    end
+
+    # 3. Three panels with tags in two rows (a span), from another working directory: the page width contract
+    three_panels = [("a", "lines.csv", 1, 1, "tag = \"(a)\""), ("b", "heat.csv", 1, 2, "tag = \"(b)\""),
+                    ("c", "blueprint.csv", 2, 1, "colspan = 2\ntag = \"(c)\"")]
+    fig3 = manifest(joinpath(paper, "fig3.figure.toml"), three_panels; figure = "width = 17\ncolgap = 0.5\nrowgap = 0.3\nmargin = 0.2")
+    files3 = cd(mktempdir()) do
+        render_figure(relpath(fig3))
+    end
+    @test basename.(files3) == ["fig3.png", "fig3.pdf", "fig3.render.toml"] && all(f -> dirname(f) == paper, files3)
+    rep3 = report(files3)
+    @test abs(png_size(files3[1])[1] - 17 / 2.54 * 300) <= 1                  # (whole pixels at 300 dpi)
+    box = pdf_mediabox(files3[2])
+    @test !isnothing(box) && abs(box[3] - box[1] - 17 / 2.54 * 72) <= 0.5      # (whole points)
+    @test rep3["page"]["pdf_page_pt"][1] == round(Int, box[3] - box[1]) && rep3["page"]["width_cm"] ≈ 17
+    @test rep3["page"]["png_px"] == collect(png_size(files3[1]))
+    @test rep3["page"]["scale"] < 1 && haskey(rep3["page"], "note")
+    png3 = read(files3[1])
+    # the report: per panel its CSV, the run files resolved in the store, the blueprint, warnings; loaded versions
+    @test [p["id"] for p in rep3["panel"]] == ["a", "b", "c"]
+    @test rep3["render"]["store"] == store && rep3["render"]["manifest"] == fig3
+    for p in rep3["panel"]
+        @test isfile(p["csv"]) && !isempty(p["run_files"]) && p["warnings"] isa Vector
+        @test all(f -> f["bytes"] == filesize(joinpath(store, "data", f["name"])), p["run_files"])
+    end
+    @test startswith(rep3["panel"][3]["blueprint"]["folder"], joinpath(paper, "panel_cfg-")) &&
+          !isempty(rep3["panel"][3]["blueprint"]["digest"]) && !haskey(rep3["panel"][1], "blueprint")
+    @test rep3["panel"][1]["style"] == "lines_1d" && rep3["panel"][2]["style"] == "heatmap_flat"
+    @test rep3["render"]["loaded"]["PDEStudio"]["version"] == string(pkgversion(PDEStudio))
+    @test rep3["render"]["loaded"]["PDEStudioCore"]["version"] == string(pkgversion(PDEStudioCore))
+    @test rep3["render"]["loaded"]["julia"] == string(VERSION)
+
+    # 4. The panels listed in the reverse order: the same page
+    manifest(fig3, reverse(three_panels); figure = "width = 17\ncolgap = 0.5\nrowgap = 0.3\nmargin = 0.2")
+    @test read(render_figure(fig3; formats = [:png])[1]) == png3
+
+    # 5. The whole tree moved (manifest, CSVs, blueprint): the store given explicitly, the same page
+    moved = joinpath(root, "moved")
+    cp(paper, moved)
+    set_save_path!(mktempdir())                                  # (the configured save path is another store now)
+    m3 = joinpath(moved, "fig3.figure.toml")
+    files_m = render_figure(m3; save_path = store, formats = [:png])
+    by_id(rep, id) = only(filter(p -> p["id"] == id, rep["panel"]))
+    @test read(files_m[1]) == png3 && startswith(by_id(report(files_m), "c")["blueprint"]["folder"], joinpath(moved, "panel_cfg-"))
+    page_m = joinpath(mktempdir(), "before_edit.png"); cp(files_m[1], page_m)
+
+    # 6. Edit one panel (its CSV opened in the studio, a look option changed, the standard export): only it changes
+    moved_b = report(files_m)["panel"]
+    set_save_path!(store); fresh!(); enable_cache!(false)
+    launch_plotter(); set_sim_config!(joinpath(moved, "lines.csv")); studio_press!(:run)
+    studio_option!(:plot_style, :line_width, 6)
+    studio_export(joinpath(moved, "lines"); formats = [:png])
+    fresh!(); enable_cache!(true)
+    files_e = render_figure(m3; save_path = store, formats = [:png])
+    rep_e = report(files_e)
+    @test rep_e["page"]["scale"] == report(files_m)["page"]["scale"]   # (a look change of the same size)
+    ppu = rep_e["page"]["scale"] * 300 / 96
+    for i in 1:3
+        id = rep_e["panel"][i]["id"]
+        @test rep_e["panel"][i]["first_axis_box"] == moved_b[i]["first_axis_box"]
+        # (the page before against after, aligned at the same box: the edited panel differs, the others don't)
+        frac = crop_difference_pages(page_m, files_e[1], moved_b[i]["first_axis_box"], ppu)
+        id == "a" ? (@test frac > 0.001) : (@test frac == 0)
+    end
+
+    # 7. Failures name the panel and leave the earlier output untouched; nothing written to the store
+    before = Dict(f => read(f) for f in files3)
+    function fails(f, fragments...; closed = true)
+        err = try f(); nothing catch e; e end
+        @test !isnothing(err)
+        msg = isnothing(err) ? "" : sprint(showerror, err)
+        for frag in fragments
+            @test occursin(frag, msg)
+        end
+        @test all(read(f) == b for (f, b) in before)                # (the previous figure is still there)
+        @test !any(startswith(".render_figure_"), readdir(paper))  # (no staging folder left)
+        closed && @test !P.manager.is_open
+        return msg
+    end
+    manifest(fig3, three_panels; figure = "width = 17\ncolgap = 0.5\nrowgap = 0.3\nmargin = 0.2")
+    empty_store = mktempdir(); mkpath(joinpath(empty_store, "data"))
+    fails(() -> render_figure(fig3; save_path = empty_store), "panel \"a\"", "not in the store", "repair:", "save_path")
+    fails(() -> render_figure(fig3; save_path = mktempdir()), "no store")
+    # a run missing from a copy of the store
+    partial = joinpath(root, "partial"); cp(store, partial)
+    rm(joinpath(partial, "data", rep3["panel"][2]["run_files"][1]["name"]))
+    fails(() -> render_figure(fig3; save_path = partial), "panel \"b\"", "not in the store")
+    # an unsupported style
+    manifest(fig3, [("a", "lines.csv", 1, 1), ("k", "contour.csv", 1, 2)])
+    fails(() -> render_figure(fig3), "panel \"k\"", "plot style", "repair:", "supported plot styles")
+    # an invalid manifest (a look option in a panel), a look-only CSV
+    manifest(fig3, [("a", "lines.csv", 1, 1), ("b", "heat.csv", 1, 2, "colormap = \"magma\"")])
+    fails(() -> render_figure(fig3), "panel \"b\"", "unknown key `colormap`")
+    write(joinpath(paper, "look.csv"),
+          join(filter(l -> !startswith(l, "Simulation,") && !occursin("opened_", l), readlines(joinpath(paper, "lines.csv"))), "\n"))
+    manifest(fig3, [("a", "lines.csv", 1, 1), ("l", "look.csv", 1, 2)])
+    fails(() -> render_figure(fig3), "panel \"l\"", "holds no configuration")
+    # an open studio is not replaced
+    manifest(fig3, three_panels; figure = "width = 17\ncolgap = 0.5\nrowgap = 0.3\nmargin = 0.2")
+    launch_plotter(test_heat_1d(); style = :lines)
+    fails(() -> render_figure(fig3), "studio of its own"; closed = false)
+    fresh!()
+    @test_throws ArgumentError render_figure(fig3; formats = [:gif])
+    sub = joinpath(root, "build", "fig3")                        # (a new output folder; a single format)
+    @test basename.(render_figure(fig3; out = sub, formats = :png)) == ["fig3.png", "fig3.render.toml"] && isfile(sub * ".png")
+    @test P._conversion_cache_on()                               # (on through all the renders above)
+    @test tree(store) == store_before                            # (no file of the store written, none added)
+    # (the control: the studio's normal load of the lines panel with the cache on writes the conversion into the runs)
+    launch_plotter(); set_sim_config!(joinpath(paper, "lines.csv")); studio_press!(:run)
+    @test tree(store) != store_before
+    fresh!()
+    enable_cache!(false)
+
+    # 8. The manifest's checks, each case alone
+    base_fig = "[figure]\nversion = 1\nwidth = 17\n"
+    pa = "[[panel]]\nid = \"a\"\ncsv = \"lines.csv\"\nrow = 1\ncol = 1\n"
+    pb(rest = "row = 1\ncol = 2") = "[[panel]]\nid = \"b\"\ncsv = \"heat.csv\"\n" * rest * "\n"
+    cases = [
+        ("an unknown table",      base_fig * "[guide]\nx = 1\n" * pa,                        "unknown top-level key or table `guide`"),
+        ("an unknown figure key", base_fig * "font = \"Arial\"\n" * pa,                       "unknown key `font`"),
+        ("an unknown panel key",  base_fig * pa * "x_label = \"t\"\n",                       "unknown key `x_label`"),
+        ("no figure table",       pa,                                                         "no [figure] table"),
+        ("no version",            "[figure]\nwidth = 17\n" * pa,                              "`version` is missing"),
+        ("a future version",      "[figure]\nversion = 2\nwidth = 17\n" * pa,                 "version = 2 is not supported"),
+        ("no width",              "[figure]\nversion = 1\n" * pa,                             "`width` is missing"),
+        ("a zero width",          "[figure]\nversion = 1\nwidth = 0\n" * pa,                  "width = 0 must be a positive"),
+        ("a negative gap",        base_fig * "colgap = -1\n" * pa,                            "colgap = -1"),
+        ("a bad margin",          base_fig * "margin = [1, 2]\n" * pa,                        "margin = [1, 2]"),
+        ("a zero dpi",            base_fig * "dpi = 0\n" * pa,                                "dpi = 0"),
+        ("an unknown unit",       base_fig * "unit = \"px\"\n" * pa,                          "unit = \"px\""),
+        ("a bad tag font",        base_fig * "tag_font = \"huge\"\n" * pa,                    "tag_font"),
+        ("a bad colour",          base_fig * "background = \"nocolour\"\n" * pa,              "background"),
+        ("no panels",             base_fig,                                                   "no panels"),
+        ("a duplicate id",        base_fig * pa * replace(pb(), "\"b\"" => "\"a\""),          "panel id \"a\" is used 2 times"),
+        ("the same cell",         base_fig * pa * pb("row = 1\ncol = 1"),                     "overlap in the cell row 1, col 1"),
+        ("overlapping spans",     base_fig * pa * pb("row = 1\ncol = 2") * "[[panel]]\nid = \"c\"\ncsv = \"blueprint.csv\"\nrow = 1\ncol = 1\ncolspan = 2\n",
+                                                                                              "overlap"),
+        ("an empty column",       base_fig * pa * pb("row = 1\ncol = 3"),                     "column 2 has no panel"),
+        ("a position 0",          base_fig * pa * pb("row = 0\ncol = 2"),                     "row = 0 must be a whole number"),
+        ("a missing CSV",         base_fig * replace(pa, "lines.csv" => "none.csv"),          "no such state CSV"),
+        ("an absolute CSV path",  base_fig * replace(pa, "lines.csv" => joinpath(paper, "lines.csv")), "must be relative"),
+        ("a look-only CSV",       base_fig * replace(pa, "lines.csv" => "look.csv"),          "holds no configuration"),
+        ("no TOML",               "[figure\nversion = 1",                                     "no valid TOML"),
+        ("a duplicate key",       "[figure]\nversion = 1\nversion = 1\nwidth = 17\n" * pa,    "no valid TOML"),
+    ]
+    @testset "manifest refused: $name" for (name, text, fragment) in cases
+        file = joinpath(paper, "case.figure.toml"); write(file, text)
+        err = try P._read_figure(file); nothing catch e; e end
+        @test err isa ArgumentError && occursin(fragment, sprint(showerror, err))
+    end
+    file = joinpath(paper, "case.toml"); write(file, base_fig * pa)
+    @test_throws ArgumentError P._read_figure(file)              # (the suffix .figure.toml)
+    # a valid manifest with every key (the documented example's keys)
+    write(joinpath(paper, "full.figure.toml"), """
+        [figure]
+        version = 1
+        unit = "mm"
+        width = 170
+        colgap = 4
+        rowgap = 3
+        margin = [2, 2, 2, 2]
+        dpi = 600
+        background = "white"
+        tag_fontsize = 9
+        tag_font = "regular"
+        tag_color = "#333333"
+
+        [[panel]]
+        id = "a"
+        csv = "lines.csv"
+        row = 1
+        col = 1
+        rowspan = 1
+        colspan = 2
+        tag = "(a)"
+        """)
+    spec = P._read_figure(joinpath(paper, "full.figure.toml"))
+    enable_cache!(false)
+    @test spec.unit === :mm && spec.width == 170 && spec.margin == (2.0, 2.0, 2.0, 2.0) && spec.tag_font === :regular &&
+          only(spec.panels).colspan == 2 && only(spec.panels).csv == joinpath(paper, "lines.csv")
+    fresh_studio!()
+end
 
 ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin
     fresh_studio!()

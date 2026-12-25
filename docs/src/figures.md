@@ -1,0 +1,140 @@
+## Publication Figures
+
+A figure for a paper often puts several plots side by side: a convergence plot next to a heatmap, two snapshots above
+a comparison. PDEStudio composes such a page from **panels**, each one an ordinary state CSV exported by the studio,
+with `render_figure`. The page itself is described by a small text file, the **figure manifest**
+(`<name>.figure.toml`), which says where each panel goes and how wide the page is. Nothing else.
+
+The composed figure exists only in the files `render_figure` writes: the interactive studio always shows one
+configuration (one panel), and you edit a panel there.
+
+### Workflow
+
+1. **Make each panel in the studio.** Set it up as usual (configuration, style, look, axis size, labels, font) and
+   export it (*Export*, or `studio_export("panels/heat"; formats = [:png])`). The export writes the state CSV
+   (`panels/heat.csv`) and, for a configuration built by a Julia file, its blueprint folder next to it.
+2. **List the panels in a manifest** next to them (`fig3.figure.toml`, see below).
+3. **Render:** `render_figure("fig3.figure.toml")` writes `fig3.png`, `fig3.pdf` and the render report
+   `fig3.render.toml` next to the manifest.
+4. **Edit a panel** by opening its CSV in the studio (*Load*, or `set_sim_config!("panels/heat.csv")` and *Run
+   Simulation*), changing what you want and exporting it again under the same name. The next `render_figure` uses it;
+   the other panels stay exactly as they were.
+
+```julia
+using PDEStudio
+render_figure("paper/fig3.figure.toml")                                  # the configured save path as the store
+render_figure("paper/fig3.figure.toml"; save_path = "/data/heat-runs",  # another store
+              out = "paper/build/fig3", formats = [:pdf])
+```
+
+### The manifest
+
+A complete example with every key (TOML syntax; lengths in the page unit):
+
+```toml
+[figure]
+version = 1             # the manifest format (required; 1 is the only version so far)
+unit = "cm"             # unit of width, gaps and margins: "cm" (default), "mm", "in" or "pt"
+width = 17              # the page width (required, > 0)
+colgap = 0.5            # space between columns (default 0)
+rowgap = 0.3            # space between rows (default 0)
+margin = 0.2            # around the page: one number or [left, right, bottom, top] (default 0)
+dpi = 300               # resolution of the PNG (default 300)
+background = "white"    # page colour (optional)
+tag_fontsize = 9        # the tags' size in pt on the page (default 10)
+tag_font = "bold"       # "regular", "bold" (default), "italic" or "bold_italic"
+tag_color = "black"     # the tags' colour (default black)
+
+[[panel]]
+id = "a"                # a name for the panel, unique (used in messages and in the report)
+csv = "panels/convergence.csv"   # its state CSV, relative to the manifest's folder
+row = 1                 # its cell (rows and columns start at 1)
+col = 1
+tag = "(a)"             # text above the panel's top left corner (optional)
+
+[[panel]]
+id = "b"
+csv = "panels/heat.csv"
+row = 1
+col = 2
+tag = "(b)"
+
+[[panel]]
+id = "c"
+csv = "panels/snapshots.csv"
+row = 2
+col = 1
+colspan = 2             # spans both columns (rowspan likewise; default 1)
+tag = "(c)"
+```
+
+**What a manifest may contain, and why not more.** A plot is reproducible from its state CSV alone: drag the CSV (with
+its blueprint folder) into the studio and it draws the same plot from the same runs. The figure keeps this: the
+manifest only points to panels and owns what belongs to the page (width, cells, gaps, margins, tags). It holds no plot
+settings: no axis labels, limits, scales, colour maps, fonts of the plots, transforms or simulation parameters, and
+no list of run files. If a plot in the paper needs another label or font, change it in the studio and export the
+panel; when the paper needs two looks of the same plot, export two CSVs. So every panel can be opened, checked and
+edited on its own, and the manifest never drifts from the plots.
+
+A manifest is checked before anything is drawn, and refused (an `ArgumentError` listing every problem) for:
+
+- unknown tables or keys (e.g. `colormap` in a panel, or a `[guide]` table),
+- a missing or unsupported `version`, a missing `width`, non-positive `width`, `dpi` or `tag_fontsize`, negative gaps
+  or margins, an unknown unit, tag font or colour, invalid TOML (also a key given twice),
+- no panels, duplicate panel ids, positions below 1, cells that overlap, a row or column without any panel,
+- absolute CSV paths (relative paths keep the folder movable; `../` is fine), missing CSV files, and CSV files that hold
+  no configuration (a look only: the studio's *Load* accepts these, but a panel names its own configuration),
+- a file name without the suffix `.figure.toml`.
+
+### Where the data comes from
+
+- **Panel CSVs** are found relative to the manifest, wherever Julia runs; a CSV's blueprint is found relative to the
+  CSV. Move or copy the whole folder (manifest, CSVs, blueprint folders) together and it renders the same.
+- **Run files** come from the **store**, the folder the studio's save path points to (holding `data/`), given at
+  render time: `save_path` of `render_figure`, by default the configured save path (`set_save_path!`). The save path
+  recorded in a CSV is only informative. Point the studio and `render_figure` at the same store, so the figure shows
+  what the studio shows.
+- **Read-only:** `render_figure` computes nothing (computing is off: a missing run is an error) and writes nothing
+  into the store (PDEStudioCore's conversion cache is off while the panels are drawn).
+- Loading a blueprint runs its Julia code, as *Load* does in the studio: render only figures whose files you trust.
+
+### Page width and scale
+
+Each panel keeps the size it has in the studio: its axis size (*Plot Width/Height* or the export setting `axis_size`),
+fonts and layout, so a panel is never reflowed and its text is never shrunk separately. `render_figure` lays the panels
+out at that size and then scales the **whole page uniformly** to the manifest's width:
+
+- Makie's unit is 1/96 inch (a 96-dpi pixel); the scale is the page width divided by the laid-out width. Gaps,
+  margins and tags are page lengths, so they come out at their size on the page.
+- The PNG is the page width at `dpi`, rounded to whole pixels; the PDF (and SVG) page is rounded to whole points
+  (1/72 inch), e.g. 17 cm = 481.9 pt gives a page of 482 pt. The laid-out page has a whole number of units, so up to
+  1/96 inch (before scaling) of extra space can appear at the right and bottom edges.
+- The report records the scale, the page size in cm and pt and the rounded PDF and PNG sizes. A scale below 0.5 (the
+  panels' text at less than half its size) is warned about: give the panels a smaller axis size (e.g.
+  `axis_size = (7, :cm)` for a two-column page) and export them again.
+
+### Errors and the render report
+
+The files are written into a temporary folder and moved into place only after every panel was drawn: when anything
+fails, earlier output stays as it was. A failing panel gives an error with its id, its CSV and a repair hint, for
+example runs missing from the store (pass the right `save_path`), a plot style the renderer doesn't support yet,
+changes pending in the CSV, or a blank image.
+
+The report `<out>.render.toml` describes the render: the manifest, store, outputs and the applied page operations; per
+panel its resolved CSV, cell, tag, plot style, the blueprint (folder and digest of its code), the run files resolved in
+the store (names and sizes), the warnings logged while it loaded and where its first axis landed on the page; and the
+versions (and paths) of the PDEStudio, PDEStudioCore, Makie and CairoMakie modules that drew it, not those listed in
+an environment's manifest. Rendering in the project environment you check with gives the same result.
+
+### Limits (version 1)
+
+- **Plot styles:** lines (1D, also comparison grids, blueprints and stored runs), flat heatmaps and heatmap
+  surfaces; other styles are refused with a message until their fidelity is tested.
+- **No shared guides yet:** every panel keeps its own legend and colourbar; there is no shared axis or colourbar
+  across panels.
+- `render_figure` uses a studio of its own and refuses to run while a studio window is open (close it with
+  `reset_plotter!()`, or render from another Julia process). Panels are drawn one after the other.
+
+```@docs
+render_figure
+```
