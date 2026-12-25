@@ -44,13 +44,14 @@ background = "white"    # page colour (optional)
 tag_fontsize = 9        # the tags' size in pt on the page (default 10)
 tag_font = "bold"       # "regular", "bold" (default), "italic" or "bold_italic"
 tag_color = "black"     # the tags' colour (default black)
+min_scale = 0.5         # the smallest page scale accepted, in (0, 1] (optional; see "Page width and scale")
 
 [[panel]]
 id = "a"                # a name for the panel, unique (used in messages and in the report)
 csv = "panels/convergence.csv"   # its state CSV, relative to the manifest's folder
 row = 1                 # its cell (rows and columns start at 1)
 col = 1
-tag = "(a)"             # text above the panel's top left corner (optional)
+tag = "(a)"             # text in the cell's top left corner (optional; see "Tags")
 
 [[panel]]
 id = "b"
@@ -80,7 +81,8 @@ A manifest is checked before anything is drawn, and refused (an `ArgumentError` 
 
 - unknown tables or keys (e.g. `colormap` in a panel, or a `[guide]` table),
 - a missing or unsupported `version`, a missing `width`, non-positive `width`, `dpi` or `tag_fontsize`, negative gaps
-  or margins, an unknown unit, tag font or colour, invalid TOML (also a key given twice),
+  or margins, a `min_scale` that isn't a number in (0, 1], an unknown unit, tag font or colour, invalid TOML (also a
+  key given twice),
 - no panels, duplicate panel ids, positions below 1, cells that overlap, a row or column without any panel,
 - absolute CSV paths (relative paths keep the folder movable; `../` is fine), missing CSV files, and CSV files that hold
   no configuration (a look only: the studio's *Load* accepts these, but a panel names its own configuration),
@@ -109,19 +111,39 @@ out at that size and then scales the **whole page uniformly** to the manifest's 
 - The PNG is the page width at `dpi`, rounded to whole pixels; the PDF (and SVG) page is rounded to whole points
   (1/72 inch), e.g. 17 cm = 481.9 pt gives a page of 482 pt. The laid-out page has a whole number of units, so up to
   1/96 inch (before scaling) of extra space can appear at the right and bottom edges.
-- The report records the scale, the page size in cm and pt and the rounded PDF and PNG sizes. A scale below 0.5 (the
-  panels' text at less than half its size) is warned about: give the panels a smaller axis size (e.g.
-  `axis_size = (7, :cm)` for a two-column page) and export them again.
+- The report records the scale, the page size in cm and pt and the rounded PDF and PNG sizes.
+- **Minimum scale.** Without `min_scale`, a scale below 0.5 (the panels' text at less than half its size) is warned
+  about, in the log and in the report, and the page is rendered. With `min_scale = Y` in `[figure]` (a number in
+  (0, 1]) a scale below `Y` is an error instead: "page scale X is below min_scale Y: widen the page or shrink the
+  panels' window size", with a repair hint, and nothing is written; at or above `Y` the page renders without the
+  warning and the report records `min_scale`. To repair, give the panels a smaller axis size (e.g.
+  `axis_size = (7, :cm)` for a two-column page) and export them again, or widen the page.
+
+### Tags
+
+A panel's `tag` is drawn at the **outer top-left corner of its cell**: left of the plot area, over the region of the y
+labels and tick labels, and above the plot area, beside the title (the region Makie calls the cell's `TopLeft()`
+corner). It starts at the left edge of the panel's labels; the plot areas of the page are aligned, so in a column where
+another panel has wider labels it starts a little to the right of the page margin. A panel narrower than its (spanned)
+cell is centred, and its tag stays in the panel's own corner.
+
+The corner grows where the tag needs more room than the labels and the title: a wide tag widens the space left of the
+plot area, a panel without a title gets room above it. So a tag never covers a title, an axis label or the plot, and
+the plot areas of a row stay aligned whether all, some or none of its cells have a tag. The tags are page lengths
+(`tag_fontsize` in pt on the page), so the scale doesn't shrink them, and they are part of the laid-out width: the page
+width stays exact. The report gives each tag's box (`tag_box`, in units of the page figure from the bottom left, like
+`first_axis_box`).
 
 ### Errors and the render report
 
 The files are written into a temporary folder and moved into place only after every panel was drawn: when anything
 fails, earlier output stays as it was. A failing panel gives an error with its id, its CSV and a repair hint, for
 example runs missing from the store (pass the right `save_path`), a plot style the renderer doesn't support yet,
-changes pending in the CSV, or a blank image.
+changes pending in the CSV, or a blank image. A page scale below the manifest's `min_scale` fails as well, with a
+message about the page (no panel is at fault) and a repair hint.
 
 The report `<out>.render.toml` describes the render: the manifest, store, outputs and the applied page operations; per
-panel its resolved CSV, cell, tag, plot style, the blueprint (folder and digest of its code), the run files resolved in
+panel its resolved CSV, cell, tag (and the box it landed in), plot style, the blueprint (folder and digest of its code), the run files resolved in
 the store (names and sizes), the warnings logged while it loaded and where its first axis landed on the page; and the
 versions (and paths) of the PDEStudio, PDEStudioCore, Makie and CairoMakie modules that drew it, not those listed in
 an environment's manifest. Rendering in the project environment you check with gives the same result.
