@@ -40,6 +40,11 @@ The look of the renderer and the display names. The overview is fixed and lists 
     *Components* (`component_1`, …), *Variables* (dimensions and swept parameters) and *Methods*, and *Swept Values*:
     one row per value of every swept parameter (`Cfl = 0.250`, the tuples of a joint sweep); a name typed there
     (`set_value_label!`) replaces `parameter = value` in titles, compared subplots, lines and the slider label.
+    The name of a component (`set_label!(:component_2, "momentum")`, or typed into the *Components* page) also
+    replaces "Solution" on the colourbar and on the y axis of 1D plots while that component is shown (several
+    components only; each subplot of *Compare: component* uses its own name). `set_label!(:Solution, "u")` and an
+    explicit *Plot* label (`studio_option!(:labels, :colorbar_label, "density ρ")`, `:y_label`) win over it; a
+    component still called `Component i` is unnamed.
     *Example:* if your
     solver names a swept parameter `:rho`, the UI shows "Rho"; open *Variables* and type `Density` into the `rho`
     row: every dropdown, legend and slider label now says "Density". Display names are text; `default` restores the

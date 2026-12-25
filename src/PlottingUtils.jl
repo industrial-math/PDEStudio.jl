@@ -1616,12 +1616,38 @@ function _with_series(slices, field::Symbol)
 end
 
 
-function _apply_axis_styles!(ax, T::Symbol; u = nothing)
+"""
+    _dependent_label(field, component) -> String
+
+The default name of the dependent variable on a colourbar or a y axis. For `:Solution` with several components it is the
+name given by `set_label!(:component_i, name)` (it replaces "Solution"), unless `set_label!(:Solution, ...)` was set
+(that wins) or the component still has its default name ("Component i"). Explicit `colorbar_label` / `y_label` options
+are applied on top of this by the callers.
+"""
+function _dependent_label(field, component)
+    base = frontend_key(field)
+    (field === :Solution && component isa Integer) || return base
+    base == "Solution" || return base   # (`set_label!(:Solution, ...)` wins)
+    haskey(manager.widgets, :component) || return base
+    length(manager.widgets[:component].options[]) > 1 || return base
+    name = get(manager.labels, Symbol("component_$component"), nothing)
+    (isnothing(name) || isempty(strip(name)) || name == "Component $component") && return base
+    return name
+end
+
+# The component shown in subplot `i`: the compared one with *Compare: component*, else the selected one
+function _subplot_component(i::Int)
+    target, _, _, picks = manager.compare_state
+    target == :component && i <= length(picks) && return picks[i]
+    return haskey(manager.widgets, :component) ? manager.widgets[:component].selection[] : 1
+end
+
+function _apply_axis_styles!(ax, T::Symbol; u = nothing, component = nothing)
     u_field = u
     x = frontend_key(manager.widgets[:x_axis].selection[])
     y = frontend_key(manager.widgets[:y_axis].selection[])
     z = frontend_key(manager.widgets[:z_axis].selection[])
-    u = frontend_key(something(u, manager.widgets[:u_axis].selection[]))   # (Compare: fields: the subplot's own)
+    u = _dependent_label(something(u, manager.widgets[:u_axis].selection[]), component)   # (Compare: fields: the subplot's own)
     
     dim = PLOT_DIM_MAP[T] 
     def_title = ax.title[]
