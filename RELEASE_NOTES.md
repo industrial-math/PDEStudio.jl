@@ -10,6 +10,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
   with `studio_option!(:y_axis_1d, :transform, …)` or *UI → Y Axis (1D)*; the runs are not changed. State CSV files
   get two new rows (`UI, y_axis_1d, transform` and `transform_reference`); older PDEStudio versions ignore them and
   draw the curves untransformed.
+- Particle pictures: markers in particle spacings (`marker_unit = :spacing`), categorical colours with a legend
+  (`categorical = true`, names by `set_value_label!`) and a clip of 3D particle plots (`studio_clip!`). New look keys
+  in `UI, plot_style`; files written before load as they were drawn.
 
 ## 0.9.4 - 2026-12-09
 

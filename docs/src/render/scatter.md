@@ -19,7 +19,8 @@ the scatter style they are based on.
 ## Shared Marker Options
 Because every scatter plot relies on discrete geometry, they uniformly support the following structural modifiers:
 *   **Markers (`:markers`):** Defines the geometric shape of the points (e.g., circles, crosses, triangles); `:none` draws no marker for that method or line (a line without points next to lines with markers).
-*   **Marker Size (`:marker_size`):** Controls the pixel scaling of the plotted geometries.
+*   **Marker Size (`:marker_size`):** Controls the size of the plotted geometries, in pixels (the 2D and 3D styles
+    can draw it in particle spacings instead, see *Particle Pictures* below).
 
 ## 1D Scatter Styles
 These styles are optimized for single-axis data projections, often used to compare discrete nodal outputs against analytical curves.
@@ -35,6 +36,44 @@ These styles handle complex 2D domains and 3D volumetric point clouds, relying e
 
 | Style | Description | Additional Dependencies |
 | :--- | :--- | :--- |
-| **2D Scatter** (`:scatter_2d`) | 2D particle grids or moving tracking points, tied directly to the Colorbar system. | `:color_map`, `:color_range`, `:method_index`. |
-| **2D Scatter Surface** (`:scatter_surface`) | Projects 2D points into an `Axis3` bounding box, elevating them along the Z-axis based on their scalar magnitude. | `:color_map`, `:color_range`, `:method_index`. |
-| **3D Scatter** (`:scatter_3d`) | True volumetric point clouds floating in 3D space, perfect for Lagrangian simulations. | `:color_map`, `:color_range`, `:method_index`. |
+| **2D Scatter** (`:scatter_2d`) | 2D particle grids or moving tracking points, tied directly to the Colorbar system. | `:color_map`, `:color_range`, `:method_index`, `:marker_unit`, `:categorical`. |
+| **2D Scatter Surface** (`:scatter_surface`) | Projects 2D points into an `Axis3` bounding box, elevating them along the Z-axis based on their scalar magnitude. | `:color_map`, `:color_range`, `:method_index`, `:marker_unit`, `:categorical`. |
+| **3D Scatter** (`:scatter_3d`) | True volumetric point clouds floating in 3D space, perfect for Lagrangian simulations. | `:color_map`, `:color_range`, `:method_index`, `:marker_unit`, `:categorical`, `:clip_axis`, `:clip_value`, `:clip_side`, `:clip_thickness`. |
+
+## Particle Pictures
+Options of the 2D and 3D scatter styles for pictures of particle clouds (on the page of the style under **UI → Plot
+styles**, or with `studio_option!(:plot_style, key, value)`). They are part of the look and are saved with it; a look
+written before them loads with their defaults.
+
+*   **Marker unit (`:marker_unit`):** `:px` (default) draws `marker_size` in pixels; `:spacing` in units of the
+    particle spacing of the drawn run, in data space, so the cloud covers the same part of the plot at every export
+    size. The spacing is PDEStudioCore's `domain.spacing`: for particles the equivalent spacing `(V/N)^(1/DS)` of the
+    box of the particle positions and the largest particle count (for a lattice a little less than the lattice
+    distance, since the box ends at the outer particles), for a grid the geometric mean of its node distances. A size of
+    about `1` (`studio_option!(:plot_style, :marker_size, 1.0)`) gives markers that about touch. Markers in data space
+    are ellipses on an axis whose x and y scales differ, and in 3D they get smaller with the distance from the camera.
+    With a sweep over the particle count each run uses its own spacing.
+*   **Categorical colours (`:categorical`):** `true` gives each distinct value of the shown field (e.g. the integer
+    `tags` of the boundary patches) its own colour and a legend entry in place of the colorbar. The colours are the
+    first ones of a short colour list such as `:Set1_9` or `:tab10` (`:color_map`), otherwise evenly spaced along the
+    colormap. The legend names the values by `set_value_label!(:tags, 1 => "inlet", 2 => "wall")` (saved with the look as
+    `Scene, Value_Labels`), else by the number; the colorbar label (`:colorbar_label`) is its title. At most
+    `PDEStudio.MAX_CATEGORIES` (20) values: a field with more is drawn with the colormap, the status line says
+    so, and `studio_option!` refuses the option. `studio_categories(plot)` lists the values and their names.
+*   **Clip (`:clip_axis`, `:clip_value`, `:clip_side`, `:clip_thickness`), 3D Particles only:** draws only the
+    particles with `axis ≤ value` (`clip_side = :below`) or `axis ≥ value` (`:above`), or, with `clip_thickness > 0`,
+    the slab `|axis − value| ≤ thickness / 2`; `clip_axis = :none` (default) is off. The axis is a dimension of the
+    particles (`:x`, `:y`, `:z`). The clip is a view filter: the box of the 3D axis keeps the extent of all particles
+    (unlike `studio_view!` limits), `studio_data` returns the particles drawn, and the colour range is that of the drawn
+    particles unless `:color_range` is set. Scripts use `studio_clip!(:y, 0.0; side = :above)` and
+    `studio_clear_clip!()`.
+
+```julia
+launch_plotter(config; style = :particles_2d)
+studio_option!(:plot_style, :marker_unit, :spacing); studio_option!(:plot_style, :marker_size, 1.0)
+studio_set!(:u_axis => :tags); studio_option!(:plot_style, :color_map, :Set1_4)
+set_value_label!(:tags, 0 => "fluid", 1 => "bottom", 2 => "top", 3 => "sides")
+studio_option!(:plot_style, :categorical, true)
+studio_set!(:plot_style => :particles_3d)        # 3D data
+studio_clip!(:z, 0.5; thickness = 0.2)           # a slab around z = 0.5
+```
