@@ -21,6 +21,15 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 - **Why a registered statistic is not offered:** `describe_studio`, `studio_controls` and the error of
   `studio_set!(:u_axis => :mass_error)` say that statistics comparing with a reference (`mass_error`, `relative_mass`,
   the errors) need a configuration with a reference, and that statistics of the data alone are computed by a run.
+- **External Series: a look and error bars per series, CSV columns by name.** `studio_add_series!` takes `style`
+  (`:lines`, `:markers`, `:markers_lines`), `marker`, `marker_size`, `line_style`, `line_width` and `errors` (a
+  vector for `y ± e`, or `(down, up)`), and reads a CSV table with `studio_add_series!([label,] path; x = :t,
+  y = :CD_cv, errors = :err | (:lo, :hi), group = :case)` (one series per group value). Legend entries follow the
+  look (markers only: a marker). On a log axis the points it can't show are left out, with their error bars. In the
+  window the page *UI → External Series* has the same: the new rows `series_styles`, `series_errors`, and `csv_x`,
+  `csv_y`, `csv_errors`, `csv_group`, the columns **Load** or a drop reads from a CSV with a header. All of it is
+  saved in the look (new keys of the UI scope `series`; files written before load unchanged), so an exported state
+  CSV dropped into the studio draws the series again, error bars included.
 - **Font of the plots:** the look option `axis_general.font` (`"default"`, the exact name of an installed font such as
   `"Liberation Serif"`, or the path of a font file) sets the font of all text of the plots (labels, ticks, title,
   legend, colourbar, insets) in the window and in exports, and is stored in exports and look presets. A font that is

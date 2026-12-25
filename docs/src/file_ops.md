@@ -269,3 +269,18 @@ Presets are listed under **Presets ›** in the Files tab, with **Apply** and **
     lists; `series_colors` gives a series its own colour, or a method's: `Dict("Euler" => :mood_u2)`, also
     `studio_add_series!(label, x, y; color = :mood_u2)`), get legend entries and are saved with the look (presets, exports). Loading the same file again replaces
     it; `studio_clear_series!()` removes them.
+*   **Columns by name, looks and error bars per series:** for a table with a header, type the column names into the
+    rows `csv_x`, `csv_y`, `csv_errors` (one column for symmetric bars, two as `low, high`) and `csv_group` (one
+    series per value of that column) of *UI → External Series* before **Load**; empty rows read the first two numbers
+    of each line as before. Rows with a missing or non-numeric value in a column read are left out. The same page
+    has `series_styles` (a series' own look: `Dict("paper" => Dict(:style => :markers, :marker => :rect,
+    :marker_size => 12))`, with `:style` one of `:lines`, `:markers`, `:markers_lines`, and `:line_style`,
+    `:line_width` optional) and `series_errors` (`Dict("paper" => [(down, up), …])`, one pair per point). Scripts
+    use `studio_add_series!(label, x, y; style, marker, errors, …)` or `studio_add_series!(path; x = :t, y = :CD_cv,
+    errors = :err, group = :case)`. The points are copied into the look: an exported state CSV dropped into the
+    studio draws the series again without the table.
+*   **A table at its own points instead of a series:** grid styles draw the data at the display resolution (100
+    points per space axis by default, see [Rendering](rendering.md)); a table given as 1D grid data keeps its points
+    with `set_resolution!(:x, length(xs))` (e.g. a solver `table_solver(p) = create_sim_data(collect(Float64,
+    p[:xs]), collect(Float64, p[:ys]), p)` and `launch_plotter(cfg; style = :scatter_lines)`). All tables of the
+    figure then need the same length; otherwise use External Series.

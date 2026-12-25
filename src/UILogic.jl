@@ -427,10 +427,7 @@ function _series_csv_points(path::AbstractString)
     end
     x, y = Float64[], Float64[]
     for line in lines
-        line = strip(replace(line, '"' => "", '\'' => ""))
-        isempty(line) && continue
-        cells = occursin(r"[;\t]", line) ? replace.(split(line, r"[;\t]"), ',' => '.') :
-                occursin(',', line) ? split(line, ',') : split(line)
+        cells = _csv_cells(line)
         length(cells) >= 2 || continue
         a, b = tryparse(Float64, strip(cells[1])), tryparse(Float64, strip(cells[2]))
         (isnothing(a) || isnothing(b)) && continue
@@ -439,16 +436,100 @@ function _series_csv_points(path::AbstractString)
     return length(x) >= 2 ? (x, y) : nothing
 end
 
-# Loads a plain two-column CSV as an External Series named after the file (`studio_add_series!`: in the plotted x
-# variable and field); `true` if `path` was one
+# The cells of a line of a plain CSV file: separated by a semicolon or tab (then a decimal comma is read), else by
+# commas, else by spaces; quotes removed, cells stripped (empty for an empty line)
+function _csv_cells(line::AbstractString)
+    line = strip(replace(line, '"' => "", '\'' => ""))
+    isempty(line) && return String[]
+    cells = occursin(r"[;\t]", line) ? replace.(split(line, r"[;\t]"), ',' => '.') :
+            occursin(',', line) ? split(line, ',') : split(line)
+    return String[strip(c) for c in cells]
+end
+
+# The columns of a CSV table with a header line, chosen by name, as External Series: a vector of `group => (; x, y,
+# errors)` (`group`: the value of the `group` column, `nothing` without one; `errors`: `nothing` or `(down, up)`).
+# `x`, `y`: column names (Symbol or text), default the first two numeric columns (of the first data line) that are not
+# named otherwise; `errors`: one name or two (`(:lo, :hi)`, or "lo, hi"); rows with a missing or non-numeric value
+# are left out. Throws an `ArgumentError` naming the columns there are if a name isn't one.
+function _series_csv_table(path::AbstractString; x = nothing, y = nothing, errors = nothing, group = nothing)
+    isfile(path) || throw(ArgumentError("studio_add_series!: no file $path"))
+    _is_studio_csv(path) && throw(ArgumentError("studio_add_series!: $(basename(path)) is a studio CSV (load it with set_sim_config! or Load)"))
+    names(v) = isnothing(v) ? String[] : v isa AbstractString ? _csv_column_names(v) :
+               v isa Symbol ? [String(v)] : v isa Union{Tuple, AbstractVector} ? String[string(c) for c in v] :
+               throw(ArgumentError("studio_add_series!: $(repr(v)) is no column name"))
+    xn, yn, en, gn = names(x), names(y), names(errors), names(group)
+    (length(xn) <= 1 && length(yn) <= 1 && length(gn) <= 1 && length(en) <= 2) ||
+        throw(ArgumentError("studio_add_series!: x, y and group name one column each, errors one or two"))
+    rows = filter(!isempty, _csv_cells.(readlines(path)))
+    isempty(rows) && throw(ArgumentError("studio_add_series!: $(basename(path)) is empty"))
+    numeric(c) = !isnothing(tryparse(Float64, c))
+    has_header = !all(numeric, first(rows))
+    header = has_header ? popfirst!(rows) : String[]
+    function column(name)
+        i = findfirst(==(name), header)
+        isnothing(i) && throw(ArgumentError("studio_add_series!: $(basename(path)) has no column \"$name\" " *
+                                            (isempty(header) ? "(it has no header line)" : "(columns: $(join(header, ", ")))")))
+        return i
+    end
+    ei, gi = column.(en), column.(gn)
+    taken = Set([ei; gi])
+    xi = isempty(xn) ? nothing : column(only(xn))
+    yi = isempty(yn) ? nothing : column(only(yn))
+    isnothing(xi) || push!(taken, xi)
+    isnothing(yi) || push!(taken, yi)
+    if isnothing(xi) || isnothing(yi)   # (the first numeric columns not taken)
+        free = isempty(rows) ? Int[] : [i for (i, c) in enumerate(first(rows)) if numeric(c) && !(i in taken)]
+        isnothing(xi) && !isempty(free) && (xi = popfirst!(free))
+        isnothing(yi) && !isempty(free) && (yi = popfirst!(free))
+    end
+    (isnothing(xi) || isnothing(yi)) && throw(ArgumentError("studio_add_series!: $(basename(path)) has no two numeric columns for x and y"))
+    out = Pair{Union{Nothing, String}, Any}[]
+    order, acc = Union{Nothing, String}[], Dict{Union{Nothing, String}, Any}()
+    for r in rows
+        cell(i) = i <= length(r) ? r[i] : ""
+        a, b = tryparse(Float64, cell(xi)), tryparse(Float64, cell(yi))
+        e = [tryparse(Float64, cell(i)) for i in ei]
+        (isnothing(a) || isnothing(b) || any(isnothing, e)) && continue
+        (isfinite(a) && isfinite(b)) || continue
+        g = isempty(gi) ? nothing : cell(only(gi))
+        haskey(acc, g) || (push!(order, g); acc[g] = (; x = Float64[], y = Float64[], lo = Float64[], hi = Float64[]))
+        t = acc[g]
+        push!(t.x, a); push!(t.y, b)
+        isempty(e) || (push!(t.lo, abs(e[1])); push!(t.hi, abs(e[end])))
+    end
+    isempty(order) && throw(ArgumentError("studio_add_series!: $(basename(path)) has no row with numbers in the columns read"))
+    for g in order
+        t = acc[g]
+        push!(out, g => (; x = t.x, y = t.y, errors = isempty(ei) ? nothing : (t.lo, t.hi)))
+    end
+    return out
+end
+
+# Whether the `csv_*` options of the External Series name columns (Load / a drop then reads them by name)
+function _series_csv_options()
+    ui = get(manager.ui, :series, Dict{Symbol, Any}())
+    opts = (; x = get(ui, :csv_x, ""), y = get(ui, :csv_y, ""), errors = get(ui, :csv_errors, ""), group = get(ui, :csv_group, ""))
+    named = any(v -> v isa AbstractString && !isempty(strip(v)), values(opts))
+    return named, map(v -> v isa AbstractString && !isempty(strip(v)) ? v : nothing, opts)
+end
+
+# Loads a plain CSV as an External Series named after the file (`studio_add_series!`: in the plotted x variable and
+# field): the columns named by the options `csv_x`, `csv_y`, `csv_errors` and `csv_group` of *UI → External Series*,
+# else the first two numbers of each line; `true` if `path` was one
 function _load_series_csv!(path::AbstractString)
+    named, opts = _series_csv_options()
     pts = _series_csv_points(path)
-    isnothing(pts) && return false
+    (isnothing(pts) && !(named && isfile(path) && endswith(lowercase(path), ".csv") && !_is_studio_csv(path))) && return false
     label = first(splitext(basename(path)))
     try
-        n = studio_add_series!(label, pts[1], pts[2])
+        n = if named
+            studio_add_series!(isnothing(opts.group) ? label : "", path; opts...)
+        else
+            studio_add_series!(label, pts[1], pts[2])
+        end
+        npts = named ? sum(t -> length(last(t).x), _series_csv_table(path; opts...)) : length(pts[1])
         ui = manager.ui[:series]
-        _status!("Added $(basename(path)) ($(length(pts[1])) points) as the external series '$label' (UI → External " *
+        _status!("Added $(basename(path)) ($npts points$(named ? ", columns by name" : "")) as the external series '$label' (UI → External " *
                  "Series, $n): drawn while the plot shows x = $(ui[:x_axis]) and $(ui[:y_axis]) vertically; loading it " *
                  "again replaces it.", :ok)
         haskey(manager.widgets, :load_config_button) && (manager.widgets[:load_config_button].buttoncolor[] = :lightgreen)
@@ -1360,6 +1441,14 @@ function _invalid_ui_reason(key::Symbol, val)
     key === :data && !_valid_series_data(val) && return "series: Dict(\"label\" => [(x, u), …]) with numbers"
     key === :series_colors && !(val isa AbstractDict && all(v -> v isa Symbol || _valid_color(v), values(val))) &&
         return "colours of series: Dict(\"label\" => colour or method name), e.g. Dict(\"Euler\" => :upwind, \"paper\" => :black)"
+    key === :series_styles && !_valid_series_styles(val) &&
+        return "looks of series: Dict(\"label\" => Dict(:style => :markers, :marker => :rect, :marker_size => 12, " *
+               ":line_style => :solid, :line_width => 1.5)), each entry optional (:style: :lines, :markers or :markers_lines)"
+    key === :series_errors && !_valid_series_errors(val) &&
+        return "error bars of series: Dict(\"label\" => [(down, up), …]), one pair of numbers ≥ 0 per point"
+    key in (:csv_x, :csv_y, :csv_group) && !(val isa AbstractString) && return "column name (text; empty: the first numbers)"
+    key === :csv_errors && !(val isa AbstractString && length(_csv_column_names(val)) <= 2) &&
+        return "error column(s): one column name, or two (\"low, high\"); empty: none"
     if key === :font
         val isa AbstractString || return "font (a name in quotes, the path of a font file, or \"default\")"
         fonts = _resolve_font(val)
@@ -1439,6 +1528,39 @@ _valid_series_data(val) = val isa AbstractDict && all(kv -> (first(kv) isa Union
 _valid_series_points(pts) = pts isa Union{AbstractVector, Tuple} && !isempty(pts) &&
                             all(p -> p isa Union{Tuple, AbstractVector} && length(p) == 2 &&
                                      all(v -> v isa Real && isfinite(v), p), pts)
+
+# `series_styles` of the External Series: labels => Dict of the optional entries below (Symbol keys)
+const _SERIES_STYLE_KEYS = (:style, :marker, :marker_size, :line_style, :line_width)
+const _SERIES_STYLES = (:lines, :markers, :markers_lines)
+_valid_series_styles(val) = val isa AbstractDict && all(kv -> first(kv) isa Union{AbstractString, Symbol} &&
+                                                              _valid_series_style(last(kv)), val)
+function _valid_series_style(st)
+    st isa AbstractDict || return false
+    for (k, v) in st
+        k = Symbol(k)
+        k in _SERIES_STYLE_KEYS || return false
+        ok = k === :style ? v in _SERIES_STYLES :
+             k === :marker ? _valid_marker(v) :
+             k === :line_style ? _valid_line_style(v) :
+             (v isa Real && isfinite(v) && v >= 0)
+        ok || return false
+    end
+    return true
+end
+# Whether Makie draws `m` as a marker (`:none`: no marker)
+function _valid_marker(m)
+    _no_marker(m) && return true
+    m isa AbstractChar && return true
+    return m isa Symbol && haskey(Makie.default_marker_map(), m)   # (Makie draws an unknown name as a circle, with a warning)
+end
+# `series_errors`: labels => one `(down, up)` per point (lengths below and above the value, finite and ≥ 0)
+_valid_series_errors(val) = val isa AbstractDict && all(kv -> first(kv) isa Union{AbstractString, Symbol} &&
+                                                              _valid_error_pairs(last(kv)), val)
+_valid_error_pairs(e) = e isa Union{AbstractVector, Tuple} &&
+                        all(p -> p isa Union{Tuple, AbstractVector} && length(p) == 2 &&
+                                 all(v -> v isa Real && isfinite(v) && v >= 0, p), e)
+# The column names of a `csv_*` option: "a" -> ["a"], "lo, hi" -> ["lo", "hi"], "" -> []
+_csv_column_names(s::AbstractString) = String[strip(c) for c in split(s, ',') if !isempty(strip(c))]
 
 # Value restored by typing `default` into the editor: the built-in default of a UI option, the baseline configuration
 # (see `reset_sim_config!`) of a simulation entry. Returns `missing` if there is none.
