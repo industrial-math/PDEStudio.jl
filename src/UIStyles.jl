@@ -579,6 +579,10 @@ function _marker_and_size(ui_app::AbstractDict, i::Integer)
     m = ui_app[:markers][mod1(i, end)]
     return _no_marker(m) ? (:circle, 0.0f0) : (m, Float32(ui_app[:marker_size]))
 end
+# The line style of the `i`-th method: its dash pattern if dashed lines are on, solid otherwise and for a width of 0
+# (Cairo can't stroke a dashed line of width 0: it goes into an error state and drops what is drawn after it)
+_method_line_style(ui_app::AbstractDict, i::Integer) =
+    (ui_app[:dashed_lines] && ui_app[:line_width] > 0) ? ui_app[:line_styles][mod1(i, end)] : nothing
 _no_marker(m) = m === :none || isnothing(m) || (m isa AbstractChar && isspace(m)) || (m isa AbstractString && isempty(strip(m)))
 
 function apply_ui_style!(prim_key::Union{Symbol, AbstractString}, prim::Any, ui_app::Dict, color::Any, cr_obs::Observable = Observable((0.0, 1.0));
@@ -604,6 +608,9 @@ function apply_ui_style!(prim_key::Union{Symbol, AbstractString}, prim::Any, ui_
         
         if :line_width in deps && haskey(prim.attributes, :linewidth)
             prim.linewidth[] = Float64(ui_app[:line_width])
+            if :dashed_lines in deps && !isnothing(index) && haskey(prim.attributes, :linestyle)
+                prim.linestyle[] = _method_line_style(ui_app, index)   # (dashes are off at width 0)
+            end
         end
         
         if :markers in deps && haskey(prim.attributes, :marker)

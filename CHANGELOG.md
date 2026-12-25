@@ -17,6 +17,18 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 - **Why a registered statistic is not offered:** `describe_studio`, `studio_controls` and the error of
   `studio_set!(:u_axis => :mass_error)` say that statistics comparing with a reference (`mass_error`, `relative_mass`,
   the errors) need a configuration with a reference, and that statistics of the data alone are computed by a run.
+### Fixed
+
+- A line width of 0 together with a dashed line style no longer breaks the drawing (the export lost the series, the
+  legend texts and the axis frame): an External Series of width 0 draws its markers only, whatever its line style,
+  and has no line in the legend; dashed method lines of width 0 are drawn solid (invisible), also when the width is
+  changed live.
+### Added
+
+- **Component names on the colourbar and the y label:** a name given with `set_label!(:component_i, name)` (or on the
+  *Labels* → *Components* page) replaces "Solution" on the colourbar and on the y axis of 1D plots while that
+  component is shown, in each subplot of *Compare: component* as well. `set_label!(:Solution, …)` and explicit
+  `colorbar_label` / `y_label` options still win; saved looks and state CSV files load unchanged.
 
 ## 0.9.4 - 2026-12-09
 
