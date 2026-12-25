@@ -2933,6 +2933,228 @@ function _save_preset_from_ui!(kind::Symbol)
     return true
 end
 
+# ==============================================================================
+# --- THE STATIC PANEL DRAW (the export and the private panel renderer) ---
+# ==============================================================================
+# The export and `_render_panel!` draw the studio's plots into a figure of their own by the same steps: stop an
+# animation, hold the camera, switch the window's plot listeners off, build the plots with `setup_render_lift!` into
+# the other layout (it takes over the listener slots `manager.listeners[:Plot]`, … and the plot caches), copy the
+# window's view (limits, 3D camera), and afterwards switch the new listeners off and rebuild the window. See
+# AGENTS.md (*Static panel draw and the private panel renderer*).
+
+# Stops a playing animation (it would move the slider while a figure is drawn or recorded)
+function _stop_animation!()
+    manager.is_animating[] || return nothing
+    manager.is_animating[] = false
+    timer = manager.animation_timer[]
+    isnothing(timer) || close(timer)
+    manager.animation_timer[] = nothing
+    return nothing
+end
+
+# Locks the camera to the window's view for the draw; returns whether it was locked before
+function _hold_camera!(plot_layout::GridLayout)
+    was_locked = manager.camera_locked[]
+    manager.camera_locked[] = true
+    extract_and_store_camera_state!(plot_layout)
+    return was_locked
+end
+
+# Switches the listeners of the window's plots off (they would draw into the caches the new figure takes over)
+function _shut_down_window_plots!()
+    for obs in manager.main_render_observers; off(obs); end
+    empty!(manager.main_render_observers)
+    return nothing
+end
+
+_plot_axes_of(layout::GridLayout) = Any[c.content for c in layout.content if c.content isa Union{Axis, Axis3}]
+
+# The plot areas of the axes as drawn (width, height in units)
+_drawn_axis_sizes(axes) = [(Float64(a.layoutobservables.computedbbox[].widths[1]),
+                            Float64(a.layoutobservables.computedbbox[].widths[2])) for a in axes]
+
+"""
+    _draw_static_panel!(fig::Figure, layout::GridLayout, plot_layout::GridLayout) -> (listeners, axes)
+
+Draws the plots of the bound configuration with the current look into `layout` (a layout of `fig`) and gives its
+axes the view of the window's axes (`plot_layout`: limits, reversed directions, the 3D camera). Returns the listeners
+`setup_render_lift!` connected (the caller switches them off, see `_release_static_panel!`) and the new axes. Expects
+the window's plot listeners off (`_shut_down_window_plots!`) and the camera held (`_hold_camera!`).
+"""
+function _draw_static_panel!(fig::Figure, layout::GridLayout, plot_layout::GridLayout)
+    ptype_sym = manager.widgets[:plot_style].selection[]
+    obs = setup_render_lift!(fig, layout, Val(ptype_sym))
+    try
+        _copy_view_after_plot!(_plot_axes_of(plot_layout), _plot_axes_of(layout))
+    catch
+        foreach(off, obs)   # (the caller doesn't get them: they would draw into the figure with every plot step)
+        rethrow()
+    end
+    return obs, _plot_axes_of(layout)
+end
+
+function _copy_view_after_plot!(current_axes, new_axes)
+    manager.triggers[:Plot][] += 1
+
+    for (c_ax, e_ax) in zip(current_axes, new_axes)
+        if c_ax isa Axis3
+            e_ax.azimuth[] = c_ax.azimuth[]
+            e_ax.elevation[] = c_ax.elevation[]
+            e_ax.perspectiveness[] = c_ax.perspectiveness[]
+
+            lims = c_ax.finallimits[]
+            _limits!(e_ax, lims.origin[1], lims.origin[1] + lims.widths[1],
+                           lims.origin[2], lims.origin[2] + lims.widths[2],
+                           lims.origin[3], lims.origin[3] + lims.widths[3];
+                     xrev = c_ax.xreversed[], yrev = c_ax.yreversed[], zrev = c_ax.zreversed[])
+        elseif c_ax isa Axis
+            lims = c_ax.finallimits[]
+            _limits!(e_ax, lims.origin[1], lims.origin[1] + lims.widths[1],
+                           lims.origin[2], lims.origin[2] + lims.widths[2];
+                     xrev = c_ax.xreversed[], yrev = c_ax.yreversed[])
+        end
+    end
+    return nothing
+end
+
+# Switches the listeners of a drawn static figure off (also after a failure: they would draw into it again)
+function _release_static_panel!(obs)
+    manager.export_axis_px = nothing   # (the window keeps its Plot Width and Height)
+    isnothing(obs) || foreach(off, obs)
+    manager.is_exporting = false
+    return nothing
+end
+
+# Gives the camera back and rebuilds the window's plots (their listeners, caches and listener slots)
+function _restore_window_plots!(master_fig, was_locked::Bool)
+    manager.camera_locked[] = was_locked
+    if !was_locked
+        manager.camera_cache = Dict{Symbol, Any}()
+    end
+    manager.skip_next_camera_extract = was_locked   # (consumed by the rebuild of a locked camera only)
+    manager.triggers[:Layout][] += 1
+    # Force the OpenGL context to bring the main window back to life (not without a window: CairoMakie
+    # would open the image in a viewer, which never returns in a headless session)
+    _backend_name() in (:CairoMakie, :none) || display(master_fig)
+    return nothing
+end
+
+
+# --- the private panel renderer (publication figures, phase 1: not exported, no public API yet) ---------------
+
+# The plot styles `_render_panel!` draws: the ones its fidelity tests cover (the agent test group, "Panel renderer
+# seam"). Others are refused until they are tested, rather than drawn in a way nobody checked.
+const _PANEL_STYLES = (:lines_1d, :heatmap_flat, :heatmap_surface)
+
+"""
+    _render_panel!(fig::Figure, target::GridLayout; axis_size = <the export setting>) -> Vector{Any}
+
+Draws the studio's plots, as the export would (the bound configuration with its look: one *panel*), into `target`, a
+layout of the caller's `fig`, and returns the new axes. Private (phase 1 of the publication figures): the same steps
+as the export (`_draw_static_panel!`), without writing anything; the caller lays out and saves `fig` (with
+CairoMakie). The panel is frozen when the function returns: its listeners are off, it holds its own plot objects
+and data, and later changes of the studio (another configuration, another panel) don't reach it.
+
+Afterwards (also after an error) the window's listeners, plots and camera are back as they were; after an error,
+`target` is emptied. Refused (an error, nothing drawn): a plot style not in `_PANEL_STYLES`, stored runs that can't be
+shown, runs missing from the store (computing off), a pending Run Simulation, Apply Layout or Update Plot, nothing
+plotted, an invalid `axis_size` (as the export setting, `[]` for the window's size).
+"""
+function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager.ui[:export], :axis_size, Any[]))
+    master_fig = _studio_window()
+    plot_layout = _plot_layout()
+    style = manager.widgets[:plot_style].selection[]
+    style in _PANEL_STYLES ||
+        throw(ArgumentError("the panel renderer doesn't support the plot style :$style yet (supported: " *
+                            join(repr.(_PANEL_STYLES), ", ") * ")"))
+    isempty(manager.load_failures) ||
+        throw(ErrorException("panel not drawn: some stored runs can't be shown (" * join(manager.load_failures, "; ") * ")"))
+    isempty(manager.missing_runs) ||
+        throw(ErrorException("panel not drawn: $(length(manager.missing_runs)) run(s) of the configuration are not " *
+                             "in the store ($(get_save_path())); computing is off for panels"))
+    pending = [k for k in (:Simulation, :Layout, :Plot) if manager.flags[k][]]
+    isempty(pending) ||
+        throw(ErrorException("panel not drawn: changes are pending ($(join(pending, ", "))); apply them first"))
+    (isempty(manager.plot_data[]) || isempty(_plot_axes_of(plot_layout))) &&
+        throw(ErrorException("panel not drawn: nothing is plotted"))
+    reason = _invalid_ui_reason(:axis_size, axis_size)
+    isnothing(reason) || throw(ArgumentError("axis_size = $(repr(axis_size)) is not a valid $reason"))
+
+    _stop_animation!()
+    was_locked = _hold_camera!(plot_layout)
+    obs = nothing
+    failures = manager.render_failures
+    try
+        _shut_down_window_plots!()
+        manager.export_axis_px = _export_axis_px(axis_size)
+        obs, axes = _draw_static_panel!(fig, target, plot_layout)
+        manager.render_failures == failures ||
+            error("the plots could not be drawn for the panel (" * _short(_status_text(), 120) * ")")
+        # (the next plot step deletes the legends of categories it finds here: these belong to the panel now)
+        empty!(manager.category_legends)
+        return axes
+    catch
+        for c in copy(target.content)   # (no half-drawn panel in the caller's figure)
+            c.content isa Makie.Block && delete!(c.content)
+        end
+        trim!(target)
+        rethrow()
+    finally
+        _release_static_panel!(obs)
+        _restore_window_plots!(master_fig, was_locked)
+    end
+end
+
+# The setting of computing the user has: while stored runs are shown, what the next configuration gets
+_compute_setting() = isempty(manager.opened_files) ? _COMPUTE[] : something(manager.compute_before, true)
+
+# Sets it without a status message; while stored runs are shown computing stays off (`_enter_opened!`)
+function _set_compute_setting!(on::Bool)
+    if isempty(manager.opened_files)
+        _COMPUTE[] = on
+    else
+        manager.compute_before = on
+        _COMPUTE[] = false
+    end
+    _sync_data_buttons!()
+    return nothing
+end
+
+# PDEStudioCore's opt-in cache of conversions (`enable_cache!`): loading data at another resolution or in the other
+# representation appends the conversion to the run file when it is on
+_conversion_cache_on() = isdefined(PDEStudioCore, :_ENABLE_CONV_CACHE) && PDEStudioCore._ENABLE_CONV_CACHE[] === true
+
+"""
+    _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString; axis_size) -> Vector{Any}
+
+Loads the state CSV `csv` into the open studio as *Load* and *Run Simulation* do (`set_sim_config!(csv)`), read-only:
+computing is off (missing runs are an error, nothing is computed or written) and PDEStudioCore's conversion cache is
+off (no conversion is appended to a run file); then draws it with `_render_panel!`. Both settings are back as
+they were afterwards, also after an error. The studio then shows the CSV's configuration. Private (phase 1).
+"""
+function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString; kwargs...)
+    _studio_window()
+    file = abspath(csv)
+    (endswith(lowercase(file), ".csv") && isfile(file)) ||
+        throw(ArgumentError("a panel is a state CSV of the studio: $(repr(csv)) is no such file"))
+    # (a CSV of only a look would draw the configuration bound before: a panel names its own configuration)
+    parsed = first(_read_csv(file))
+    (haskey(parsed, "Simulation") || !isnothing(_csv_opened_runs(parsed))) ||
+        throw(ArgumentError("$(basename(file)) holds no configuration (no `Simulation` rows, no stored runs): " *
+                            "a panel is a state CSV the studio exported"))
+    compute, conv = _compute_setting(), _conversion_cache_on()
+    try
+        _set_compute_setting!(false)
+        conv && enable_cache!(false)
+        set_sim_config!(file)
+        studio_press!(:run)
+        return _render_panel!(fig, target; kwargs...)
+    finally
+        conv && enable_cache!(true)
+        _set_compute_setting!(compute)
+    end
+end
+
 """
     _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout)
 
@@ -3008,44 +3230,6 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
         end
         return true
     end
-    function build_pristine_export_figure()
-        
-        export_fig = Figure() 
-        export_layout = export_fig[1, 1] = GridLayout()
-        
-        ptype_sym = manager.widgets[:plot_style].selection[]
-        export_obs = setup_render_lift!(export_fig, export_layout, Val(ptype_sym))
-        
-        current_axes = [c.content for c in plot_layout.content if c.content isa Axis || c.content isa Axis3]
-        export_axes = [c.content for c in export_layout.content if c.content isa Axis || c.content isa Axis3]
-        
-        manager.triggers[:Plot][] += 1
-        
-        for (c_ax, e_ax) in zip(current_axes, export_axes)
-            if c_ax isa Axis3
-                e_ax.azimuth[] = c_ax.azimuth[]
-                e_ax.elevation[] = c_ax.elevation[]
-                e_ax.perspectiveness[] = c_ax.perspectiveness[]
-                
-                lims = c_ax.finallimits[]
-                _limits!(e_ax, lims.origin[1], lims.origin[1] + lims.widths[1],
-                               lims.origin[2], lims.origin[2] + lims.widths[2],
-                               lims.origin[3], lims.origin[3] + lims.widths[3];
-                         xrev = c_ax.xreversed[], yrev = c_ax.yreversed[], zrev = c_ax.zreversed[])
-            elseif c_ax isa Axis
-                lims = c_ax.finallimits[]
-                _limits!(e_ax, lims.origin[1], lims.origin[1] + lims.widths[1],
-                               lims.origin[2], lims.origin[2] + lims.widths[2];
-                         xrev = c_ax.xreversed[], yrev = c_ax.yreversed[])
-            end
-        end
-        
-        resize_to_layout!(export_fig)
-        # (the sizes of the exported axes, as drawn: the plot areas of the subplots, in units)
-        manager.last_export_axes = [(Float64(a.layoutobservables.computedbbox[].widths[1]),
-                                     Float64(a.layoutobservables.computedbbox[].widths[2])) for a in export_axes]
-        return export_fig, export_obs
-    end
     manager.listeners[:Export_Click] = on(btn_export.clicks) do _
         # (`studio_export` passes its name and formats instead of the name box and the export settings)
         request, manager.export_request = manager.export_request, nothing
@@ -3114,16 +3298,8 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
         end
 
         # a playing animation would move the slider while the frames are recorded
-        if manager.is_animating[]
-            manager.is_animating[] = false
-            timer = manager.animation_timer[]
-            isnothing(timer) || close(timer)
-            manager.animation_timer[] = nothing
-        end
-
-        was_locked = manager.camera_locked[]
-        manager.camera_locked[] = true 
-        extract_and_store_camera_state!(plot_layout)
+        _stop_animation!()
+        was_locked = _hold_camera!(plot_layout)
         
         target_widget = is_anim ? get_target_widget(target_name) : nothing
         target_value = isnothing(target_widget) ? nothing : target_widget.value[]   # (put back after recording)
@@ -3131,15 +3307,18 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
 
         try
             # 1. SHUT DOWN MAIN WINDOW (Prevents cache corruption and duplicate colorbars)
-            for obs in manager.main_render_observers; off(obs); end
-            empty!(manager.main_render_observers)
+            _shut_down_window_plots!()
             
             # 2. BUILD PRISTINE EXPORT FIGURE (Takes exclusive control of manager.caches)
             failures = manager.render_failures
             manager.export_axis_px = _export_axis_px(get(manager.ui[:export], :axis_size, Any[]))
             empty!(manager.last_export_axes)
-            export_fig, obs = build_pristine_export_figure()
-            export_obs = obs
+            export_fig = Figure()
+            export_layout = export_fig[1, 1] = GridLayout()
+            export_obs, export_axes = _draw_static_panel!(export_fig, export_layout, plot_layout)
+            resize_to_layout!(export_fig)
+            # (the sizes of the exported axes, as drawn: the plot areas of the subplots, in units)
+            manager.last_export_axes = _drawn_axis_sizes(export_axes)
             # (a figure whose plots could not be drawn is not written: the status line of the plot step says why)
             manager.render_failures == failures ||
                 error("the plots could not be drawn for the export (" * _short(_status_text(), 120) * ")")
@@ -3219,24 +3398,11 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             _status!("Export failed: $(_short(sprint(showerror, e), 90))", :error)
         finally
             # 3. SHUT DOWN EXPORT LISTENERS (also after a failure: they would re-render into the export figure)
-            manager.export_axis_px = nothing   # (the window keeps its Plot Width and Height)
-            isnothing(export_obs) || foreach(off, export_obs)
-            manager.is_exporting = false
-            
-            manager.camera_locked[] = was_locked
-            if !was_locked
-                manager.camera_cache = Dict{Symbol, Any}()
-            end
-            
+            _release_static_panel!(export_obs)
             @info "Restoring main UI..."
             # (the recording leaves the animated slider at its end; the window shows what it showed before)
             isnothing(target_widget) || target_widget.value[] == target_value || set_close_to!(target_widget, target_value)
-            manager.skip_next_camera_extract = was_locked   # (consumed by the rebuild of a locked camera only)
-            manager.triggers[:Layout][] += 1
-            
-            # Force the OpenGL context to bring the main window back to life (not without a window: CairoMakie
-            # would open the image in a viewer, which never returns in a headless session)
-            _backend_name() in (:CairoMakie, :none) || display(master_fig)
+            _restore_window_plots!(master_fig, was_locked)
         end
     end
 

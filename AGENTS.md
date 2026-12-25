@@ -85,6 +85,27 @@ fix without having looked at the result.
   (only `Makie`/`CairoMakie`); backend-specific code goes into a package extension
   (`ext/`) behind a hook with a generic fallback in `src/` (e.g. `_open_upload_picker(screen) = false`).
 
+### Static panel draw and the private panel renderer
+
+The export button and the private `_render_panel!(fig, layout)` (phase 1 of the publication figures,
+`src/UILogic.jl`, not exported) draw the studio's plots into a figure of their own through the same helpers:
+`_stop_animation!`, `_hold_camera!`, `_shut_down_window_plots!`, `_draw_static_panel!` (`setup_render_lift!` into the
+other layout, then the window's limits and 3D camera are copied) and, in `finally`, `_release_static_panel!` and
+`_restore_window_plots!` (a `:Layout` rebuild of the window). Keep the two paths on these helpers: the export's PNGs
+must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies on:
+
+- `setup_render_lift!` writes the global listener slots (`manager.listeners[:Plot]`, `:Slider`, `:PlotData`,
+  `:PlotData_Sync_Widget`, `:UI`); the window's own listeners are off during the draw and the rebuild afterwards puts
+  the window's back. The draw's listeners are switched off before `_render_panel!` returns (also after an error), so
+  the panel is frozen.
+- `Render.jl` puts each plot into a fresh cache object in `manager.caches` (emptied by the next plot step, the objects
+  stay with the panel). Legends of categories are kept in `manager.category_legends` and deleted by the next plot
+  step: the seam takes them out of the list.
+- Computing off alone is not read-only: PDEStudioCore appends conversions to run files when its opt-in conversion
+  cache (`enable_cache!`) is on. `_render_panel_csv!` loads a state CSV with both off and puts them back.
+- Only the styles in `_PANEL_STYLES` are drawn (those the agent testset "Panel renderer seam" covers); add a style
+  there only together with its fidelity test.
+
 ## Conventions
 
 - Requires Julia 1.12.

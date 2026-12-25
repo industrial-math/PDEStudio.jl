@@ -5411,6 +5411,32 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         @test manager.ui[:series][:csv_x] == "" && !first(PDEStudio._series_csv_options())
         studio_clear_series!()
     end
+    ingroup("plots-2") && @testset "Panel renderer seam on the GLMakie window" begin
+        # (the private `_render_panel!` of the publication figures with a window shown; the headless checks are in
+        # the agent group, "Panel renderer seam: ...")
+        reset_plotter!(); reset_manager!(); studio_clear_series!()
+        set_save_path!(mktempdir()); set_figure_path!(mktempdir())
+        fig = launch_plotter(test_heat_2d(); style = :heatmap)
+        display(fig)
+        m = PDEStudio.manager
+        exported = studio_export("window_panel"; formats = [:png])
+        listeners = Dict(k => length(o.listeners) for (k, o) in m.triggers)
+        window_plots = length(m.main_render_observers)
+        panel = Figure(); gl = panel[1, 1] = GridLayout()
+        axes = PDEStudio._render_panel!(panel, gl)
+        resize_to_layout!(panel)
+        file = joinpath(mktempdir(), "panel.png")
+        save(file, panel; backend = PDEStudio.CairoMakie, px_per_unit = get(m.ui[:export], :dpi, 300) / 96)
+        @test read(file) == read(exported[1])                     # (the export of the same state, byte for byte)
+        @test Dict(k => length(o.listeners) for (k, o) in m.triggers) == listeners
+        @test length(m.main_render_observers) == window_plots && m.is_open && !m.is_exporting
+        @test !isempty(PDEStudio._plot_axes()) && studio_state().status.level !== :error
+        # the window goes on working, the panel stays as drawn
+        drawn = [hash(p.args[]) for p in first(axes).scene.plots]
+        studio_set!(:plot_style => :contour_colors)
+        @test studio_state().style === :contour_colors && [hash(p.args[]) for p in first(axes).scene.plots] == drawn
+        reset_plotter!(); reset_manager!()
+    end
     reset_plotter!()
 end
 
@@ -6696,6 +6722,274 @@ ingroup("agent") && @testset "Open stored runs: run files as one configuration, 
         set_compute!(true)
     end
     reset_plotter!(); reset_manager!()
+end
+ingroup("agent") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin
+    # Phase 1 of the publication figures (plans/2026-12-25-review-publication-plan.md §5): the private
+    # `_render_panel!` / `_render_panel_csv!` draw what the export draws into a layout of another figure.
+    P = PDEStudio
+    fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!();
+                set_compute!(true); enable_cache!(false))
+    fresh!()
+    store = mktempdir(); set_save_path!(store); set_figure_path!(mktempdir())
+    data_dir = joinpath(store, "data")
+    sums() = Dict(f => bytes2hex(open(PDEStudioCore.sha256, joinpath(data_dir, f))) for f in readdir(data_dir))
+    png_ppu() = get(P.manager.ui[:export], :dpi, 300) / 96
+    loadpng(f) = P.Makie.FileIO.load(f)
+    # (the store's own conversion cache is on for the panels below; the studio's normal loads go without it, they
+    # would write converted data into the runs of a fixture shown at another resolution)
+    quiet(f) = (on = P._conversion_cache_on(); enable_cache!(false); try f() finally enable_cache!(on) end)
+    plain_load(csv) = quiet(() -> (set_sim_config!(csv); studio_press!(:run)))
+
+    # What a panel shows, compactly: per block of its layout (place, kind) the limits, scales, labels, camera and the
+    # data of every plot (hashed), the colourbars' ranges and maps, the legends' entries
+    plot_data(p) = hash(p.args[])
+    function describe(gl)
+        out = Any[]
+        for c in sort(collect(gl.content); by = c -> (first(c.span.rows), first(c.span.cols)))
+            b, at = c.content, (c.span.rows, c.span.cols)
+            if b isa Union{Axis, Axis3}
+                l = b.finallimits[]
+                push!(out, (at, nameof(typeof(b)), round.(vcat(collect(l.origin), collect(l.widths)); sigdigits = 7),
+                            b.title[], b.xlabel[], b.ylabel[], b isa Axis3 ? b.zlabel[] : "",
+                            b isa Axis ? (string(b.xscale[]), string(b.yscale[]), b.xreversed[], b.yreversed[]) :
+                                         (b.azimuth[], b.elevation[], b.perspectiveness[]),
+                            [(string(Makie.plotfunc(p)), plot_data(p), to_value(p.visible)) for p in b.scene.plots]))
+            elseif b isa Colorbar
+                push!(out, (at, :Colorbar, b.limits[], b.label[], string(b.colormap[]), b.scale[]))
+            elseif b isa Legend
+                push!(out, (at, :Legend, [(string(e.label[])) for g in b.entrygroups[] for e in g[2]]))
+            else
+                push!(out, (at, nameof(typeof(b))))
+            end
+        end
+        return out
+    end
+    panel_axes(gl) = Any[c.content for c in gl.content if c.content isa Union{Axis, Axis3}]
+
+    # A state CSV of the studio as it is now (the export: its PNG and CSV)
+    function export_state(name)
+        files = studio_export(name; formats = [:png])
+        return (png = files[1], csv = files[end])
+    end
+    # The state CSV drawn alone through the seam: the figure, the panel's layout, the PNG at the export's DPI
+    function render_alone(csv; ppu = png_ppu())
+        fig = Figure(); gl = fig[1, 1] = GridLayout()
+        P._render_panel_csv!(fig, gl, csv)
+        resize_to_layout!(fig)
+        file = joinpath(mktempdir(), "alone.png")
+        save(file, fig; backend = P.CairoMakie, px_per_unit = ppu)
+        return (fig = fig, gl = gl, png = file, desc = describe(gl))
+    end
+    # Two (or more) state CSVs side by side in one figure, drawn in the order `order` (indices of `csvs`)
+    function render_row(csvs, order; ppu = 1)
+        fig = Figure(); colgap!(fig.layout, 60)
+        gls = [fig[1, i] = GridLayout() for i in eachindex(csvs)]
+        for i in order
+            P._render_panel_csv!(fig, gls[i], csvs[i])
+        end
+        resize_to_layout!(fig)
+        file = joinpath(mktempdir(), "row.png")
+        save(file, fig; backend = P.CairoMakie, px_per_unit = ppu)
+        return (fig = fig, gls = gls, png = file)
+    end
+    # The panel's pixels in the composed figure against the panel drawn alone, at the same scale (1 px per unit),
+    # aligned at the plot area of the first axis; the figure padding of the lone panel is left out. Returns the
+    # fraction of pixels that differ by more than 0.1 in a channel and the offset's fractional parts (sub-pixel placement smooths edges).
+    function pixel_difference(alone, row_png, gl; shift = 0)
+        a = loadpng(alone.png); r = loadpng(row_png)
+        box_a = first(panel_axes(alone.gl)).layoutobservables.computedbbox[]
+        box_r = first(panel_axes(gl)).layoutobservables.computedbbox[]
+        fx = box_r.origin[1] - box_a.origin[1]
+        fy = (size(r, 1) - box_r.origin[2]) - (size(a, 1) - box_a.origin[2])
+        dx, dy = round(Int, fx) + shift, round(Int, fy)
+        pad = 16
+        rows, cols = (1 + pad):(size(a, 1) - pad), (1 + pad):(size(a, 2) - pad)
+        bad = 0
+        for i in rows, j in cols
+            ca, cr = a[i, j], r[i + dy, j + dx]
+            d = max(abs(Float64(P.Makie.red(ca)) - Float64(P.Makie.red(cr))),
+                    abs(Float64(P.Makie.green(ca)) - Float64(P.Makie.green(cr))),
+                    abs(Float64(P.Makie.blue(ca)) - Float64(P.Makie.blue(cr))))
+            d > 0.1 && (bad += 1)
+        end
+        return bad / (length(rows) * length(cols)), (abs(fx - dx), abs(fy - dy))
+    end
+    # The fraction of pixels of two PNGs of the same size that differ visibly
+    function pixel_fraction(f1, f2)
+        a, b = loadpng(f1), loadpng(f2)
+        size(a) == size(b) || return 1.0
+        return count(((x, y),) -> max(abs(Float64(P.Makie.red(x)) - Float64(P.Makie.red(y))),
+                                      abs(Float64(P.Makie.green(x)) - Float64(P.Makie.green(y))),
+                                      abs(Float64(P.Makie.blue(x)) - Float64(P.Makie.blue(y)))) > 0.25, zip(a, b)) / length(a)
+    end
+    # The studio's own state: listeners per trigger, camera, the window's view and drawn plots
+    trig_listeners() = Dict(k => length(o.listeners) for (k, o) in P.manager.triggers)
+    function studio_snapshot_state()
+        m = P.manager
+        return (listeners = trig_listeners(), window = length(m.main_render_observers), locked = m.camera_locked[],
+                camera = copy(m.camera_cache), exporting = m.is_exporting, axis_px = m.export_axis_px,
+                view = [P._view_limits(ax) for ax in P._plot_axes()], plots = describe(P._plot_layout()),
+                compute = P._compute_setting(), cache = P._conversion_cache_on())
+    end
+
+    # --- the fixtures: state CSVs of several configurations and styles, exported by the studio -------------------
+    launch_plotter(test_heat_1d(); style = :lines)
+    set_resolution!(:t, 10_000); set_resolution!(:x, 37)    # (shown at another resolution: needs a conversion)
+    studio_press!(:run)
+    lines = export_state("lines")
+    studio_set!(:compare_target => :methods)
+    compare = export_state("compare")                          # (a comparison grid: one subplot per method)
+    launch_plotter(test_heat_2d(); style = :heatmap)
+    heat = export_state("heatmap")
+    studio_set!(:plot_style => :heatmap_surface)
+    studio_rotate!(30, 10)
+    surface = export_state("surface")                          # (3D: the camera of the window is copied)
+    # a blueprint: the configuration built by a file, which the export copies next to its CSV
+    bpdir = mktempdir()
+    write(joinpath(bpdir, "panel_cfg.jl"), "c = test_advection_1d(); c.shared[:N] = 30; c\n")
+    launch_plotter(test_heat_1d(); style = :lines)
+    set_sim_config!(joinpath(bpdir, "panel_cfg.jl")); studio_press!(:run)
+    blueprint = export_state("blueprint")
+    @test any(startswith("Metadata,General,blueprint,"), readlines(blueprint.csv))
+    # stored runs opened from their files (a state CSV naming `opened_files`)
+    stored = nothing
+    if P._HAS_CONFIG_FROM_FILES
+        ex = test_advection_1d(); ex.shared[:N] = 24
+        s = run_all_simulations(ex)
+        runs = String[f for f in s.files if f !== nothing][1:2]
+        launch_plotter(runs; labels = ["a", "b"], style = :lines)
+        stored = export_state("stored")
+        @test any(startswith("Metadata,General,opened_files,"), readlines(stored.csv))
+    else
+        @test_skip "a stored-run state CSV (needs PDEStudioCore with config_from_files)"
+    end
+    styles = [("lines", lines), ("comparison grid", compare), ("heatmap", heat), ("3D surface", surface),
+              ("blueprint", blueprint)]
+    isnothing(stored) || push!(styles, ("stored runs", stored))
+
+    # (another configuration first; `reset_manager!`: launching a configuration after a loaded blueprint export
+    # fails on main, the blueprint of the export is still bound while the new configuration runs)
+    fresh_launch() = quiet(() -> (reset_plotter!(); reset_manager!(); launch_plotter(test_burgers_1d(); style = :lines)))
+    fresh_launch()
+    # The run files are never written while panels are drawn, also with PDEStudioCore's conversion cache on
+    enable_cache!(true)
+    files_before, sums_before = readdir(data_dir), sums()
+
+    # 1. Alone, a panel is the export of its CSV: the same PNG, byte for byte, at the export's DPI and size
+    alone = Dict{String, Any}()
+    @testset "alone: $name" for (name, st) in styles
+        fresh_launch()
+        r = render_alone(st.csv)
+        alone[name] = r
+        name == "3D surface" || @test read(r.png) == read(st.png)
+        @test !isempty(r.desc) && any(d -> d[2] in (:Axis, :Axis3), r.desc)
+        # (the panel equals what the studio shows after loading the CSV as a person does)
+        fresh_launch(); plain_load(st.csv)
+        again = export_state("again_" * replace(name, " " => "_")).png
+        @test read(r.png) == read(again)
+        if name == "3D surface"
+            # (the 3D view goes through the CSV with a rounding: the studio's own reload differs from the export in
+            # a few pixels as well, the seam draws what the reload shows, byte for byte)
+            @test read(again) != read(st.png)
+            frac = pixel_fraction(r.png, st.png)
+            @info "3D surface: seam vs original export: $(round(100frac; digits = 3)) % of the pixels differ"
+            @test frac < 0.01
+        else
+            @test read(again) == read(st.png)
+        end
+    end
+    @test P._conversion_cache_on() && P._compute_setting()   # (both settings are back)
+    # (the 3D panel has the window's rotated camera, the comparison grid one axis per method)
+    @test count(d -> d[2] === :Axis3, alone["3D surface"].desc) == 1
+    @test count(d -> d[2] === :Axis, alone["comparison grid"].desc) >= 2
+
+    # 2. Two different configurations in one figure, in both orders: each panel unchanged, no state leaks
+    fresh_launch()
+    pair = [lines.csv, heat.csv]
+    ab = render_row(pair, [1, 2])
+    ba = render_row(pair, [2, 1])
+    @test read(ab.png) == read(ba.png)
+    for (i, name) in enumerate(("lines", "heatmap"))
+        @test describe(ab.gls[i]) == describe(ba.gls[i])
+        # (the same data, limits, labels and guides as alone; layout places can't differ)
+        @test describe(ab.gls[i]) == alone[name].desc
+        a1 = render_alone(pair[i]; ppu = 1)
+        frac, sub = pixel_difference(a1, ab.png, ab.gls[i])
+        @test frac < (all(<(0.01), sub) ? 1e-9 : 0.005)
+        @test pixel_difference(a1, ab.png, ab.gls[i]; shift = 2)[1] > 0.002   # (the control: misaligned, it differs)
+    end
+    # a comparison grid next to the 3D surface, then the stored runs, blueprint and lines in one row
+    row = render_row([compare.csv, surface.csv], [2, 1])
+    @test describe(row.gls[1]) == alone["comparison grid"].desc && describe(row.gls[2]) == alone["3D surface"].desc
+    many = [st.csv for (_, st) in styles]
+    r1, r2 = render_row(many, eachindex(many)), render_row(many, reverse(eachindex(many)))
+    @test read(r1.png) == read(r2.png)
+    @test all(describe(r1.gls[i]) == alone[name].desc for (i, (name, _)) in enumerate(styles))
+
+    # the studio after panels: what it showed and its listeners are as after loading the last CSV by hand
+    before = studio_snapshot_state()
+    fig = Figure(); gl = fig[1, 1] = GridLayout()
+    P._render_panel!(fig, gl)                                 # (the bound configuration, without loading anything)
+    @test studio_snapshot_state() == before
+    @test describe(gl) == alone[styles[1][1]].desc            # (the last CSV r2 loaded)
+    # the drawn panel is frozen: the studio moving on doesn't reach it
+    frozen = describe(gl)
+    quiet(() -> launch_plotter(test_heat_2d(); style = :heatmap))
+    @test describe(gl) == frozen
+
+    # 3. A failure in the middle of the second panel: the first stays as drawn, the studio usable, the next works
+    fresh_launch()
+    fig = Figure(); colgap!(fig.layout, 60)
+    g1 = fig[1, 1] = GridLayout(); g2 = fig[1, 2] = GridLayout()
+    P._render_panel_csv!(fig, g1, lines.csv)
+    first_panel = describe(g1)
+    plain_load(heat.csv)
+    listeners = trig_listeners()
+    for priority in (10, -10)                                 # (before the panel's plot step, and after it)
+        fired = Ref(false)
+        hook = on(P.manager.triggers[:Plot]; priority = priority) do _
+            fired[] && return
+            fired[] = true
+            error("injected failure")
+        end
+        err = try P._render_panel!(fig, g2); nothing catch e; e end
+        off(hook)
+        @test fired[] && err isa ErrorException && occursin("injected failure", err.msg)
+        @test isempty(g2.content)                             # (no half-drawn panel)
+        @test describe(g1) == first_panel
+        @test trig_listeners() == listeners                   # (the draw's listeners are off)
+        @test !P.manager.is_exporting && isnothing(P.manager.export_axis_px)
+        @test !isempty(P._plot_axes()) && studio_state().status.level !== :error
+    end
+    P._render_panel!(fig, g2)                                 # (the next render works)
+    resize_to_layout!(fig)
+    failed = joinpath(mktempdir(), "after_failure.png")
+    save(failed, fig; backend = P.CairoMakie, px_per_unit = 1)
+    @test read(failed) == read(ab.png)                        # (the same figure as without the failure)
+
+    # Refused, nothing drawn and the settings back: a style without fidelity tests, missing runs, a CSV of a look only
+    quiet(() -> launch_plotter(test_heat_2d(); style = :contour))
+    fig = Figure(); gl = fig[1, 1] = GridLayout()
+    err = try P._render_panel!(fig, gl); nothing catch e; e end
+    @test err isa ArgumentError && occursin("doesn't support the plot style", err.msg) && isempty(gl.content)
+    look = joinpath(mktempdir(), "look.csv")
+    write(look, join(filter(l -> !startswith(l, "Simulation,") && !occursin("opened_", l), readlines(lines.csv)), "\n"))
+    @test_throws ArgumentError P._render_panel_csv!(fig, gl, look)
+    @test_throws ArgumentError P._render_panel_csv!(fig, gl, joinpath(mktempdir(), "none.csv"))
+    empty_store = mktempdir()
+    set_save_path!(empty_store)
+    err = try P._render_panel_csv!(fig, gl, lines.csv); nothing catch e; e end
+    @test err isa ErrorException && occursin("not in the store", err.msg) && isempty(gl.content)
+    @test P._COMPUTE[] && P._conversion_cache_on()
+    @test !isdir(joinpath(empty_store, "data")) || isempty(readdir(joinpath(empty_store, "data")))
+    set_save_path!(store)
+
+    # nothing was written into the run files (the fixture converts: shown as the studio would, the cache writes)
+    @test readdir(data_dir) == files_before && sums() == sums_before
+    fresh_launch(); set_sim_config!(lines.csv); studio_press!(:run)   # (with the cache on)
+    @test sums() != sums_before                               # (the control: the conversion is cached by a normal load)
+    enable_cache!(false)
+    fresh!()
 end
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")
