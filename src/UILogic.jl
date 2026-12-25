@@ -2940,7 +2940,7 @@ end
 # animation, hold the camera, switch the window's plot listeners off, build the plots with `setup_render_lift!` into
 # the other layout (it takes over the listener slots `manager.listeners[:Plot]`, … and the plot caches), copy the
 # window's view (limits, 3D camera), and afterwards switch the new listeners off and rebuild the window. See
-# docs/src/rendering.md (*The panel renderer*).
+# AGENTS.md (*Static panel draw and the private panel renderer*).
 
 # Stops a playing animation (it would move the slider while a figure is drawn or recorded)
 function _stop_animation!()
