@@ -7245,7 +7245,68 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     fresh!()
     enable_cache!(false)
 
-    # 8. The manifest's checks, each case alone
+    # 8. The minimum page scale (`min_scale`): below it the render fails without naming a panel, earlier output stays;
+    # above it the report records it; without it a scale below 0.5 is only warned about (in the log and the report)
+    @test rep3["page"]["scale"] < 0.5 && haskey(rep3["page"], "warning") && !haskey(rep3["page"], "min_scale")
+    s3 = rep3["page"]["scale"]
+    fig3_text(extra) = "width = 17\ncolgap = 0.5\nrowgap = 0.3\nmargin = 0.2\n" * extra
+    manifest(fig3, three_panels; figure = fig3_text("min_scale = 0.9"))
+    msg = fails(() -> render_figure(fig3), "page scale $(round(s3; digits = 3)) is below min_scale 0.9",
+                "widen the page or shrink the panels' window size", "repair:", "axis_size")
+    @test !occursin("panel \"", msg)                             # (a page problem, not one of a panel)
+    manifest(fig3, three_panels; figure = fig3_text("min_scale = $(round(s3 / 2; digits = 4))"))
+    rep_min = report(render_figure(fig3; out = joinpath(root, "build", "min"), formats = [:png]))
+    @test rep_min["page"]["min_scale"] == round(s3 / 2; digits = 4) && !haskey(rep_min["page"], "warning")
+    @test rep_min["page"]["scale"] ≈ s3
+    @test isnothing(P._read_figure(joinpath(paper, "one.figure.toml")).min_scale)   # (no key: no limit)
+
+    # 9. The tags sit at the cell's outer top-left corner: left of the plot area (over the y labels) and above it,
+    # beside the title, never on a title, label or the plot; the plot areas of a row stay aligned with tags in only
+    # some cells. Tags in magenta, found in the page's pixels.
+    magenta(c) = Float64(P.Makie.red(c)) > 0.8 && Float64(P.Makie.green(c)) < 0.3 && Float64(P.Makie.blue(c)) > 0.8
+    # (a box in units from the bottom left as the pixel ranges of a page of height h pixels, ppu pixels per unit)
+    pixels(box, h, ppu) = ((h - ceil(Int, (box[2] + box[4]) * ppu) + 1):(h - floor(Int, box[2] * ppu)),
+                           (floor(Int, box[1] * ppu) + 1):ceil(Int, (box[1] + box[3]) * ppu))
+    for (name, panels) in (("every cell", three_panels),
+                           ("some cells", [("a", "lines.csv", 1, 1), three_panels[2], three_panels[3]]))
+        manifest(fig3, panels; figure = fig3_text("dpi = 150\ntag_color = \"#ff00ff\""))
+        files_t = render_figure(fig3; out = joinpath(root, "build", "tags"), formats = [:png])
+        rep_t = report(files_t)
+        img = loadpng(files_t[1]); h = size(img, 1)
+        ppu = rep_t["page"]["scale"] * 150 / 96
+        @test abs(png_size(files_t[1])[1] - 17 / 2.54 * 150) <= 1                # (the width contract with tags)
+        tagged = filter(p -> !isempty(p["tag"]), rep_t["panel"])
+        @test length(tagged) == (name == "every cell" ? 3 : 2) && all(p -> haskey(p, "tag_box"), tagged)
+        @test !any(p -> haskey(p, "tag_box"), filter(p -> isempty(p["tag"]), rep_t["panel"]))
+        inside = falses(size(img))
+        for p in tagged
+            tb, ab = p["tag_box"], p["first_axis_box"]
+            @test tb[1] < ab[1]                                  # (starts left of the plot area: over the y labels)
+            @test tb[2] >= ab[2] + ab[4]                         # (and lies above the plot area)
+            rows, cols = pixels(tb, h, ppu)
+            inside[rows, cols] .= true
+            # (the text's box: the tag's box without its padding below and to the right, which may reach a tick label)
+            gap = 0.3 * 10 * 96 / 72 / rep_t["page"]["scale"]
+            rows, cols = pixels([tb[1], tb[2] + gap, tb[3] - gap, tb[4] - gap], h, ppu)
+            region = img[rows, cols]
+            @test count(magenta, region) > 20                    # (the tag is drawn there)
+            # (nothing but the tag and the background in the tag's text box: no title, label or plot on it)
+            @test all(c -> magenta(c) || (Float64(P.Makie.red(c)) > 0.75 && Float64(P.Makie.blue(c)) > 0.75), region)
+        end
+        @test !any(magenta(img[i]) && !inside[i] for i in eachindex(img))   # (no tag pixels elsewhere)
+        by = Dict(p["id"] => p for p in rep_t["panel"])
+        m = 0.2 / 2.54 * 96 / rep_t["page"]["scale"]             # (the page margin in units)
+        # (the cell's outer edge: at or right of the page margin, where the cell's labels start; the page aligns the
+        # plot areas, so a cell whose labels are narrower than its column's widest starts a little further right)
+        haskey(by["a"], "tag_box") && @test m - 1 <= by["a"]["tag_box"][1] < by["a"]["first_axis_box"][1]
+        ta, tb_ = by["a"]["first_axis_box"], by["b"]["first_axis_box"]
+        @test ta[2] + ta[4] ≈ tb_[2] + tb_[4]                    # (the plot areas of row 1 aligned at the top)
+        name == "some cells" && cp(files_t[1], joinpath(root, "tags_some.png"))
+    end
+    manifest(fig3, three_panels; figure = "width = 17\ncolgap = 0.5\nrowgap = 0.3\nmargin = 0.2")
+    fresh!()
+
+    # 10. The manifest's checks, each case alone
     base_fig = "[figure]\nversion = 1\nwidth = 17\n"
     pa = "[[panel]]\nid = \"a\"\ncsv = \"lines.csv\"\nrow = 1\ncol = 1\n"
     pb(rest = "row = 1\ncol = 2") = "[[panel]]\nid = \"b\"\ncsv = \"heat.csv\"\n" * rest * "\n"
@@ -7276,6 +7337,10 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
         ("a look-only CSV",       base_fig * replace(pa, "lines.csv" => "look.csv"),          "holds no configuration"),
         ("no TOML",               "[figure\nversion = 1",                                     "no valid TOML"),
         ("a duplicate key",       "[figure]\nversion = 1\nversion = 1\nwidth = 17\n" * pa,    "no valid TOML"),
+        ("a zero min_scale",      base_fig * "min_scale = 0\n" * pa,                         "min_scale = 0 must be a number in (0, 1]"),
+        ("a negative min_scale",  base_fig * "min_scale = -0.5\n" * pa,                      "min_scale = -0.5"),
+        ("a min_scale above 1",   base_fig * "min_scale = 1.5\n" * pa,                       "min_scale = 1.5"),
+        ("a min_scale as text",   base_fig * "min_scale = \"half\"\n" * pa,                  "min_scale = \"half\""),
     ]
     @testset "manifest refused: $name" for (name, text, fragment) in cases
         file = joinpath(paper, "case.figure.toml"); write(file, text)
@@ -7298,6 +7363,7 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
         tag_fontsize = 9
         tag_font = "regular"
         tag_color = "#333333"
+        min_scale = 0.5
 
         [[panel]]
         id = "a"
@@ -7312,6 +7378,7 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     enable_cache!(false)
     @test spec.unit === :mm && spec.width == 170 && spec.margin == (2.0, 2.0, 2.0, 2.0) && spec.tag_font === :regular &&
           only(spec.panels).colspan == 2 && only(spec.panels).csv == joinpath(paper, "lines.csv")
+    @test spec.min_scale == 0.5
     fresh_studio!()
 end
 
