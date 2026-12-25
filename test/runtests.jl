@@ -5975,8 +5975,9 @@ ingroup("agent") && @testset "Log axes with zeros: floor and symlog scale (R4, h
         @test manager.ui[:y_axis_1d][:log_floor] == 0.0 && manager.ui[:y_axis_1d][:log_scale] === true
         @test datafiles() == stored
     end
-    reset_plotter!()
+    reset_plotter!(); reset_manager!()   # (the loaded lz_cfg configuration would stay bound for the next testset)
 end
+
 ingroup("agent") && @testset "External Series: style and error bars per series, CSV columns by name (headless)" begin
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     launch_plotter(test_advection_1d())
