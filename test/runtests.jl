@@ -5561,6 +5561,9 @@ ingroup("agent") && @testset "Display transforms of 1D curves, hint for missing 
         @test occursin("the configuration has no reference", err) && occursin(":abs_relative_change", err)
         @test occursin(":mass_error", only(c.label for c in studio_controls() if c.name === :u_axis))
     end
+    reset_plotter!(); reset_manager!()   # (the loaded drift configuration would stay bound for the next testset)
+end
+
 ingroup("agent") && @testset "External Series with line width 0 (headless)" begin
     studio_headless!()
     set_save_path!(mktempdir())
@@ -5608,6 +5611,7 @@ ingroup("agent") && @testset "External Series with line width 0 (headless)" begi
     img = shot("method0")
     h, w = size(img)
     @test dark(img, 1:(h ÷ 8), 1:w) > 200 && dark(img, 1:h, (3w ÷ 4):w) > 500
+    studio_clear_series!(); reset_plotter!(); reset_manager!()   # (the "paper" series and the line options would stay)
 end
 
 ingroup("agent") && @testset "Component names on the colourbar and the y label (R7, headless)" begin
@@ -5687,7 +5691,7 @@ ingroup("agent") && @testset "Component names on the colourbar and the y label (
     PDEStudio.set_label!(:component_1, "scalar")
     studio_set!(:t => 0.0)
     @test ylab() == "Solution"
-    reset_plotter!()
+    reset_plotter!(); reset_manager!()   # (the component names, e.g. component_1 = "scalar", would stay)
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
