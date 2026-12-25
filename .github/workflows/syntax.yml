@@ -1,0 +1,27 @@
+name: Syntax
+
+# Fast check (about a minute, nothing is precompiled): every .jl file under src/, test/ and docs/
+# parses, test/runtests.jl has no duplicated top-level testset, no merge conflict markers.
+# Run it locally with `julia .github/scripts/syntax_check.jl`.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  syntax:
+    name: Syntax check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.12'
+
+      - name: Parse sources, check testsets and conflict markers
+        run: julia .github/scripts/syntax_check.jl
