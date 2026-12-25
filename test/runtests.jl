@@ -5940,6 +5940,7 @@ ingroup("agent") && @testset "Particle pictures: markers in spacings, categories
     @test ps()[:clip_axis] === :y
     studio_clear_clip!()
     reset_plotter!()
+    reset_manager!()   # (the look files above set UI options, e.g. the title `clipped`: later testsets start fresh)
 end
 
 ingroup("agent") && @testset "3D axis labels and colourbar gap (headless)" begin
@@ -6043,6 +6044,7 @@ ingroup("agent") && @testset "3D axis labels and colourbar gap (headless)" begin
     set_plot_preset!(:compact3d)
     @test only(PDEStudio._plot_axes()).protrusions[] == (30.0, 30.0, 30.0, 30.0)
     reset_plotter!()
+    reset_manager!()   # (the preset and the colourbar gap are UI options: later testsets start fresh)
 end
 
 ingroup("agent") && @testset "Log axes with zeros: floor and symlog scale (R4, headless)" begin
