@@ -7314,5 +7314,75 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
           only(spec.panels).colspan == 2 && only(spec.panels).csv == joinpath(paper, "lines.csv")
     fresh_studio!()
 end
+
+ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin
+    fresh_studio!()
+    # an export of a configuration with its own sources: loading it binds its blueprint
+    srcdir = mktempdir()
+    write(joinpath(srcdir, "cfg.jl"), """
+        SimulationConfig(create_param_dict(:N => 20, :cfl => 0.5, :scheme => "upwind",
+                                           :T => 0.2, :c => 1.0,
+                                           :sim_func_name => :solve_advection_1d),
+                         create_method_dict(:m => create_param_dict()), [:m])
+        """)
+    PDEStudio.load_config_file!(joinpath(srcdir, "cfg.jl"))
+    out = mktempdir()
+    @test PDEStudio.save_params_to_csv("bp_export", out, Dict("Save Type" => "test"))
+    csv = joinpath(out, "bp_export.csv")
+    bp_dir = joinpath(out, PDEStudio._read_csv(csv)[2]["Metadata"]["General"]["blueprint"])
+    cfg() = PDEStudio.manager.active_config
+    bp() = PDEStudio.manager.blueprint
+    function load_export!()
+        PDEStudio.load_and_apply_csv!(csv)
+        @test bp().dir == bp_dir && PDEStudio._blueprint_dir(cfg()) == bp_dir
+    end
+
+    # 1. launch_plotter(config): the new configuration runs on its own sources (it isn't the blueprint's), and the
+    #    blueprint is dropped with the old configuration
+    launch_plotter(; style = :lines)
+    load_export!()
+    launch_plotter(test_advection_1d(); style = :lines)
+    @test isnothing(bp()) && isempty(cfg().sources) && haskey(cfg().varied, :cfl)
+    @test all(r -> r !== nothing, values(studio_state().plots[1].value_ranges))
+    plain = studio_export("after_bp"; formats = [:png])[end]
+    @test !any(l -> startswith(l, "Metadata,General,blueprint"), readlines(plain))
+
+    # 2. a launch that fails (its sources are missing) leaves the studio's binding as it was: the export's
+    #    configuration with its blueprint, which still runs
+    load_export!()
+    broken = test_advection_1d(); broken.sources = [joinpath(mktempdir(), "missing.jl")]
+    @test_throws Exception launch_plotter(broken; style = :lines)
+    @test bp().dir == bp_dir && PDEStudio._blueprint_dir(cfg()) == bp_dir && cfg().shared[:N] == 20
+    studio_press!(:run)
+    @test !(studio_state().status.level in (:warn, :error)) && does_sim_data_exist(only(generate_tasks(cfg())))
+
+    # 3. set_sim_config!(config) in the open window, then Run Simulation
+    load_export!()
+    set_sim_config!(test_advection_1d()); studio_press!(:run)
+    @test isnothing(bp()) && haskey(cfg().varied, :cfl) && !(studio_state().status.level in (:warn, :error))
+
+    # 4. launch_plotter(builder): the function's blueprint replaces the export's
+    load_export!()
+    launch_plotter(test_advection_1d; style = :lines)
+    @test bp().builds === :function && bp().func === :test_advection_1d && isempty(bp().dir)
+
+    # 5. stored runs (launch_plotter(files), set_sim_config!(files)) replace it as well
+    if PDEStudio._HAS_CONFIG_FROM_FILES
+        files = String[f for f in run_all_simulations(test_advection_1d()).files if f !== nothing][1:2]
+        load_export!()
+        launch_plotter(files; style = :lines)
+        @test isnothing(bp()) && studio_state().opened_files == abspath.(files)
+        load_export!()
+        set_sim_config!(files); studio_press!(:run)
+        @test isnothing(bp()) && studio_state().opened_files == abspath.(files)
+        set_compute!(true)
+    end
+
+    # 6. the export loads again afterwards, with its blueprint
+    load_export!()
+    @test cfg().sources == [joinpath(bp_dir, "cfg.jl")]
+    reset_plotter!(); reset_manager!()
+end
+
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
 ingroup("browser") && include("browser/browser_tests.jl")

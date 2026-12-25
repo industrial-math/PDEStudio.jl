@@ -17,6 +17,12 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   look-only CSVs and similar mistakes are refused; a failing panel (runs missing from the store, an unsupported plot
   style) names its id and leaves earlier output untouched. New docs page *Publication Figures*. TOML (a standard
   library) is a new dependency.
+### Fixed
+
+- `launch_plotter(config)` (also with a function or run files) no longer fails with "the sources of a loaded export
+  are the files of its blueprint ..." after an export with its own sources (a blueprint export) was loaded: the new
+  configuration runs on its own sources instead of being checked against the loaded export's blueprint, which is
+  dropped when the new configuration is bound. A launch that fails leaves the loaded export and its blueprint bound.
 
 ## 0.9.5 - 2026-12-25
 

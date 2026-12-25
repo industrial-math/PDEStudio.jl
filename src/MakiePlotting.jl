@@ -609,7 +609,9 @@ function launch_plotter(config::Union{Nothing, SimulationConfig} = nothing; styl
     isnothing(compute) || set_compute!(compute)
     manager.launch_run = nothing
     plot_style = isnothing(style) ? nothing : _resolve_plot_style(style)   # (an unknown style throws before running)
-    launch_run = isnothing(config) ? nothing : _prepare_for_config!(config, style)
+    # (the new configuration isn't a realization of a loaded export's blueprint: it runs on its own sources, while the
+    # studio keeps the old binding until `set_sim_config!(config)` below replaces it)
+    launch_run = isnothing(config) ? nothing : _without_blueprint(() -> _prepare_for_config!(config, style))
     # the view of another setup doesn't fit this one (a relaunch of the same setup keeps it)
     fresh = !isnothing(config) && _view_setup(config) != manager.bound_setup
     !isnothing(config) && _sweep_changed(config) && _reset_compare_values!()
@@ -784,6 +786,19 @@ function _reset_open_view!()
         w[:component].i_selected[] = 1
     end
     return nothing
+end
+
+# `f()` with no blueprint bound (`_blueprint_dir`: the sources of a loaded export are its blueprint's), for a
+# configuration from outside that runs before it is bound; the blueprint before is bound again afterwards, also when
+# `f` fails, so a launch that fails doesn't take it from the configuration the studio still holds
+function _without_blueprint(f)
+    bp = manager.blueprint
+    manager.blueprint = nothing
+    try
+        return f()
+    finally
+        manager.blueprint = bp
+    end
 end
 
 # Runs `config` (cached) and sets the data kind and the dimensions its data needs before the window is built.
