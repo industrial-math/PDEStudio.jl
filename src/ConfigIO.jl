@@ -877,8 +877,10 @@ from the `Simulation` category alone, which then can't hold objects: see `csv_to
 the plot style, UI overrides, layout, axes and slider positions, camera, labels and exploration options.
 `raw` holds the raw cell texts (see `_read_csv`); `sources` replaces the configuration's source files.
 """
-# Options of `y_axis_1d` newer than the CSV format: what an export without them meant
-const _ADDED_UI_DEFAULTS = (:transform => :none, :transform_reference => :none)
+# Options of the axes of 1D plots newer than the CSV format: what an export without them meant
+const _LOG_ZERO_DEFAULTS = (:symlog => false, :linthresh => 0.0, :log_floor => 0.0)
+const _ADDED_UI_DEFAULTS = Dict(:x_axis_1d => _LOG_ZERO_DEFAULTS,
+                                :y_axis_1d => (:transform => :none, :transform_reference => :none, _LOG_ZERO_DEFAULTS...))
 
 # Categories and scopes of the studio CSV format (other categories, e.g. of a newer version, are ignored).
 const _CSV_SCOPES = Dict("Metadata" => ("General", "Preset"), "Git" => nothing, "Julia" => nothing,
@@ -963,12 +965,15 @@ function load_and_apply_csv!(parsed::Dict, raw = nothing; config = nothing, sour
         end
     end
 
-    # (a whole realization, an export, written before the display transform of 1D curves existed: drawn without one,
-    # as it was then, also into a studio that shows one; files written by hand change only what they list)
+    # (a whole realization, an export, written before the display transform of 1D curves or the symlog scale and log
+    # floor existed: drawn without them, as it was then, also into a studio that shows them; files written by hand
+    # change only what they list)
     if haskey(parsed, "UI") && !isnothing(raw) && _realization_mode(raw) === :replace
-        y1 = get(parsed["UI"], "y_axis_1d", Dict())
-        for (k, v) in _ADDED_UI_DEFAULTS
-            haskey(y1, String(k)) || set_ui_opt!(:y_axis_1d, k, v)
+        for (scope, added) in _ADDED_UI_DEFAULTS
+            rows = get(parsed["UI"], String(scope), Dict())
+            for (k, v) in added
+                haskey(rows, String(k)) || set_ui_opt!(scope, k, v)
+            end
         end
     end
 

@@ -10,6 +10,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
   with `studio_option!(:y_axis_1d, :transform, …)` or *UI → Y Axis (1D)*; the runs are not changed. State CSV files
   get two new rows (`UI, y_axis_1d, transform` and `transform_reference`); older PDEStudio versions ignore them and
   draw the curves untransformed.
+- New: zeros on log axes of 1D plots can be shown with a floor (`studio_option!(:y_axis_1d, :log_floor, 1e-16)`) or
+  a symlog scale (`:symlog => true`, `:linthresh`), also on *UI → X/Y Axis (1D)*. State CSV files get three new rows
+  per 1D axis (`log_floor`, `symlog`, `linthresh`); files without them draw as before.
 - External Series can have their own look (markers only, line only, marker, sizes, line style) and error bars, and
   a CSV table's columns can be chosen by name (`studio_add_series!(path; x = :t, y = :CD_cv, errors = :err)`, or the
   `csv_*` rows of *UI → External Series* before **Load**). The look stores them in new keys of the UI scope `series`;
