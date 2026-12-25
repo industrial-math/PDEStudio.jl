@@ -7234,6 +7234,8 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     fails(() -> render_figure(fig3), "studio of its own"; closed = false)
     fresh!()
     @test_throws ArgumentError render_figure(fig3; formats = [:gif])
+    sub = joinpath(root, "build", "fig3")                        # (a new output folder; a single format)
+    @test basename.(render_figure(fig3; out = sub, formats = :png)) == ["fig3.png", "fig3.render.toml"] && isfile(sub * ".png")
     @test P._conversion_cache_on()                               # (on through all the renders above)
     @test tree(store) == store_before                            # (no file of the store written, none added)
     # (the control: the studio's normal load of the lines panel with the cache on writes the conversion into the runs)

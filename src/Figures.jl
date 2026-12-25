@@ -337,6 +337,7 @@ render_figure("paper/fig3.figure.toml"; save_path = "/data/runs")   # paper/fig3
 function render_figure(path::AbstractString; out::Union{Nothing, AbstractString} = nothing,
                        save_path::AbstractString = get_save_path(), formats = [:png, :pdf])
     spec = _read_figure(path)
+    formats isa Union{Symbol, AbstractString} && (formats = [formats])
     fmts = unique(Symbol.(lowercase.(string.(collect(formats)))))
     (!isempty(fmts) && all(in(_FIGURE_FORMATS), fmts)) ||
         throw(ArgumentError("formats = $(repr(formats)): one or more of $(join(repr.(_FIGURE_FORMATS), ", "))"))
@@ -355,6 +356,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
     report_panels = Dict{String, Any}[]
     fig = nothing
     local s, W
+    mkpath(dirname(base))
     stage = mktempdir(dirname(base); prefix = ".render_figure_", cleanup = false)
     try
         studio_headless!()
@@ -455,7 +457,6 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         push!(files, report_file)
 
         # everything succeeded: move the files into place
-        mkpath(dirname(base))
         targets = String[]
         for f in files
             target = joinpath(dirname(base), basename(f))
