@@ -14,6 +14,13 @@ stores the simulations; each note says when a release needs a newer one. Before 
   a CSV table's columns can be chosen by name (`studio_add_series!(path; x = :t, y = :CD_cv, errors = :err)`, or the
   `csv_*` rows of *UI → External Series* before **Load**). The look stores them in new keys of the UI scope `series`;
   older PDEStudio versions ignore these keys (they draw the series with the common look, without error bars).
+- Labels enclosed in dollar signs (`$\delta$`) are drawn as math, also when read from an export CSV or a look preset
+  (they showed the dollar signs). A plain-text label that begins and ends with `$` now needs a space at one end.
+- New for publication figures: the font of the plots (`studio_option!(:axis_general, :font, "Liberation Serif")`,
+  installed fonts only) and the axis size of an export in cm (`studio_export(name; axis_size = (8.5, 6.0, :cm))`).
+- **New:** open stored runs (`.jld2`) in the studio as one configuration, one method per file, with computing off:
+  `launch_plotter(files)`, `set_sim_config!(files)`, or Load / drop of the files. Needs the PDEStudioCore release that
+  has `config_from_files` (after 0.12.3); with an older one PDEStudio says that a newer PDEStudioCore is needed.
 
 ## 0.9.4 - 2026-12-09
 

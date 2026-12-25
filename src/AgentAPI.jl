@@ -373,7 +373,7 @@ const _SNAPSHOTS = Ref(0)   # (numbers the default file names: two snapshots in 
 
 """
     studio_export(name = "plot_export"; formats = nothing, dpi = nothing, fps = nothing, duration = nothing,
-                  rasterize = nothing) -> Vector{String}
+                  rasterize = nothing, axis_size = nothing) -> Vector{String}
 
 Exports the plots as the *Export* button does (Files tab), and returns the paths of the files written: a clean
 figure without the controls, in `<figure path>/figures/` (see [`set_figure_path!`](@ref)), with the state of the
@@ -391,7 +391,11 @@ resolution. `dpi` (PNG/JPEG and animations), `fps` and `duration` (animations, i
 settings for this export, and so does `rasterize`: `true` draws the plots (heatmaps, lines, contours, …) as images
 inside vector formats (PDF/SVG: much smaller files for fine grids; the text and axes stay vectors), an integer sets the
 resolution factor of those images (`rasterize = 3`), `false` draws everything as vectors (Files → Settings →
-Rasterization). A name ending in `.md`, `.txt` or `.csv` writes the plotted numbers instead of a figure
+Rasterization). `axis_size = (8.5, 6.0, :cm)` draws each axis (the plot area of a subplot, without its tick labels,
+axis labels, legend and colourbar) at that physical size, `(8.5, :cm)` sets the width and keeps the window's ratio of
+width to height (units `:cm`, `:mm`, `:in`, `:pt`, `:px`; Files → Settings → `axis_size`, `[]` for the window's *Plot
+Width* and *Plot Height*). Font sizes, line widths and marker sizes keep their values in Makie's unit, 1/96 inch: a
+font size of 12 is 9 pt in a PDF (see the docs page *Files*). A name ending in `.md`, `.txt` or `.csv` writes the plotted numbers instead of a figure
 ([`studio_export_data`](@ref)); `"table.csv"` writes `table_data.csv`, since `table.csv` is the state CSV of the
 export `table`. A failed export throws an `ErrorException` with the status line, also an export while *Run
 Simulation* is pending (the plots would show the previous data while the CSV holds the new configuration; nothing is
@@ -401,11 +405,12 @@ written): press `:run` (or reset the simulation) first.
 studio_export("profiles")                          # profiles.png and profiles.csv (the default settings)
 studio_export("profiles"; formats = [:svg])
 studio_export("density"; formats = [:pdf], rasterize = true)   # a heatmap of a fine grid: a small PDF
+studio_export("column"; formats = [:pdf, :png], axis_size = (8.5, 6.0, :cm))   # a journal column
 studio_set!(:anim_target => :t); studio_export("evolution.mp4"; fps = 24, duration = 5)
 ```
 """
 function studio_export(name::AbstractString = "plot_export"; formats = nothing, dpi = nothing, fps = nothing,
-                       duration = nothing, rasterize = nothing)
+                       duration = nothing, rasterize = nothing, axis_size = nothing)
     _studio_window()
     isempty(_plot_axes()) && throw(ArgumentError("nothing is plotted yet: run a simulation first (`studio_press!(:run)`)"))
     ext = lowercase(lstrip(splitext(name)[2], '.'))
@@ -431,8 +436,13 @@ function studio_export(name::AbstractString = "plot_export"; formats = nothing, 
               # (typed pairs: `[:a => true, :b => 3]` would promote `true` to the Int 1, which the renderer can't take)
               Pair{Symbol, Any}[:rasterization_enabled => true, :rasterization_quality => Int(rasterize)]) :
              rasterize isa Bool ? Pair{Symbol, Any}[:rasterization_enabled => rasterize] : Pair{Symbol, Any}[]
+    if !isnothing(axis_size)
+        reason = _invalid_ui_reason(:axis_size, axis_size)
+        isnothing(reason) || throw(ArgumentError("studio_export: axis_size = $(repr(axis_size)) is not a valid $reason"))
+    end
     given = filter(p -> !isnothing(p[2]),
-                   Pair{Symbol, Any}[:dpi => dpi, :animation_FPS => fps, :animation_time => duration, raster...])
+                   Pair{Symbol, Any}[:dpi => dpi, :animation_FPS => fps, :animation_time => duration,
+                                     :axis_size => axis_size, raster...])
     saved = [k => get(settings, k, nothing) for (k, _) in given]
     empty!(manager.last_export)
     manager.export_request = (name = String(name), formats = fmts)
@@ -575,9 +585,10 @@ What the studio shows, as data (the same as [`describe_studio`](@ref) prints): t
 configuration (solver, methods, swept parameters), the plot style and the variables on the axes, the comparison,
 the sliders, and per subplot its title, axis labels, shown limits (and 3D camera angles in degrees) and the range of
 the plotted values per method (`value_ranges`, by the keys of [`studio_data`](@ref); `labels`: the legend's name of
-each); with `set_compute!(false)` the runs that are missing (`missing_runs`); the display transform of the 1D curves
-(`transform`: `kind`, `reference`, whether the shown style `applied` it, its `label`, and `notes` on curves it can't
-draw). Use it to check
+each); with `set_compute!(false)` the runs that are missing (`missing_runs`); for stored runs opened from their files
+(`launch_plotter(files)`) the files, in the order of their methods (`opened_files`, else empty); the display transform
+of the 1D curves (`transform`: `kind`, `reference`, whether the shown style `applied` it, its `label`, and `notes` on
+curves it can't draw). Use it to check
 the result of an action; [`studio_data`](@ref) gives the plotted
 numbers themselves.
 
@@ -611,6 +622,7 @@ function studio_state()
         compare = (target = target, plots = copy(labels)),
         transform = _transform_state(),
         missing_runs = copy(manager.missing_runs),   # (set_compute!(false): runs not stored, not computed)
+        opened_files = copy(manager.opened_files),   # (stored runs opened as the configuration, one per method)
         camera_locked = manager.camera_locked[],
         pending = [k for k in (:Simulation, :Layout, :Plot) if manager.flags[k][]],
         sliders = [_slider_state(key) for key in _shown_sliders()],
@@ -695,6 +707,12 @@ function describe_studio(io::IO = stdout)
             println(io, "  swept $k = ", _short(join(string.(v), ", "), 100),
                     k in unslid ? "  (no slider: the plots show the first value; set_max_params! opens more)" : "")
         end
+    end
+    if !isempty(s.opened_files)
+        names = isempty(manager.opened_labels) ? fill("", length(s.opened_files)) :
+                string.(manager.opened_labels) .* " = "
+        println(io, "Stored runs (opened from their files, computing off): ",
+                _short(join(names .* basename.(s.opened_files), ", "), 300))
     end
     isempty(s.missing_runs) || println(io, "Missing runs (not computed, set_compute!(false)): ",
                                         _short(join(_run_label.(s.missing_runs), "; "), 300))
@@ -1315,7 +1333,9 @@ _press!(name::Symbol) = (manager.widgets[_STUDIO_BUTTONS[name][1]].clicks[] += 1
     studio_options([scope]) -> Dict
 
 The options of the look (the *UI* tab), by scope: `:plot_style` (colours, colormap, line width, levels, …),
-`:labels` (title and axis labels), `:axis_general` (font sizes), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
+`:labels` (title and axis labels; a label enclosed in dollar signs, `"\$\\delta\$"` or `L"\\delta"`, is drawn as math),
+`:axis_general` (font sizes, and `font`: the font of all text of the plots, `"default"`, the exact name of an
+installed font such as `"Liberation Serif"`, or the path of a font file; an unknown one is refused), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
 plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, limits, ticks, …), `:hud` and
 `:outliers_extrema`. `:y_axis_1d` also has `transform`, the display transform of the 1D curves (`:none`, `:abs`,
 `:change`, `:relative_change`, `:abs_relative_change`, `:diff`, `:ratio_to`; see `PDEStudio.CURVE_TRANSFORMS`), and
@@ -1731,6 +1751,7 @@ function _draw_insets!(plot_layout, axes)
         ia = Axis(plot_layout[r, c]; width = Relative(s.size), height = Relative(s.size), halign = ha, valign = va,
                   tellwidth = false, tellheight = false, backgroundcolor = :white,
                   xticklabelsize = 0.75 * ax.xticklabelsize[], yticklabelsize = 0.75 * ax.yticklabelsize[],
+                  xticklabelfont = ax.xticklabelfont[], yticklabelfont = ax.yticklabelfont[],
                   xscale = ax.xscale[], yscale = ax.yscale[], alignmode = Mixed(left = 12, right = 12, top = 12, bottom = 12))
         ax.xscale[] === log10 || (ia.xticks = WilkinsonTicks(3, k_min = 2))   # (a small axis: few ticks)
         ax.yscale[] === log10 || (ia.yticks = WilkinsonTicks(3, k_min = 2))

@@ -28,6 +28,23 @@ With a visible window (GLMakie, or WGLMakie in a browser) the same functions wor
 snapshots itself; without a display, and in a browser, CairoMakie renders them. CairoMakie can't draw volumes: a
 snapshot of a volume plot then shows the empty axes, and the status line says so.
 
+## Stored runs
+
+Runs in the store can be opened without the solver or the configuration that made them: they become one
+configuration, one method per file, with computing off (see [File Operations](file_ops.md), *Opening Stored Runs*):
+
+```julia
+set_save_path!("results")
+files = find_sim_data(Dict(:sim_func_name => :cad_solver); verbose = false)
+launch_plotter(files; labels = ["cons", "ghost", "gas"], style = :lines)    # a new window
+set_sim_config!(files[1:2]); studio_press!(:run)                           # in the open one (Load does both)
+studio_state().opened_files                                                # the files, in the order of the methods
+set_sim_config!("two_runs.csv"); studio_press!(:run)                       # an export of them: rebuilt from the store
+```
+
+Files outside the data folder of the save path are refused with an `ArgumentError` that says what to do; nothing is
+copied. `describe_studio` lists the opened runs; `set_compute!(true)` returns `false` while they are shown.
+
 ## Reading what is shown
 
 [`describe_studio`](@ref) prints a summary meant to be read by a person or an agent:

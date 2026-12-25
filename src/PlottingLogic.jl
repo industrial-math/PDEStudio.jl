@@ -729,12 +729,13 @@ function _initialize_render_layout!(plot_layout::GridLayout, ::Val{T}) where T
     axes = []
     for i in 1:num_plots
         r, c_idx = layout_dict[:Plots][i]
-        ax = is_3d_axis ? Axis3(plot_layout[r, c_idx], perspectiveness=0.5) : Axis(plot_layout[r, c_idx])
+        # (created with the fonts of the look: a font attribute of Makie can't change its type later, see `_resolve_font`)
+        ax = is_3d_axis ? Axis3(plot_layout[r, c_idx]; perspectiveness = 0.5, _axis_font_kwargs(true)...) :
+                          Axis(plot_layout[r, c_idx]; _axis_font_kwargs()...)
         push!(axes, ax)
     end
     
-    p_w = w[:plot_width].selection[]
-    p_h = w[:plot_height].selection[]
+    p_w, p_h = _plot_size()   # (the window's Plot Width and Height, or the export's `axis_size`)
     for i in 1:plot_layout.size[1]; rowsize!(plot_layout, i, Auto()); end
     for i in 1:plot_layout.size[2]; colsize!(plot_layout, i, Auto()); end
     

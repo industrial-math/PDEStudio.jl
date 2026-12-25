@@ -30,6 +30,26 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   `csv_y`, `csv_errors`, `csv_group`, the columns **Load** or a drop reads from a CSV with a header. All of it is
   saved in the look (new keys of the UI scope `series`; files written before load unchanged), so an exported state
   CSV dropped into the studio draws the series again, error bars included.
+- **Font of the plots:** the look option `axis_general.font` (`"default"`, the exact name of an installed font such as
+  `"Liberation Serif"`, or the path of a font file) sets the font of all text of the plots (labels, ticks, title,
+  legend, colourbar, insets) in the window and in exports, and is stored in exports and look presets. A font that is
+  not installed is refused with a message naming the closest one, also from a CSV (a warning); it is never replaced
+  by another font.
+- **Axis size in cm for exports:** the export option `axis_size` and `studio_export(name; axis_size = (8.5, 6.0, :cm))`
+  draw each axis (the plot area) of the export at a physical size (`:cm`, `:mm`, `:in`, `:pt`, `:px`; `(width, unit)`
+  keeps the window's ratio). The units are documented: 1 unit = 1/96 inch, 0.75 pt in PDF/SVG/EPS, `dpi / 96` pixels
+  in PNG/JPEG. *Plot Width* and *Plot Height* of the window are unchanged.
+- **Open stored runs** (needs the PDEStudioCore release with `config_from_files`, after 0.12.3):
+  `launch_plotter(files; labels, style)` and `set_sim_config!(files; labels)` bind one configuration built from run
+  files of the store, one method per file (`labels`, default `run_1`, `run_2`, …), with computing off while they are
+  shown (nothing is written into the run files; the compute setting from before comes back with the next
+  configuration). In the window: **Load** of `.jld2` files (paths or names in the store, several separated by `;`),
+  *Browse…*, drag and drop, and browser uploads of runs the store holds. Files outside the data folder of the save path
+  are refused with PDEStudioCore's remedy in the status line, never copied. `set_sim_config!("x.jld2")` opens one run.
+  Exports of such a studio record the files and labels (new rows `Metadata, General, opened_files` and
+  `opened_labels`): the CSV, alone or dropped together with the run files, rebuilds the configuration from the files
+  in the store with the exported view. `studio_state()` has the field `opened_files`, `describe_studio` lists them.
+  With an older PDEStudioCore PDEStudio still loads, and these functions say that a newer one is needed.
 
 ### Fixed
 
@@ -37,6 +57,9 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   legend texts and the axis frame): an External Series of width 0 draws its markers only, whatever its line style,
   and has no line in the legend; dashed method lines of width 0 are drawn solid (invisible), also when the width is
   changed live.
+- **LaTeX labels through the CSV:** a label of *Labels → Plot* enclosed in dollar signs (`$\delta$`, as an export CSV or
+  look preset stores `L"\delta"`, or typed into the text box) is drawn as math; after loading a CSV it was drawn as
+  text with its dollar signs. Labels with dollar signs inside a text stay text.
 
 ## 0.9.4 - 2026-12-09
 

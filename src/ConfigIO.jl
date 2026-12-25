@@ -511,7 +511,9 @@ export (`_record_extras!`). A dry run that records the missing runs (`manager.mi
 `set_compute!(false)`.
 """
 function _run_simulations(config::SimulationConfig; kwargs...)
-    compute = _COMPUTE[]   # (`set_compute!(false)`: a dry run, the missing runs are listed)
+    # (`set_compute!(false)`: a dry run, the missing runs are listed; stored runs opened as the configuration are never
+    # computed: nothing is written into their files)
+    compute = _COMPUTE[] && isempty(manager.opened_files)
     within = _blueprint_within(config)
     isnothing(within) || _check_blueprint(manager.blueprint)
     _record_extras!(config, include_sources(config.sources; within = within))
@@ -530,8 +532,20 @@ and [`describe_studio`](@ref) list them. For expensive data (GPU runs, a copy of
 a wrong save path, loading a configuration file would otherwise start the simulations. Statistics and post-processing
 are not computed either: the plots show what the data files hold. Stays set for the session; returns the setting.
 `launch_plotter(config; compute = false)` sets it, too.
+
+While the studio shows stored runs opened from their files (`launch_plotter(files)`, `set_sim_config!(files)`, Load
+of `.jld2` files) computing is off and stays off: `set_compute!(true)` then only sets what the next configuration gets
+(and returns `false`).
 """
 function set_compute!(on::Bool = true)
+    if on && !isempty(manager.opened_files)   # (stored runs are never computed: see `_enter_opened!`)
+        manager.compute_before = true
+        _sync_data_buttons!()
+        haskey(manager.widgets, :status) &&
+            _status!("Computing stays off while the studio shows stored runs (opened run files); the next " *
+                     "configuration gets it on.", :warn)
+        return false
+    end
     changed = _COMPUTE[] != on
     _COMPUTE[] = on
     _sync_data_buttons!()
@@ -790,6 +804,12 @@ end
 # blueprint is checked and run (if the file names one), and the file's rows are applied to the configuration it builds
 # (`csv_to_simulation_config`); a file without simulation rows is the blueprint's configuration as it is.
 function _csv_config(parsed::Dict, raw, filepath::AbstractString)
+    # (an export of stored runs: the configuration is built from the run files it names that are in the store)
+    opened = _csv_opened_runs(parsed)
+    if !isnothing(opened)
+        _note_missing_statistics!(parsed, filepath)
+        return _csv_runs_config(opened, parsed, filepath), nothing, String[]
+    end
     blueprint = _blueprint(parsed, raw, filepath)
     base, included = isnothing(blueprint) ? (nothing, String[]) : _build_blueprint(blueprint, basename(filepath))
     _note_missing_statistics!(parsed, filepath)   # (after the blueprint, which may register them)
@@ -1369,7 +1389,8 @@ elsewhere; a source that is missing fails the export. A function that builds the
 registered statistics are recorded (`Metadata, General, statistics`), and so is code the export can't run again
 (`code_outside_sources`: solvers, reference, post-processor or statistics defined outside the sources and packages),
 the save path and the data files of the runs (`save_path`, `run_files`: loading the export elsewhere names those
-missing there).
+missing there). A studio of stored runs opened from their files also records those files and the methods' names
+(`opened_files`, `opened_labels`): loading the export rebuilds the configuration from them.
 
 Returns `true` on a successful write.
 """
@@ -1442,6 +1463,12 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
                 @warn "Exporting $(basename(csv_filename)): the configuration can't run ($refused); the CSV can't be " *
                       "run again either."
             isempty(run_files) || add_row!(rows, "Metadata", "General", "run_files", run_files)
+            # (stored runs opened as the configuration: a load rebuilds it from these files, `_csv_runs_config`)
+            if !isempty(manager.opened_files)
+                add_row!(rows, "Metadata", "General", "opened_files", String[basename(f) for f in manager.opened_files])
+                isempty(manager.opened_labels) ||
+                    add_row!(rows, "Metadata", "General", "opened_labels", String[string(l) for l in manager.opened_labels])
+            end
         end
 
         # --- 2. Git (Scope = Repo Name) & Julia (Scope = Main Project or Local Sub-Package) ---

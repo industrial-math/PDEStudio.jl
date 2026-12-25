@@ -36,6 +36,20 @@ the file's choices.
 
 If the file needs more parameter sliders or other physical dimensions than the open window has, the buttons turn **orange**: the configuration is staged, and the next click on *Run Simulation* rebuilds the whole window with the new limits, applies the file and runs it. (Save your current look as a preset first if you want to keep it.) Without an open window, the limits are applied directly.
 
+### 🗄️ Opening Stored Runs
+
+Runs already in the store (`<save path>/data/<hash>.jld2`, e.g. computed on a cluster with a solver this session doesn't have) can be looked at without the code or configuration that made them. **Load** one or several run files (`.jld2`): type their paths, or their names in the data folder of the save path, into the **Name / path** box separated by `;` (`3f2a….jld2; 9c01….jld2`), choose one with **Browse…**, or drop them onto the window together. They become **one configuration** (PDEStudioCore's `config_from_files`): one method per file, named `run_1`, `run_2`, … in the order given; the parameters all files share are shared, everything else (also a parameter that differs between them, e.g. a resolution) belongs to the file's method, so the runs are compared as methods and have no slider of their own. One file is the configuration without methods. The sliders and menus come from the data as for any configuration, and the runs are shown at once.
+
+**Computing is off** for them (*Compute: off*; `set_compute!(false)`): *Run Simulation* only loads what is stored and nothing is written into the run files, also with statistics registered that the files don't hold (the field menu offers the statistics the files have). Switching computing on while they are shown only takes effect for the next configuration, which gets the setting from before the runs were opened.
+
+Only runs of the store are opened. A file outside the data folder of the save path, under another name than its hash, of another file format or a symbolic link is refused, and the status line says what to do: set the save path to its store (`set_save_path!`) or bring it in with `import_sim_data`. Files are never copied into the store on their own. In a browser (WGLMakie) an uploaded run is not stored either: it opens if the store holds the same file (same name and content), otherwise the status line says what to do on the computer running Julia.
+
+From code: `launch_plotter(files; labels = ["cons", "gas"], style = :lines)` opens a window with them, `set_sim_config!(files; labels)` binds them in an open one (then *Run Simulation*, `studio_press!(:run)`), `set_sim_config!("3f2a….jld2")` opens a single run; `labels` names the methods (one per file).
+
+**Exports of such a studio** record the run files and the methods' names (`Metadata, General, opened_files` and `opened_labels`). Loading the CSV rebuilds the configuration from those run files that are in the data folder of the current save path, with the exported view (active methods and their order, axes, sliders, look); runs that are missing there are left out and the status line names them, and with none of them there the load is refused with the remedy. Drop the CSV together with its run files (or `set_sim_config!([csv; files])`) to reproduce the figure: the run files are checked to be runs of the store, and the CSV opens them. These exports name no blueprint, so they run no code.
+
+Opening stored runs needs a PDEStudioCore with `config_from_files` (the release after 0.12.3); with an older one these functions and the Load of `.jld2` files say so.
+
 ### 🧩 Blueprints and Realizations
 
 A configuration has two parts. Its **blueprint** is the code that builds it: the configuration file with the files
@@ -196,6 +210,33 @@ By default, **Export** saves the figure in every format listed in the export set
 *   **Static formats** (`png`, `jpg`, `jpeg`, `pdf`, `svg`, `eps`): `my_figure.svg` exports exactly that one file.
 *   **Animations** (`mp4`, `webm`, `mkv`, `gif`): select a variable in the **Anim Target** dropdown (e.g. `t`), type `my_video.mp4` and click Export. The studio locks the camera and records the target's whole slider range (duration and frame rate: `animation_time` and `animation_FPS` in *Files → Settings ›*).
 *   **Anything else** is part of the name: `run_dt0.5` exports `run_dt0.5.png` (and the other listed formats).
+
+**Physical size: the axis in cm.** To reproduce a figure of a journal column, set the size of the axis (the plot area of
+each subplot, without its tick labels, axis labels, legend and colourbar) in the export option `axis_size`
+(*Files → Settings ›*) or for one export:
+
+```julia
+studio_export("column"; formats = [:pdf, :png], axis_size = (8.5, 6.0, :cm))   # each axis 8.5 cm × 6 cm
+studio_export("column"; formats = [:pdf], axis_size = (85, :mm))               # the width; the height keeps the window's ratio
+```
+
+`axis_size` is `[]` (the default: the window's *Plot Width* and *Plot Height*), `(width, height, unit)` or
+`(width, unit)`, with the units `:cm`, `:mm`, `:in`, `:pt` and `:px`. The window keeps its size; the export lays the
+figure out again around axes of that size, and the status line names it (`axis 8.50 × 6.00 cm`). The state CSV of the
+export stores the option, so loading it reproduces the figure. The page grows by the labels, the legend and the
+colourbar around the axes.
+
+The units are fixed, so sizes can be planned:
+
+| | |
+| :--- | :--- |
+| Makie's unit | 1/96 inch: a *px* of the window, of *Plot Width* and of font sizes, line widths and marker sizes |
+| PDF, SVG, EPS | 1 unit = 0.75 pt (CairoMakie's `pt_per_unit`); the page is the figure, in whole points |
+| PNG, JPEG, animations | 1 unit = `dpi / 96` pixels (export option `dpi`, 300 by default) |
+
+Font sizes, line widths and marker sizes are not scaled with the axis: a font size of 12 is 9 pt in a PDF (and
+12 / 96 inch in a PNG at any dpi), a line width of 1.33 is 1 pt. For 8 pt text in an 8.5 cm column, set the sizes of
+*Axis General* to about 10.7. The font is the look option `font` (see [Editors](editors.md)).
 
 > **Note:** All exports are pristine. The studio renders a fresh copy of the plot for the export, so UI artifacts (slider handles, unapplied states) never appear in your files.
 
