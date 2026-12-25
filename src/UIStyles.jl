@@ -4,7 +4,8 @@
 
 const LEGEND_SUPPORTED_PLOTS = (:lines_1d, :scatter_colors, :scatter_lines, :contour_colors, :contour_surface)
 const COLORBAR_SUPPORTED_PLOTS = (:heatmap_flat, :scatter_1d, :scatter_2d, :scatter_surface, :contour_f, :contour_3d, :scatter_3d, :heatmap_surface, :volume_3d, :contour_cmap, :lines_2d, :lines_3d)
-const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data, :markers, :labels, :transform, :transform_reference, :font, :symlog, :linthresh, :log_floor)
+const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data, :markers, :labels, :transform, :transform_reference,
+                         :font, :marker_unit, :categorical, :clip_axis, :clip_value, :clip_side, :clip_thickness, :symlog, :linthresh, :log_floor)
 const LAYOUT_OPTIONS = (:plot_style, :compare_target, :compare_columns, :compare_values, :compare_link, :line_target, :line_values, :legend_base, :legend_add, :plot_width, :plot_height)
 const PLOT_AXIS_OPTIONS = (:x_axis, :y_axis, :z_axis, :u_axis, :component)
 const EXPLORATION_OPTIONS = (:anim_target, :component)
@@ -76,6 +77,8 @@ end
 Names values of a swept parameter: `set_value_label!(:Grid_randomness_factor, (0.0,) => "lattice", (0.2,) => "jittered")`.
 Titles, compared subplots, the lines of *Lines* and the slider label show the name instead of `parameter = value`.
 For a joint sweep (`joint_sweep`) name its tuples: `set_value_label!(Symbol("IC_type&IC_cell"), ("sharp", 0.1) => "sharp")`.
+The values of a field drawn with categorical colours (`studio_option!(:plot_style, :categorical, true)`) are named the
+same way: `set_value_label!(:tags, 1 => "inlet", 2 => "wall")` names the legend entries.
 Without values it removes the names of `param`. Like [`set_label!`](@ref), names only change what is shown (exports
 keep them, as `Scene, Value_Labels`); returns the names of `param`.
 """
@@ -208,9 +211,10 @@ const STYLE_DEPENDENCIES = Dict{Symbol, Vector{Symbol}}(
     :lines_2d         => [:color_map, :color_range, :line_width, :line_direction, :method_index],
     :lines_3d         => [:color_map, :color_range, :line_width, :line_direction, :method_index],
     
-    :scatter_2d       => [:color_map, :color_range, :markers, :marker_size, :method_index],
-    :scatter_surface  => [:color_map, :color_range, :markers, :marker_size, :method_index],
-    :scatter_3d       => [:color_map, :color_range, :markers, :marker_size, :method_index],
+    :scatter_2d       => [:color_map, :color_range, :markers, :marker_size, :marker_unit, :categorical, :method_index],
+    :scatter_surface  => [:color_map, :color_range, :markers, :marker_size, :marker_unit, :categorical, :method_index],
+    :scatter_3d       => [:color_map, :color_range, :markers, :marker_size, :marker_unit, :categorical, :method_index,
+                          :clip_axis, :clip_value, :clip_side, :clip_thickness],
     
     :contour_colors          => [:colors, :color_range, :levels, :line_width, :labels],
     :contour_cmap     => [:color_map, :color_range, :levels, :line_width, :labels, :method_index],
@@ -380,6 +384,15 @@ function create_master_ui_dict()
         :line_styles     => [:solid, :dash, :dot, (:dash, :dense), (:dot, :dense)],
         :markers         => [:circle, :rect, :utriangle, :dtriangle, :cross],
         :marker_size     => 8.0,
+        # the particle pictures of the 2D and 3D scatter styles (see "Particle pictures" in PlottingUtils.jl):
+        # `marker_size` in pixels (`:px`) or in particle spacings (`:spacing`), one colour and a legend entry per
+        # value of the field (`categorical`), and the clip of the 3D particles (`clip_axis` `:none`: off)
+        :marker_unit     => :px,
+        :categorical     => false,
+        :clip_axis       => :none,
+        :clip_value      => 0.0,
+        :clip_side       => :below,
+        :clip_thickness  => 0.0,
         :levels          => 15,
         :method_index    => 1,
         :dashed_lines    => false,

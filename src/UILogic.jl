@@ -1425,6 +1425,12 @@ function _invalid_ui_reason(key::Symbol, val)
                                all(v -> v isa Real && isfinite(v), val) && val[1] < val[2]))) &&
         return "colour range: [] (automatic) or [lo, hi] with lo < hi"
     key === :levels && !(val isa Integer && val >= 2) && return "number of contour levels (an integer ≥ 2)"
+    key === :marker_unit && !(val in (:px, :spacing)) && return "marker unit: :px (pixels) or :spacing (particle spacings)"
+    key === :clip_axis && !(val isa Symbol) && return "clip axis: :none or a dimension of the particles (e.g. :x, :y, :z)"
+    key === :clip_side && !(val in (:below, :above)) && return "clip side: :below or :above (the particles kept)"
+    key === :clip_value && !(val isa Real && !(val isa Bool) && isfinite(val)) && return "clip position (a number)"
+    key === :clip_thickness && !(val isa Real && !(val isa Bool) && isfinite(val) && val >= 0) &&
+        return "slab thickness (a number ≥ 0; 0: a plane, the side is kept)"
     key in (:x_lims, :y_lims) && !(val isa Union{AbstractVector, Tuple} && (isempty(val) || (length(val) == 2 &&
                                    all(v -> v isa Real && isfinite(v), val) && val[1] < val[2]))) &&
         return "range of the inset: [] (none) or [lo, hi] with lo < hi"

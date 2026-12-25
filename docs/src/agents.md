@@ -211,6 +211,13 @@ studio_option!(:y_axis_1d, :log_scale, true)
 studio_option!(:labels, :title, "Heat equation")
 ```
 
+Particle pictures (see *Particle Pictures* on the [Scatter](render/scatter.md) page): markers in particle spacings
+(`studio_option!(:plot_style, :marker_unit, :spacing)` with a `marker_size` of about 1), one colour and a legend entry
+per value of a field such as `tags` (`studio_option!(:plot_style, :categorical, true)`, names by
+`set_value_label!(:tags, 1 => "inlet")`, listed by [`studio_categories`](@ref)), and the clip of a 3D particle plot
+([`studio_clip!`](@ref)`(:y, 0.0; side = :above)`, `thickness` for a slab, [`studio_clear_clip!`](@ref)); `studio_data`
+then returns the particles drawn and `describe_studio` names the categories and the clip.
+
 On a log-scaled axis, values of a line or scatter plot that aren't positive (an error that is exactly 0 at t = 0) are
 left out of the drawing; the axis stays logarithmic. A log-scaled x axis over a swept parameter (a convergence plot over
 `N`) has its ticks at the swept values (20, 40, 80, …; every second or third one if the labels don't fit), other log

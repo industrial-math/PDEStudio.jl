@@ -30,6 +30,17 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 - **Why a registered statistic is not offered:** `describe_studio`, `studio_controls` and the error of
   `studio_set!(:u_axis => :mass_error)` say that statistics comparing with a reference (`mass_error`, `relative_mass`,
   the errors) need a configuration with a reference, and that statistics of the data alone are computed by a run.
+- **Particle pictures** (options of the 2D and 3D scatter styles in `plot_style`, on the style's page of the UI tab and
+  saved with the look; a look written before them loads with their defaults):
+  - `marker_unit = :spacing` draws `marker_size` in units of the particle spacing of the drawn run (`domain.spacing`)
+    in data space, so a cloud covers the same part of the plot at every export size (`:px`, pixels, stays the default).
+  - `categorical = true` gives each distinct value of the shown field (e.g. `tags`) its own colour and a legend entry,
+    named by `set_value_label!(field, value => name)`, in place of the colorbar; at most `MAX_CATEGORIES` (20) values,
+    more are drawn with the colormap and `studio_option!` refuses the option. `studio_categories(plot)` lists them.
+  - The clip of 3D particle plots: `studio_clip!(axis, value; side = :below | :above, thickness)` draws the particles
+    on one side of a plane or within a slab, `studio_clear_clip!()` removes it (options `clip_axis`, `clip_value`,
+    `clip_side`, `clip_thickness`). The axis box keeps the extent of all particles; `studio_data` returns the particles
+    drawn. `describe_studio` names the categories and the clip.
 - **Colourbar gap:** the option `axis_general.colorbar_gap` (UI tab *Axis General*, `studio_option!`, stored in the
   state CSV) sets the space between a plot and its colourbar in px (default 16; negative values move the colourbar
   closer). For 3D plots it is measured from the box the axis is fitted into: Makie's empty 30 px label margin on the
