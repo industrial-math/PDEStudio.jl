@@ -1108,7 +1108,8 @@ end
 function _export_csv!(base_name::AbstractString, dir::AbstractString, metadata::Dict)
     save_params_to_csv(base_name, dir, metadata) && (push!(manager.last_export, _LAST_STATE_FILE[]); return true)
     written = join(basename.(manager.last_export), ", ")
-    manager.export_error = "Export incomplete: $written written, but its state file (the configuration) was not: " *
+    manager.export_error = "Export incomplete: $written written, but its state file ($(uppercase(string(_default_state_format()))): " *
+                           "the configuration) was not: " *
                            _LAST_CSV_ERROR[]
     _report(:error, manager.export_error)
     return false
