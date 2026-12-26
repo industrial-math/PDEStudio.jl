@@ -5472,7 +5472,7 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
             click_button!(:export_button)
             toml = joinpath(root, "win.toml")
             @test isfile(joinpath(root, "win.png")) && isfile(toml) && !isfile(joinpath(root, "win.csv"))
-            @test PDEStudio._is_state_file(toml)
+            @test PDEStudio.TOML.parsefile(toml)["meta"]["format"] == "pdestudio-state"
 
             # 2. Load (the path in the box) and Run Simulation: the TOML's configuration
             set_sim_config!(mkconfig(33))
@@ -9219,8 +9219,8 @@ ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence,
             e = err(() -> set_sim_config!(file(name, fig_text)))
             @test e isa ArgumentError && occursin("is a figure manifest", msg(e)) && occursin("render_figure", msg(e))
         end
-        @test P._is_figure_manifest(joinpath(tmp, "page.toml")) && !P._is_state_file(joinpath(tmp, "page.toml"))
-        @test P._is_state_file(joinpath(tmp, "hand.toml")) && P._is_state_file(old_csv)
+        @test P._is_figure_manifest(joinpath(tmp, "page.toml"))
+        @test !P._is_figure_manifest(joinpath(tmp, "hand.toml")) && !P._is_figure_manifest(old_csv)
         w = file("warn.toml", meta * "[scene.plot]\nx_axis = \"x\"\n\n[foo.bar]\nk = 1\n\n[ui]\ntitle = \"x\"\n\n[ui.labels]\ntitle = \"ok\"\n")
         @test_logs (:warn, r"outside a scope table") (:warn, r"Unknown scope 'plot'") (:warn, r"Unknown CSV category 'foo'") match_mode = :any P.load_and_apply_csv!(w)
         @test P.manager.ui[:labels][:title] == "ok"
@@ -9601,6 +9601,195 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
             @test same_parsed(pb, pf) || (basename(f), diff_parsed(pb, pf))
             @test read(twice) == read(once) || basename(f)
         end
+    end
+    fresh_studio!()
+end
+
+# Hand-edited state TOML files (plan 2026-12-26 §4 "Strictness", §5 W3): what a hand edit gets, with the exact message
+# where it is refused, and the converter's check of the file it writes.
+ingroup("agent") && @testset "TOML hand-edited files: exact messages, converter check (headless)" begin
+    fresh_studio!()
+    P = PDEStudio
+    tmp = mktempdir()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    msg(f) = try quiet(f); "no error" catch e; e isa ArgumentError ? e.msg : sprint(showerror, e) end
+    meta = "[meta]\nformat = \"pdestudio-state\"\nversion = 1\n"
+    file(name, text) = (f = joinpath(tmp, name); write(f, meta * text); f)
+    shared(f) = first(P._read_state(f))["Simulation"]["Shared"]
+
+    @testset "the example of the docs (File Operations, Values) reads as its comments say" begin
+        doc = read(joinpath(pkgdir(PDEStudio), "docs", "src", "file_ops.md"), String)
+        i = findfirst("**Values.**", doc)
+        example = match(r"```toml\n(.*?)```"s, doc, last(i)).captures[1]
+        @test occursin("[types.simulation.Shared]", example)
+        p = first(P._read_state(file("doc.toml", example)))
+        @test p["Scene"]["Labels"]["N"] == 24 && last(P._read_state(joinpath(tmp, "doc.toml")))["Scene"]["Labels"]["N"] == "24"
+        @test p["Scene"]["Value_Labels"]["N"] == Dict{Any, String}(24 => "coarse", 48 => "fine")
+        @test p["UI"]["plot_style"]["color_map"] === :viridis && p["UI"]["plot_style"]["colors"] == Any[(:black, 0.8), :blue]
+        @test p["UI"]["y_axis_1d"]["lims"] == Any[0.5, 2.0] && p["UI"]["y_axis_1d"]["lims"] isa Vector{Any}
+        sh = p["Simulation"]["Shared"]
+        @test sh["N"] === 24 && sh["cfl"] === 0.1f0 && sh["limiter"] === :minmod && sh["stencil"] === (1, 2.5)
+        @test sh["tags"] == Symbol[] && sh["tags"] isa Vector{Symbol} && sh["ratio"] === 1//2
+        @test p["Simulation"]["Sweep"]["scheme"] == [:upwind, :lf] && p["Simulation"]["Sweep"]["scheme"] isa Vector{Symbol}
+        # (and the studio writes it back as it is, but for the header and the order of the tables)
+        rows = P._entries_to_rows(P._state_entries(joinpath(tmp, "doc.toml")))
+        again = P.TOML.parsefile(P._write_rows(joinpath(tmp, "doc_again.toml"), rows))
+        @test delete!(again, "meta") == delete!(P.TOML.parsefile(joinpath(tmp, "doc.toml")), "meta")
+    end
+
+    @testset "[types]: dangling, renamed, unknown, misplaced entries and values that don't fit" begin
+        f = file("dangling.toml", "[simulation.Shared]\ncfl = 0.5\n[types.simulation.Shared]\nCFL = \"Float32\"\n")
+        @test msg(() -> P._read_state(f)) == "dangling.toml: [types.simulation.Shared] CFL names no value (there is no " *
+                                             "CFL in [simulation.Shared]): remove the entry, or rename it with its value"
+        @test msg(() -> set_sim_config!(f)) == msg(() -> P._read_state(f))   # (the loader's message is the same)
+        f = file("fast.toml", "[simulation.Shared]\ncfl = \"fast\"\n[types.simulation.Shared]\ncfl = \"Float32\"\n")
+        @test msg(() -> P._read_state(f)) == "fast.toml: [simulation.Shared] cfl: \"fast\" doesn't fit the type Float32"
+        f = file("half.toml", "[simulation.Shared]\nN = 1.5\n[types.simulation.Shared]\nN = \"Int64\"\n")
+        @test msg(() -> P._read_state(f)) == "half.toml: [simulation.Shared] N: 1.5 doesn't fit the type Int64"
+        f = file("pairs.toml", "[scene.Value_Labels]\nN = [[24, \"coarse\"], [48]]\n")
+        @test msg(() -> P._read_state(f)) ==
+              "pairs.toml: [scene.Value_Labels] N: Any[Any[24, \"coarse\"], [48]] doesn't fit the type Dict{Any, String}"
+        hint = "(e.g. \"Float32\", \"Symbol\", \"Vector{Symbol}\", \"Tuple{Int64, Float64}\")"
+        f = file("f33.toml", "[simulation.Shared]\ncfl = 0.5\n[types.simulation.Shared]\ncfl = \"Float33\"\n")
+        @test msg(() -> P._read_state(f)) == "f33.toml: [simulation.Shared] cfl: its [types] entry \"Float33\" is no " *
+                                             "type name this reads $hint"
+        # (a type name is parsed, never run)
+        victim = joinpath(tmp, "victim.txt"); write(victim, "x")
+        f = file("code.toml", "[simulation.Shared]\ncfl = 0.5\n[types.simulation.Shared]\n" *
+                              "cfl = 'rm($(repr(victim)))'\n")
+        @test startswith(msg(() -> P._read_state(f)), "code.toml: [simulation.Shared] cfl: its [types] entry ") &&
+              isfile(victim)
+        f = file("num.toml", "[simulation.Shared]\ncfl = 0.5\n[types.simulation.Shared]\ncfl = 32\n")
+        @test msg(() -> P._read_state(f)) ==
+              "num.toml: [simulation.Shared] cfl: its [types] entry must be a type name in quotes, e.g. \"Float32\""
+        f = file("textrow.toml", "[scene.Labels]\nN = \"24\"\n[types.scene.Labels]\nN = \"Int64\"\n")
+        @test msg(() -> P._read_state(f)) == "textrow.toml: [scene.Labels] N: this row is text; remove its [types] entry"
+        f = file("lit.toml", "[simulation.Shared]\nr = { julia = \"1//2\" }\n[types.simulation.Shared]\nr = \"Rational{Int64}\"\n")
+        @test msg(() -> P._read_state(f)) ==
+              "lit.toml: [simulation.Shared] r: a literal { julia = … } names its own type; remove its [types] entry"
+        # the commonest hand edit: an integer where the type is a float
+        f = file("int.toml", "[simulation.Shared]\ncfl = 1\n[types.simulation.Shared]\ncfl = \"Float32\"\n")
+        @test shared(f)["cfl"] === 1.0f0
+        # an entry that disagrees with the option's default wins
+        f = file("ui.toml", "[ui.export]\nanimation_FPS = 12\n[types.ui.export]\nanimation_FPS = \"Float64\"\n")
+        @test first(P._read_state(f))["UI"]["export"]["animation_FPS"] === 12.0
+    end
+
+    @testset "an export edited by hand: a key renamed, the [types] table deleted, a type added" begin
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        set_figure_path!(mktempdir())
+        cfg = SimulationConfig(create_param_dict(:N => 24, :cfl => 0.5f0, :limiter => :minmod,
+                                                 :sim_func_name => :advection_solver_1d),
+                               create_method_dict(:upwind => create_param_dict(:scheme => "upwind"),
+                                                  :lf => create_param_dict(:scheme => "lax_friedrichs")),
+                               [:upwind, :lf]; reference = :exact_advection_factory)
+        launch_plotter(cfg); studio_press!(:run)
+        t = studio_export("hand"; formats = [:png])[2]
+        reset_plotter!()
+        text = read(t, String)
+        @test occursin("\n[types.simulation.Shared]\ncfl = \"Float32\"\nlimiter = \"Symbol\"\n", text)
+        # the key renamed in its table only: the old [types] entry is dangling
+        renamed = joinpath(tmp, "renamed.toml")
+        write(renamed, replace(text, "\nlimiter = \"minmod\"\n" => "\nslope_limiter = \"minmod\"\n"))
+        @test msg(() -> set_sim_config!(renamed)) ==
+              "renamed.toml: [types.simulation.Shared] limiter names no value (there is no limiter in " *
+              "[simulation.Shared]): remove the entry, or rename it with its value"
+        # renamed with its entry: loads under the new name
+        write(renamed, replace(text, "\nlimiter = \"minmod\"\n" => "\nslope_limiter = \"minmod\"\n",
+                               "\nlimiter = \"Symbol\"\n" => "\nslope_limiter = \"Symbol\"\n"))
+        @test shared(renamed)["slope_limiter"] === :minmod && !haskey(shared(renamed), "limiter")
+        # [types] deleted: the file loads; what only the table said is TOML's own type (docs: a Symbol becomes text,
+        # a Float32 a Float64)
+        untyped = joinpath(tmp, "untyped.toml")
+        write(untyped, first(split(text, "\n[types.")))
+        @test shared(untyped)["limiter"] == "minmod" && shared(untyped)["cfl"] === 0.5
+        quiet(() -> set_sim_config!(untyped))
+        @test P.manager.active_config.shared[:limiter] == "minmod" && P.manager.active_config.shared[:cfl] === 0.5
+        # a hand-written simulation string without [types] stays text, also when it looks like a literal
+        f = file("strings.toml", "[simulation.Shared]\nlimiter = \"minmod\"\nfoo = \"1e3\"\nbar = \":sym\"\n")
+        @test shared(f)["limiter"] === "minmod" && shared(f)["foo"] === "1e3" && shared(f)["bar"] === ":sym"
+        # a type added by hand
+        f = file("typed.toml", "[simulation.Shared]\nscheme = [\"upwind\", \"lf\"]\nstencil = [1, 2.5]\n" *
+                               "[types.simulation.Shared]\nscheme = \"Vector{Symbol}\"\nstencil = \"Tuple{Int64, Float64}\"\n")
+        @test shared(f)["scheme"] == [:upwind, :lf] && shared(f)["scheme"] isa Vector{Symbol}
+        @test shared(f)["stencil"] === (1, 2.5)
+        reset_plotter!()
+    end
+
+    @testset "old tags { symbol }, { tuple }: re-export" begin
+        dev = "is a form of a development version of this format: re-export the file, or convert it to CSV with " *
+              "that version"
+        f = file("oldsym.toml", "[ui.y_axis_1d]\nlog_floor = { symbol = \"x\" }\n")
+        @test msg(() -> P._read_state(f)) == "oldsym.toml: [ui.y_axis_1d] log_floor: { symbol = … } $dev"
+        @test msg(() -> set_sim_config!(f)) == msg(() -> P._read_state(f))
+        f = file("oldsim.toml", "[simulation.Shared]\nlimiter = { symbol = \"minmod\" }\n")
+        @test msg(() -> P._read_state(f)) == "oldsim.toml: [simulation.Shared] limiter: { symbol = … } $dev"
+        f = file("oldtuple.toml", "[scene.Camera]\nlims = { tuple = [1, 2.5] }\n")
+        @test msg(() -> P._read_state(f)) == "oldtuple.toml: [scene.Camera] lims: { tuple = … } $dev"
+        f = file("oldsweep.toml", "[simulation.Sweep]\nscheme = [{ symbol = \"a\" }, { symbol = \"b\" }]\n")
+        @test msg(() -> P._read_state(f)) == "oldsweep.toml: [simulation.Sweep] scheme: { symbol = … } $dev"
+        # a dictionary parameter that happens to have the one key `symbol` is written with its type and reads back
+        rows = P._CSVRows()
+        P._add_param_row!(rows, "Simulation", "Shared", "d", Dict{String, Any}("symbol" => "x"))
+        t = P._write_rows(joinpath(tmp, "realdict.toml"), rows)
+        @test P.TOML.parsefile(t)["types"]["simulation"]["Shared"]["d"] == "Dict{String, Any}"
+        @test shared(t)["d"] == Dict{String, Any}("symbol" => "x")
+    end
+
+    @testset "Value_Labels pairs and labels edited by hand" begin
+        reset_manager!()
+        f = file("labels.toml", "[scene.Labels]\nN = \"24\"\nupwind = 1e3\nlf = true\n" *
+                                "[scene.Value_Labels]\nN = [[24, \"coarse\"], [48, \"fine\"], [96, \"finest\"]]\n")
+        parsed, raw = P._read_state(f)
+        @test parsed["Scene"]["Value_Labels"]["N"] == Dict{Any, String}(24 => "coarse", 48 => "fine", 96 => "finest")
+        @test parsed["Scene"]["Value_Labels"]["N"] isa Dict{Any, String}
+        @test raw["Scene"]["Labels"]["N"] == "24"
+        quiet(() -> P.load_and_apply_csv!(f))
+        @test P.manager.value_labels[:N] == Dict{Any, String}(24 => "coarse", 48 => "fine", 96 => "finest")
+        @test P.manager.labels[:N] == "24" && P.manager.labels[:upwind] == "1000.0" && P.manager.labels[:lf] == "true"
+        # written again: the label a string, the pairs sorted
+        @test P.save_params_to_csv("labels_again", tmp, Dict("Save Type" => "test"); format = :toml)
+        again = read(joinpath(tmp, "labels_again.toml"), String)
+        @test occursin("\nN = \"24\"\n", again)
+        @test occursin("\nN = [[24, \"coarse\"], [48, \"fine\"], [96, \"finest\"]]\n", again)
+    end
+
+    @testset "convert_state_file checks the file it writes" begin
+        # the hand-edited files above convert to CSV and back with the same values (types included) and texts
+        for name in ("int.toml", "strings.toml", "typed.toml", "labels.toml", "untyped.toml", "realdict.toml")
+            c = convert_state_file(joinpath(tmp, name); dest = joinpath(tmp, "conv", replace(name, ".toml" => ".csv")))
+            @test isnothing(P._check_same_state(joinpath(tmp, name), c))
+            t2 = convert_state_file(c; dest = joinpath(tmp, "conv", name))
+            @test isnothing(P._check_same_state(c, t2)) && isnothing(P._check_same_state(joinpath(tmp, name), t2))
+        end
+        # a value the CSV can't hold in that row (a UI row is written with val2str, which drops Float32's type):
+        # nothing is written, the error names the row
+        f = file("f32ui.toml", "[ui.y_axis_1d]\nlog_floor = 0.5\n[types.ui.y_axis_1d]\nlog_floor = \"Float32\"\n")
+        dest = joinpath(tmp, "f32ui.csv")
+        @test msg(() -> convert_state_file(f)) ==
+              "convert_state_file: the row UI, y_axis_1d, log_floor reads back from f32ui.csv as 0.5, not 0.5f0 as in " *
+              "f32ui.toml; nothing was written (please report this)"
+        @test !isfile(dest) && filter(startswith(".convert_"), readdir(tmp)) == String[]
+        # an existing dest is kept when the check fails (force = true)
+        write(dest, "old")
+        @test startswith(msg(() -> convert_state_file(f; force = true)), "convert_state_file: the row UI, y_axis_1d")
+        @test read(dest, String) == "old"
+        # the check itself: a value of another type, a text that differs, a missing row
+        a = file("a.toml", "[simulation.Shared]\ncfl = 0.5\nN = 24\n[scene.Labels]\nx = \"space\"\n" *
+                           "[types.simulation.Shared]\ncfl = \"Float32\"\n")
+        b = joinpath(tmp, "b.csv")
+        write(b, "Category,Scope,Parameter,Value\nSimulation,Shared,cfl,0.5\nSimulation,Shared,N,24\nScene,Labels,x,space\n")
+        rest = " as in a.toml; nothing was written (please report this)"
+        @test msg(() -> P._check_same_state(a, b)) ==
+              "convert_state_file: the row Simulation, Shared, cfl reads back from b.csv as 0.5, not 0.5f0" * rest
+        write(b, "Category,Scope,Parameter,Value\nSimulation,Shared,cfl,0.5f0\nSimulation,Shared,N,24\nScene,Labels,x,time\n")
+        @test msg(() -> P._check_same_state(a, b)) ==
+              "convert_state_file: the row Scene, Labels, x reads back from b.csv as \"time\", not \"space\"" * rest
+        write(b, "Category,Scope,Parameter,Value\nSimulation,Shared,cfl,0.5f0\nScene,Labels,x,space\n")
+        @test msg(() -> P._check_same_state(a, b)) ==
+              "convert_state_file: the row Simulation, Shared, N reads back from b.csv as nothing (no such row), not 24" * rest
+        write(b, "Category,Scope,Parameter,Value\nSimulation,Shared,cfl,0.5f0\nSimulation,Shared,N,24\nScene,Labels,x,space\n")
+        @test isnothing(P._check_same_state(a, b))
     end
     fresh_studio!()
 end

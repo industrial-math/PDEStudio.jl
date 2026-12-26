@@ -89,7 +89,7 @@ function _preset_rows(kind::Symbol, name)
     path = _preset_file(_preset_kind_dir(kind), name)
     isnothing(path) && return nothing
     if _is_toml_path(path)
-        return [String[e...] for e in _toml_entries(path)]
+        return [String[e...] for e in _state_entries(path)]
     end
     rows, cols, text = Vector{String}[], nothing, Ref{Union{Nothing, String}}(nothing)
     for row in CSV.Rows(path)
