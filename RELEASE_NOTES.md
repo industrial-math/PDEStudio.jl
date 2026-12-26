@@ -11,6 +11,11 @@ stores the simulations; each note says when a release needs a newer one. Before 
   docs. Lines and heatmaps (flat and surface) are supported so far; panels can't share a legend or colourbar yet.
   Set `min_scale` in the manifest to make a page that would shrink the panels too far an error; tags sit at each
   cell's top-left corner.
+- Changed: exports and new presets write their state as **TOML** (`profile.toml` next to `profile.png`,
+  `Presets/<name>.toml`) instead of CSV. CSV files keep loading unchanged; to write CSV as before set
+  `PDEStudio.DEFAULT_STATE_FORMAT[] = :csv` (e.g. in `startup.jl`). `convert_state_file` converts between the two
+  formats without loss; scripts that expect `<name>.csv` after an export need that setting or the new name. See
+  *File Operations → State files* in the docs.
 
 ## 0.9.5 - 2026-12-25
 

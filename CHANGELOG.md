@@ -24,6 +24,29 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   top-left corner, over the y labels and beside the title, instead of in a row above the plot area: the corner grows
   where a tag needs more room than the labels and titles, so a tag never covers them, and the plot areas of a row stay
   aligned whether all, some or no cells have tags. The report gives each tag's box (`tag_box`).
+- **State files as TOML.** Exports, look presets and simulation presets can be TOML files (`.toml`): a `[meta]` table
+  (`format = "pdestudio-state"`, `version = 1`) and one table per category and scope (`[metadata.General]`,
+  `[provenance.git.<repo>]`, `[provenance.julia.<scope>]`, `[scene.Layout]`, `[ui.y_axis_1d]`, `[simulation.Shared]`,
+  `[config.Dimensions]`, …) with the parameters as keys and typed values. A value means what the CSV cell of the same
+  row means; symbols and tuples take their type from the option's default, elsewhere the tagged forms
+  `{ symbol = … }`, `{ tuple = […] }` say it, and values TOML can't hold exactly are written as their literal
+  (`{ julia = "0.5f0" }`). Both formats are read through the same entry points (`set_sim_config!`, *Load*, drag and
+  drop, *Browse…*, browser uploads, `set_plot_preset!`, `set_sim_preset!`, the preset editor, figure-manifest panels),
+  and load exactly alike: the studio checks every value it writes. The preset lists show presets of both formats.
+  New `convert_state_file(src; dest, force)` converts a state file between CSV and TOML without loss. A figure
+  manifest given to the studio (*Load*, a drop) is refused with a message that points to `render_figure`. Docs:
+  *File Operations*, section *State files: TOML and CSV*.
+
+### Changed
+
+- **New state files are TOML by default.** The state file of an export (`profile.png` + `profile.toml`), and new look
+  and simulation presets (`Presets/<name>.toml`) are written as TOML; `PDEStudio.DEFAULT_STATE_FORMAT[] = :csv`
+  writes CSV as before. A preset that exists as a CSV stays a CSV when saved again; a name without extension
+  (`set_sim_config!("profile")`, *Load*) finds `<name>.toml` or `<name>.csv`, the default format first. Every CSV file
+  written before loads unchanged. Data tables stay CSV (`table.csv` still exports the plotted numbers to
+  `table_data.csv`). `save_params_to_csv` and `save_preset_to_csv` take a `format` keyword. The figure manifest's
+  `csv` key accepts state TOML files. The browser's file picker and the system file dialogs offer `.toml` files.
+
 ### Fixed
 
 - `launch_plotter(config)` (also with a function or run files) no longer fails with "the sources of a loaded export
