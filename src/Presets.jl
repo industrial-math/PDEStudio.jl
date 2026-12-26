@@ -123,8 +123,7 @@ its text); a value TOML can't keep is an error, and the preset stays as it was.
 function _write_preset_rows!(kind::Symbol, name, rows::AbstractVector)
     path = _preset_file(_preset_kind_dir(kind), name)
     isnothing(path) && return false
-    problem = _state_write_problem(path)
-    isnothing(problem) || throw(ArgumentError(problem))
+    _check_state_path(path)
     # (the values of the file, by row, where the text is unchanged)
     source = Dict{NTuple{3, String}, Tuple{String, Any}}()
     if _is_toml_path(path)
@@ -139,14 +138,7 @@ function _write_preset_rows!(kind::Symbol, name, rows::AbstractVector)
         known = get(source, key, nothing)
         _push_row!(out, key..., String(r[4]), !isnothing(known) && known[1] == r[4] ? known[2] : _NO_VALUE)
     end
-    scratch = mktempdir(dirname(abspath(path)); prefix = ".preset_")   # (next to the preset: a rename)
-    try
-        tmp = joinpath(scratch, basename(path))
-        _write_rows(tmp, out; strict = true)
-        _publish_state_file!(tmp, path; force = true)   # a failed write leaves the preset as it was
-    finally
-        rm(scratch; recursive = true, force = true)
-    end
+    _write_state_safely(tmp -> _write_rows(tmp, out; strict = true), path; force = true)   # (else the preset stays)
     _preset_kind_registry(kind)[Symbol(name)] = _preset_description(last(_read_state(path)), "Custom disk preset")
     return true
 end

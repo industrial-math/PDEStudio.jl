@@ -22,7 +22,7 @@ const _NO_VALUE = _NoValue()
 
 # Rows `Category, Scope, Parameter, Value`: the cell texts (`vals`, what a CSV holds) and, where the writer knows it, the
 # value itself (`values`, else `_NO_VALUE`): a TOML file writes the value where its cell would lose its type (`0.1f0`
-# as `0.1`), a CSV the cell. Code that pushes to the four columns only leaves the value unknown.
+# as `0.1`), a CSV the cell.
 struct _CSVRows
     cats::Vector{String}
     scopes::Vector{String}
@@ -31,15 +31,9 @@ struct _CSVRows
     values::Vector{Any}
 end
 _CSVRows() = _CSVRows(String[], String[], String[], String[], Any[])
-_CSVRows(cats, scopes, params, vals) = _CSVRows(cats, scopes, params, vals, Any[])
-
-# The value of row `i`, or `_NO_VALUE`
-_row_value(rows::_CSVRows, i::Integer) = i <= length(rows.values) ? rows.values[i] : _NO_VALUE
+_CSVRows(cats, scopes, params, vals) = _CSVRows(cats, scopes, params, vals, Any[_NO_VALUE for _ in cats])
 
 function _push_row!(rows::_CSVRows, cat, scope, param, cell::AbstractString, value)
-    while length(rows.values) < length(rows.cats)   # (rows pushed to the four columns only)
-        push!(rows.values, _NO_VALUE)
-    end
     push!(rows.cats, string(cat))
     push!(rows.scopes, string(scope))
     push!(rows.params, string(param))
@@ -63,8 +57,7 @@ end
 # a state file can't take (a figure manifest's name, a folder, a link, a TOML file that isn't a state file) is refused
 # before anything is written (`_state_write_problem`). `strict` (TOML): refuse rows whose known value TOML can't keep.
 function _write_rows(path::AbstractString, rows::_CSVRows; format::Symbol = _state_format_of(path), strict::Bool = false)
-    problem = _state_write_problem(path)
-    isnothing(problem) || throw(ArgumentError(problem))
+    _check_state_path(path)
     format === :toml && return _write_toml_rows(path, rows; strict)
     mkpath(dirname(abspath(path)))
     CSV.write(path, DataFrame(Category = rows.cats, Scope = rows.scopes, Parameter = rows.params, Value = rows.vals))
@@ -1450,8 +1443,7 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
 
     try
         # (before anything is written, also the blueprint folder: a path the state file can't take)
-        problem = _state_write_problem(csv_filename)
-        isnothing(problem) || throw(ArgumentError(problem))
+        _check_state_path(csv_filename)
         rows = _CSVRows()
 
         # --- 1. CATEGORY: Metadata ---
