@@ -250,6 +250,9 @@ Base.@kwdef mutable struct PlotManager
     marker_spacing::Dict{Int, Float64} = Dict{Int, Float64}()
     categories::Dict{Int, Vector{Float64}} = Dict{Int, Vector{Float64}}()
     category_legends::Vector{Any} = Any[]
+    # what each entry of the last legend drawn stands for (`"method:<key>"`, `"external:<label>"`), in its order: the
+    # identities a shared guide of a figure compares (`_collect_legend_elements`)
+    legend_ids::Vector{String} = String[]
     clip_boxed::WeakKeyDict{Any, Bool} = WeakKeyDict{Any, Bool}()
     category_refusal::String = ""
 end

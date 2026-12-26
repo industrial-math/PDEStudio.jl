@@ -79,14 +79,15 @@ edited on its own, and the manifest never drifts from the plots.
 
 A manifest is checked before anything is drawn, and refused (an `ArgumentError` listing every problem) for:
 
-- unknown tables or keys (e.g. `colormap` in a panel, or a `[guide]` table),
+- unknown tables or keys (e.g. `colormap` in a panel or a guide),
 - a missing or unsupported `version`, a missing `width`, non-positive `width`, `dpi` or `tag_fontsize`, negative gaps
   or margins, a `min_scale` that isn't a number in (0, 1], an unknown unit, tag font or colour, invalid TOML (also a
   key given twice),
 - no panels, duplicate panel ids, positions below 1, cells that overlap, a row or column without any panel,
 - absolute CSV paths (relative paths keep the folder movable; `../` is fine), missing CSV files, and CSV files that hold
   no configuration (a look only: the studio's *Load* accepts these, but a panel names its own configuration),
-- a file name without the suffix `.figure.toml`.
+- a file name without the suffix `.figure.toml`,
+- the problems of `[[guide]]` tables listed under *Shared legends and colourbars*.
 
 ### Where the data comes from
 
@@ -134,6 +135,67 @@ the plot areas of a row stay aligned whether all, some or none of its cells have
 width stays exact. The report gives each tag's box (`tag_box`, in units of the page figure from the bottom left, like
 `first_axis_box`).
 
+### Shared legends and colourbars
+
+By default every panel keeps its own legend and colourbar. When several panels show the same legend (the same methods
+in the same styles) or the same colourbar (the same quantity, colour map and range), the manifest can share it: one
+copy is drawn for all of them, at an edge of the page or in a cell of its own. Sharing is a page operation: it never
+changes a panel's scales, limits, colour ranges or styles (no common range is computed, nothing is recoloured), and it
+is allowed only if the members' guides already agree.
+
+```toml
+[[guide]]
+id = "methods"          # a name for the guide, unique (used in messages and in the report)
+kind = "legend"         # "legend" or "colorbar"
+members = ["a", "b"]    # panel ids, at least two; the first one is the source of the drawn copy
+edge = "bottom"         # "right", "left", "top" or "bottom" of the page ...
+
+[[guide]]
+id = "u"
+kind = "colorbar"
+members = ["c", "d"]
+row = 2                 # ... or a cell of its own (row, col, optionally rowspan, colspan), like a panel's
+col = 3
+```
+
+- **Placement.** At the right or left edge the guide gets a column of its own outside the panel grid, spanning the
+  rows of its members (a colourbar is as tall as their plot areas); at the top or bottom a row, spanning their
+  columns. There it is drawn vertically (right, left) or horizontally (top, bottom); in a cell it keeps the source's
+  orientation. A cell must be free (no panel, no other guide) and counts like a panel's cell (no empty rows or
+  columns). Two guides at the same edge must not span the same rows (or columns).
+- **The drawn copy** is the first member's guide with all its attributes (fonts, sizes, ticks, title, entries, colour
+  map, range, label), placed as above. The members' own guides are hidden.
+- **Plot areas stay as they were.** A hidden guide keeps its space in its panel: every panel is laid out exactly as
+  it is without sharing, so its plot area has the same size and the same place within the panel, and the panel's
+  pixels outside the hidden guides are the same. The page gains the row or column of the shared guide, like a tag, and
+  the uniform scale accounts for it: the page width stays exact. Space where a panel's own colourbar or detached
+  legend was stays empty: that is the price of drawing every panel unchanged (a legend inside the plot area takes no
+  space). At scale 1 the plot areas keep their size exactly; since the
+  page is a whole number of units, they can move by less than a unit (1/96 inch before scaling) when the shared guide
+  changes the page's rounding.
+
+**When guides agree.** The checks read the guides as the panels drew them, not the options in the CSVs:
+
+- *Legends:* the same ordered entries: what each stands for (the method or External Series, not only its label),
+  the labels, the title, and the glyph of every entry (line colour, width and style, marker, size), plus the legend's
+  text style. Label equality alone is not enough.
+- *Colourbars:* each member draws exactly one continuous colourbar, and they agree on the shown field and component,
+  the effective colour range (a fixed `color_range` or, if automatic, the range of the data, which must then be equal),
+  the norm (colour scale) and its parameters, the colour map (compared as colours, so `:viridis` matches its colour
+  list), clipping, the label (with its unit: different labels are different quantities) and every other drawing
+  attribute; the drawn plot's colour range, map and scale are compared as well.
+- A panel that is a comparison grid (several subplots: its guides belong to its subplots) or shows categories (a
+  categorical legend) can't be a member; a member without a legend (or colourbar) is refused.
+
+**Errors, never a silent fallback.** Unknown member ids, a member listed twice, a single member, a panel in two guides
+of the same kind (a panel has one legend and one colourbar; it may share its legend and its colourbar in two different
+guides), an unknown kind or edge, no placement or both, a cell on a panel or overlapping guides refuse the manifest
+before anything is drawn. Guides that disagree are found after the panels are drawn and fail the render before
+anything is written: "figure fig.figure.toml: shared guides refused (nothing was written): guide "u": the colourbars
+of panels "c" and "d" disagree in colour range: [0.0, 1.0] vs [0.0, 2.0]", with a repair hint (make them agree in the
+studio and export the panels again, e.g. set the same `color_range`, or remove the `[[guide]]`). An edit of one panel
+that breaks the agreement makes the next render fail in the same way; earlier output stays as it was.
+
 ### Errors and the render report
 
 The files are written into a temporary folder and moved into place only after every panel was drawn: when anything
@@ -146,14 +208,19 @@ The report `<out>.render.toml` describes the render: the manifest, store, output
 panel its resolved CSV, cell, tag (and the box it landed in), plot style, the blueprint (folder and digest of its code), the run files resolved in
 the store (names and sizes), the warnings logged while it loaded and where its first axis landed on the page; and the
 versions (and paths) of the PDEStudio, PDEStudioCore, Makie and CairoMakie modules that drew it, not those listed in
-an environment's manifest. Rendering in the project environment you check with gives the same result.
+an environment's manifest. Rendering in the project environment you check with gives the same result. Each panel also
+records its first axis's limits (`first_axis_limits`, `[x_lo, y_lo, x_hi, y_hi]`) and its colour range
+(`color_range`, if it has a colour plot). Each shared guide gets a `[[guide]]` entry: its id, kind, members, the
+source panel, the placement (edge or cell, with rows and columns), the hidden guides (`removed`, with their boxes
+`removed_boxes`) and the box of the drawn copy (`box`, with its tick labels and label); the applied operations list
+it too.
 
 ### Limits (version 1)
 
 - **Plot styles:** lines (1D, also comparison grids, blueprints and stored runs), flat heatmaps and heatmap
   surfaces; other styles are refused with a message until their fidelity is tested.
-- **No shared guides yet:** every panel keeps its own legend and colourbar; there is no shared axis or colourbar
-  across panels.
+- **Shared guides** only as described above: no common colour range, no shared axes or limits across panels, no
+  sharing of comparison grids or categorical legends, and the members' own space isn't closed up.
 - `render_figure` uses a studio of its own and refuses to run while a studio window is open (close it with
   `reset_plotter!()`, or render from another Julia process). Panels are drawn one after the other.
 

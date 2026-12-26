@@ -2163,6 +2163,7 @@ function _collect_legend_elements(ui_app::Dict)
     
     plotted_objects = []
     labels_for_legend = String[]
+    ids = empty!(manager.legend_ids)
     
     isempty(manager.caches) && return [], []
     
@@ -2190,6 +2191,7 @@ function _collect_legend_elements(ui_app::Dict)
                 if pkey == :contour_f
                     push!(plotted_objects, [Makie.PolyElement(color=Makie.to_colormap(ui_app[:color_map])[end])]) 
                     push!(labels_for_legend, "$(method_label_str) (Base)")
+                    push!(ids, "method:" * string(method_name) * " (base)")
                     is_base = true
                 end
                 
@@ -2208,6 +2210,7 @@ function _collect_legend_elements(ui_app::Dict)
                 push!(plotted_objects, group)
                 if !is_base
                     push!(labels_for_legend, method_label_str)
+                    push!(ids, "method:" * string(method_name))
                 end
             end
         end
@@ -2224,6 +2227,7 @@ function _collect_legend_elements(ui_app::Dict)
         isempty(group) && continue   # (neither line nor markers: nothing is drawn)
         push!(plotted_objects, group)
         push!(labels_for_legend, label)
+        push!(ids, "external:" * string(label))
     end
 
     return plotted_objects, labels_for_legend

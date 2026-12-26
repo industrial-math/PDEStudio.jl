@@ -24,6 +24,18 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   top-left corner, over the y labels and beside the title, instead of in a row above the plot area: the corner grows
   where a tag needs more room than the labels and titles, so a tag never covers them, and the plot areas of a row stay
   aligned whether all, some or no cells have tags. The report gives each tag's box (`tag_box`).
+- **Figure manifests: shared legends and colourbars (`[[guide]]`).** An optional `[[guide]]` table (`id`, `kind =
+  "legend"` or `"colorbar"`, `members` = panel ids, and `edge = "right" | "left" | "top" | "bottom"` or a cell
+  `row`/`col`) draws one legend or colourbar for several panels: a copy of the first member's, at that edge (spanning
+  the members' rows or columns) or cell; the members' own guides are hidden and their space in the panel kept, so
+  every panel is laid out as before and its plot area keeps its size. Allowed only if the members' guides agree as
+  drawn: legends in their entries (the methods and series they stand for), title, labels and glyphs; colourbars in
+  the shown field and component, colour range, colour map, norm, clipping, label and every other drawing attribute,
+  each panel with one subplot (no comparison grid) and no categories. A guide that can't be shared fails the render
+  before anything is written, naming the guide, the panels and the property that disagrees, with a repair hint; it is
+  never silently unshared, and nothing about the panels' ranges, colours or scales changes. Without `[[guide]]` the
+  page is drawn exactly as before. The render report lists each shared guide (members, source panel, hidden guides,
+  placement and boxes), and every panel's first axis limits and colour range.
 ### Fixed
 
 - `launch_plotter(config)` (also with a function or run files) no longer fails with "the sources of a loaded export
