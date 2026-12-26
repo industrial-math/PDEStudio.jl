@@ -61,10 +61,10 @@ function _track!(t::_FileTrack, role::String, file::AbstractString, panel)
     return x
 end
 
-# The files of a panel CSV's blueprint folder (its blueprint.csv, sources and extra files), or none
+# The files of a panel state file's blueprint folder (its blueprint.csv, sources and extra files), or none
 function _blueprint_files(csv::AbstractString)
     bp = try
-        parsed, raw = _read_csv(csv)
+        parsed, raw = _read_state(csv)
         _blueprint(parsed, raw, csv)
     catch e
         e isa InterruptException && rethrow()

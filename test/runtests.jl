@@ -9309,6 +9309,19 @@ ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence,
         @test endswith(only(rep["panel"])["csv"], "lines.toml")
         e = err(() -> P._read_figure(page("bad", "from_csv.figure.toml")))
         @test e isa ArgumentError && occursin("no such state CSV (a figure manifest is no panel)", msg(e))
+        # the digests read a TOML panel as a CSV one: the font file it names is fingerprinted and verified
+        launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+        font = joinpath(paper, "panel-font.ttf"); cp(P.Makie.assetpath("fonts", "DejaVuSans.ttf"), font)
+        studio_option!(:axis_general, :font, font)
+        @test basename(studio_export(joinpath(paper, "fonted"); formats = [:png])[2]) == "fonted.toml"
+        reset_plotter!(); reset_manager!()
+        @test P._csv_font_files(joinpath(paper, "fonted.toml")) == [font]
+        fm = page("font", "fonted.toml")
+        rep = P.TOML.parsefile(render_figure(fm; formats = [:png], digests = true)[end])
+        @test only(filter(e -> e["role"] == "font", rep["digests"]["file"]))["path"] == font
+        @test verify_figure(fm).ok
+        cp(P.Makie.assetpath("fonts", "NotoSans-Bold.ttf"), font; force = true)
+        @test only(verify_figure(fm).drift).role == "font"
     end
     fresh_studio!()
 end
