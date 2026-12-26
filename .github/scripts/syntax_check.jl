@@ -5,6 +5,11 @@
 # Fails (exit code 1, `file:line` in the message) when
 #   * a .jl file under src/, test/ or docs/ does not parse (also a missing `end`),
 #   * a top-level @testset of test/runtests.jl has the same name as another one,
+#   * a top-level testset of test/runtests.jl does not belong to exactly one test group of
+#     TEST_GROUPS (`ingroup("<group>") && @testset ...`; the testsets inside the shared UI
+#     testset each to one of UI_TEST_GROUPS), a group has no testset, or the `test-groups` list
+#     of .github/workflows/julia-ci.yml differs from TEST_GROUPS (a group missing there
+#     silently doesn't run in CI),
 #   * a tracked text file (md, jl, toml, yml) contains merge conflict markers.
 # Uses only the standard library, so it runs in a bare Julia in a few seconds.
 
@@ -93,7 +98,95 @@ if haskey(parsed, "test/runtests.jl")
     end
 end
 
-# --- 3. merge conflict markers ---------------------------------------------------------------
+# --- 3. every top-level testset in exactly one test group ------------------------------------
+# A top-level item of test/runtests.jl is `ingroup("g") && <testset or include>`; the shared UI
+# testset is `any(ingroup, UI_TEST_GROUPS) && @testset ...` and its own top-level items are
+# `ingroup("g") && @testset ...` with g in UI_TEST_GROUPS (the base plot loop selects its
+# groups itself). An unguarded @testset would run in every group.
+function string_list(ex, name)
+    ex isa Expr && ex.head === :const && return string_list(ex.args[1], name)
+    ex isa Expr && ex.head === :(=) && ex.args[1] === name && ex.args[2] isa Expr &&
+        ex.args[2].head === :vect && all(a -> a isa AbstractString, ex.args[2].args) &&
+        return String.(ex.args[2].args)
+    return nothing
+end
+ingroup_arg(ex) = ex isa Expr && ex.head === :call && ex.args[1] === :ingroup && length(ex.args) == 2 &&
+    ex.args[2] isa AbstractString ? String(ex.args[2]) : nothing
+is_testset(ex) = ex isa Expr && ex.head === :macrocall && ex.args[1] === Symbol("@testset")
+testset_body(ex) = (b = ex.args[end]; b isa Expr && b.head === :block ? b : nothing)
+
+if haskey(parsed, "test/runtests.jl")
+    let top = parsed["test/runtests.jl"].args, groups = nothing, ui = nothing, headless = String[], line = 0,
+        members = Dict{String,Vector{String}}()
+        for ex in top
+            groups === nothing && (groups = string_list(ex, :TEST_GROUPS))
+            ui === nothing && (ui = string_list(ex, :UI_TEST_GROUPS))
+            h = string_list(ex, :HEADLESS_TEST_GROUPS)
+            h === nothing || (headless = h)
+        end
+        if groups === nothing || ui === nothing
+            fail("test/runtests.jl: no literal `const TEST_GROUPS = [...]` / `const UI_TEST_GROUPS = [...]`")
+        else
+            for g in [ui; headless]
+                g in groups || fail("test/runtests.jl: test group \"$g\" of UI_TEST_GROUPS/HEADLESS_TEST_GROUPS is not in TEST_GROUPS")
+            end
+            add!(g, what, line, allowed) = g in allowed ?
+                push!(get!(members, g, String[]), what) :
+                fail("test/runtests.jl:$line: $what is in group \"$g\", which is not in $(allowed === ui ? "UI_TEST_GROUPS" : "TEST_GROUPS")")
+            for ex in top
+                ex isa LineNumberNode && (line = ex.line; continue)
+                if is_testset(ex)
+                    fail("test/runtests.jl:$line: top-level @testset \"$(testset_name(ex))\" has no `ingroup(\"<group>\") &&` (it would run in every group)")
+                    continue
+                end
+                ex isa Expr && ex.head === :&& && length(ex.args) == 2 || continue
+                cond, item = ex.args
+                what = is_testset(item) ? "testset \"$(testset_name(item))\"" : string(item)
+                g = ingroup_arg(cond)
+                if g !== nothing
+                    add!(g, what, line, groups)
+                elseif cond == :(any(ingroup, UI_TEST_GROUPS)) && is_testset(item) && testset_body(item) !== nothing
+                    inner = 0
+                    for sub in testset_body(item).args
+                        sub isa LineNumberNode && (inner = sub.line; continue)
+                        if is_testset(sub)
+                            fail("test/runtests.jl:$inner: @testset \"$(testset_name(sub))\" in the UI testset has no `ingroup(\"<group>\") &&` (it would run in every UI group)")
+                        elseif sub isa Expr && sub.head === :&& && length(sub.args) == 2 && is_testset(sub.args[2])
+                            sg = ingroup_arg(sub.args[1])
+                            sg === nothing ? fail("test/runtests.jl:$inner: unexpected test group condition `$(sub.args[1])`") :
+                                add!(sg, "testset \"$(testset_name(sub.args[2]))\"", inner, ui)
+                        end
+                    end
+                else
+                    is_testset(item) && fail("test/runtests.jl:$line: testset \"$(testset_name(item))\" has the unknown group condition `$cond`")
+                end
+            end
+            for g in groups
+                haskey(members, g) || fail("test/runtests.jl: test group \"$g\" has no testset")
+            end
+            ci = joinpath(ROOT, ".github", "workflows", "julia-ci.yml")
+            if isfile(ci)
+                m = match(r"^\s*test-groups:\s*'(\[.*\])'"m, read(ci, String))
+                if m === nothing
+                    fail(".github/workflows/julia-ci.yml: no `test-groups: '[...]'` line")
+                else
+                    listed = [x.captures[1] for x in eachmatch(r"\"([^\"]*)\"", m.captures[1])]
+                    for g in setdiff(groups, listed)
+                        fail(".github/workflows/julia-ci.yml: test group \"$g\" of TEST_GROUPS is missing in test-groups (it would not run in CI)")
+                    end
+                    for g in setdiff(listed, groups)
+                        fail(".github/workflows/julia-ci.yml: test-groups lists \"$g\", which is not in TEST_GROUPS")
+                    end
+                end
+            end
+            ntop = sum(length, values(members); init = 0)
+            isempty(errors) && println("test groups: ", join(("$g ($(length(get(members, g, String[]))))" for g in groups), ", "),
+                "; $ntop testsets/includes, each in exactly one group")
+        end
+    end
+end
+
+# --- 4. merge conflict markers ---------------------------------------------------------------
 for f in FILES
     any(endswith(f, e) for e in (".md", ".jl", ".toml", ".yml", ".yaml")) || continue
     for (i, l) in enumerate(eachline(joinpath(ROOT, f)))
