@@ -7685,7 +7685,7 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
     # 1. Without digests (the default): no digests in the report, which has a version; verifying against it is refused
     files0 = render_figure(fig; formats = [:png])
     rep0 = report(files0)
-    @test !haskey(rep0, "digests") && rep0["render"]["digests"] == false && rep0["render"]["report_version"] == 2
+    @test !haskey(rep0, "digests") && rep0["render"]["digests"] == false && rep0["render"]["report_version"] == 3
     @test all(p -> !haskey(p, "csv_sha256") && all(f -> !haskey(f, "sha256"), p["run_files"]), rep0["panel"])
     @test_throws "has no digests" verify_figure(fig; save_path = store)
     @test_throws "has no digests" render_figure(fig; formats = [:png], verify = true)
@@ -7854,6 +7854,274 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
     r = render_figures(m1; save_path = store, formats = [:png, :pdf], digests = true, only_stale = true, io = devnull)
     @test only(r.rows).status === :rendered && isfile(joinpath(bdir, "one.pdf"))
     @test_throws "no figure manifests" render_figures(mktempdir(); io = devnull)
+    fresh_studio!()
+end
+
+ingroup("agent") && @testset "Figure hardening 1: publish safety and verification integrity (headless)" begin
+    # Fixes of the figure bug hunt (plans/2026-12-26-bughunt-A.md, -B.md; task T41): output destinations checked and
+    # never removed recursively, a failed move put back, output names and batch collisions, outputs in the report for
+    # only_stale, the manifest's bytes read once and the verification baseline read once, report schema and path
+    # checks, inodes of run files, font files in the digests, manifest bounds. The expected values are written out
+    # here (file bytes, names, pixel sizes), not taken from the code under test.
+    P = PDEStudio
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    sha(f) = bytes2hex(open(P.SHA.sha256, f))
+    data(name) = joinpath(store, "data", name)
+    stages(dir) = filter(startswith(".render_figure_"), readdir(dir))
+    errtext(f) = try f(); "" catch e; sprint(showerror, e) end
+    function manifest(file, panels; figure = "width = 17")
+        body = "[figure]\nversion = 1\n$figure\n"
+        for (id, csv, r, c) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n"
+        end
+        write(file, body)
+        return file
+    end
+    pngsize(f) = size(P.Makie.FileIO.load(f))   # (rows, columns)
+    # panels exported by the studio: a lines panel, a heatmap, a lines panel with a font file
+    launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+    studio_export(joinpath(paper, "lines"); formats = [:png])
+    fonts = joinpath(paper, "fonts"); mkpath(fonts)
+    font = joinpath(fonts, "panel-font.ttf")
+    cp(P.Makie.assetpath("fonts", "DejaVuSans.ttf"), font)
+    studio_option!(:axis_general, :font, font)
+    studio_export(joinpath(paper, "fonted"); formats = [:png])
+    studio_option!(:axis_general, :font, "default")
+    launch_plotter(test_heat_2d(); style = :heatmap)
+    studio_export(joinpath(paper, "heat"); formats = [:png])
+    reset_plotter!(); reset_manager!(); set_compute!(true)
+    fig = manifest(joinpath(paper, "fig.figure.toml"), [("a", "lines.csv", 1, 1)])
+
+    # 1. Destinations: a folder, a link, a special file, an input, a parent that is a file are refused before anything
+    #    is drawn; nothing is removed
+    gone = joinpath(paper, "gone.png"); mkpath(gone); write(joinpath(gone, "sentinel"), "keep")
+    err = errtext(() -> render_figure(fig; out = joinpath(paper, "gone"), formats = [:png]))
+    @test occursin("is a folder", err) && occursin("nothing was written", err)
+    @test read(joinpath(gone, "sentinel"), String) == "keep" && !isfile(joinpath(paper, "gone.render.toml"))
+    # (also when only the report's name is a folder: then no image is replaced either)
+    write(joinpath(paper, "rep.png"), "old png"); mkpath(joinpath(paper, "rep.render.toml"))
+    @test occursin("rep.render.toml is a folder", errtext(() -> render_figure(fig; out = joinpath(paper, "rep"), formats = [:png])))
+    @test read(joinpath(paper, "rep.png"), String) == "old png" && isdir(joinpath(paper, "rep.render.toml"))
+    linked = joinpath(root, "elsewhere.png"); write(linked, "the link's target")
+    symlink(linked, joinpath(paper, "linked.png"))
+    @test occursin("symbolic link", errtext(() -> render_figure(fig; out = joinpath(paper, "linked"), formats = [:png])))
+    @test islink(joinpath(paper, "linked.png")) && read(linked, String) == "the link's target"
+    if Sys.isunix() && !isnothing(Sys.which("mkfifo"))
+        run(`mkfifo $(joinpath(paper, "pipe.png"))`)
+        @test occursin("no regular file", errtext(() -> render_figure(fig; out = joinpath(paper, "pipe"), formats = [:png])))
+    end
+    hardlink(joinpath(paper, "lines.csv"), joinpath(paper, "alias.png"))   # (the same file as the panel's CSV)
+    csv_before = read(joinpath(paper, "lines.csv"))
+    @test occursin("is an input of the figure", errtext(() -> render_figure(fig; out = joinpath(paper, "alias"), formats = [:png])))
+    @test read(joinpath(paper, "lines.csv")) == csv_before
+    @test occursin("is no folder", errtext(() -> render_figure(fig; out = joinpath(paper, "lines.csv", "x"), formats = [:png])))
+    @test isempty(stages(paper)) && !P.manager.is_open
+
+    # 2. A move that fails puts back what was there: old PNG and PDF, and a folder appearing at the report's name just
+    #    before it is moved (after the checks)
+    write(joinpath(paper, "fig.png"), "old png"); write(joinpath(paper, "fig.pdf"), "old pdf")
+    report_target = joinpath(paper, "fig.render.toml")
+    P._FIGURE_PUBLISH_HOOK[] = t -> t == report_target && (mkpath(t); write(joinpath(t, "inside"), "x"))
+    err = try
+        errtext(() -> render_figure(fig; formats = [:png, :pdf]))
+    finally
+        P._FIGURE_PUBLISH_HOOK[] = nothing
+    end
+    @test occursin("previous files were put back", err)
+    @test read(joinpath(paper, "fig.png"), String) == "old png" && read(joinpath(paper, "fig.pdf"), String) == "old pdf"
+    @test read(joinpath(report_target, "inside"), String) == "x" && isempty(stages(paper))
+    rm(report_target; recursive = true)
+    # (an error at the second file: the first one is put back; a file that didn't exist is removed again)
+    rm(joinpath(paper, "fig.pdf"))
+    P._FIGURE_PUBLISH_HOOK[] = t -> endswith(t, ".pdf") && error("disk full")
+    err = try
+        errtext(() -> render_figure(fig; formats = [:png, :pdf]))
+    finally
+        P._FIGURE_PUBLISH_HOOK[] = nothing
+    end
+    @test occursin("disk full", err) && read(joinpath(paper, "fig.png"), String) == "old png"
+    @test !ispath(joinpath(paper, "fig.pdf")) && !ispath(report_target) && isempty(stages(paper))
+    files = render_figure(fig; formats = [:png])   # (and a normal render replaces the old PNG)
+    @test files == [joinpath(paper, "fig.png"), report_target] && read(files[1], String) != "old png"
+    @test isempty(filter(f -> startswith(f, ".previous"), readdir(paper)))
+
+    # 3. Output names: only `.figure.toml` is removed (non-ASCII names work), an empty name is refused
+    @test P._figure_base("/x/α.figure.toml", nothing) == "/x/α"
+    @test P._figure_base("/x/熱μ.figure.toml", nothing) == "/x/熱μ"
+    @test P._figure_base("/x/same.png.figure.toml", nothing) == "/x/same.png"
+    @test P._figure_base("/x/a.figure.toml", "/y/out.PNG") == "/y/out"
+    @test_throws "output name" P._figure_base("/x/.figure.toml", nothing)
+    @test_throws "output name" P._figure_base("/x/a.figure.toml", "/y/")
+    @test_throws "output name" render_figure(fig; out = joinpath(paper, "sub") * "/", formats = [:png])
+    uni = manifest(joinpath(paper, "熱μ.figure.toml"), [("a", "lines.csv", 1, 1)])
+    @test render_figure(uni; formats = [:png]) == [joinpath(paper, "熱μ.png"), joinpath(paper, "熱μ.render.toml")]
+
+    # 4. Batches: `same` and `same.png` no longer overwrite each other; outputs of one manifest reached twice (a
+    #    linked folder) are refused for both, before anything is written
+    bdir = joinpath(paper, "batch"); mkpath(bdir)
+    m17 = manifest(joinpath(bdir, "same.figure.toml"), [("a", "../lines.csv", 1, 1)])
+    m12 = manifest(joinpath(bdir, "same.png.figure.toml"), [("a", "../lines.csv", 1, 1)]; figure = "width = 12")
+    r = render_figures(bdir; save_path = store, formats = [:png], digests = true, io = devnull)
+    @test all(x -> x.status === :rendered, r.rows)
+    # (17 cm and 12 cm at 300 dpi: 2008 and 1417 pixels wide)
+    @test pngsize(joinpath(bdir, "same.png"))[2] == 2008 && pngsize(joinpath(bdir, "same.png.png"))[2] == 1417
+    @test verify_figure(m17; save_path = store).ok && verify_figure(m12; save_path = store).ok
+    real = joinpath(paper, "real"); mkpath(real); symlink(real, joinpath(paper, "link"))
+    mr = manifest(joinpath(real, "x.figure.toml"), [("a", "../lines.csv", 1, 1)])
+    r = render_figures([mr, joinpath(paper, "link", "x.figure.toml")]; save_path = store, formats = [:png], io = devnull)
+    @test [x.status for x in r.rows] == [:failed, :failed] && all(x -> occursin("also an output", x.error), r.rows)
+    @test !ispath(joinpath(real, "x.png")) && r.outcome == 1
+    r = render_figures([mr, mr]; save_path = store, formats = [:png], io = devnull)   # (the same path twice: once)
+    @test length(r.rows) == 1 && only(r.rows).status === :rendered
+
+    # 5. only_stale checks the requested outputs (their size and SHA-256 in the report), not only their existence
+    st = manifest(joinpath(paper, "st.figure.toml"), [("a", "lines.csv", 1, 1)])
+    stale(fmts) = only(render_figures(st; save_path = store, formats = fmts, digests = true, only_stale = true, io = devnull).rows).status
+    render_figure(st; formats = [:png, :pdf], digests = true)
+    old_pdf = sha(joinpath(paper, "st.pdf"))
+    @test stale([:png, :pdf]) === :skipped
+    manifest(st, [("a", "lines.csv", 1, 1)]; figure = "width = 12")
+    render_figure(st; formats = [:png], digests = true)       # (the report now lists the PNG only)
+    rep = P.TOML.parsefile(joinpath(paper, "st.render.toml"))
+    @test rep["render"]["report_version"] == 3 && [o["format"] for o in rep["render"]["outputs"]] == ["png"]
+    @test only(rep["render"]["outputs"])["sha256"] == sha(joinpath(paper, "st.png"))
+    @test only(rep["render"]["outputs"])["path"] == "st.png"
+    @test stale([:png, :pdf]) === :rendered && sha(joinpath(paper, "st.pdf")) != old_pdf
+    @test stale([:png, :pdf]) === :skipped
+    write(joinpath(paper, "st.pdf"), UInt8[])                   # (an emptied PDF)
+    @test stale([:png, :pdf]) === :rendered && filesize(joinpath(paper, "st.pdf")) > 0
+    cp(joinpath(paper, "lines.png"), joinpath(paper, "st.png"); force = true)   # (another image under its name)
+    @test stale([:png]) === :rendered && stale([:png]) === :skipped
+    # (a report of version 2 has no output digests: rendered, not an error)
+    rtext = read(joinpath(paper, "st.render.toml"), String)
+    write(joinpath(paper, "st.render.toml"), replace(rtext, "report_version = 3" => "report_version = 2"))
+    @test stale([:png]) === :rendered
+
+    # 6. The manifest is read once: what is parsed is what is fingerprinted. (B's reproducer: the file is changed
+    #    while the formats are read; the render now fails instead of reporting bytes it didn't draw.)
+    m = manifest(joinpath(paper, "once.figure.toml"), [("a", "lines.csv", 1, 1)])
+    render_figure(m; formats = [:png], digests = true)
+    saved = read(m, String)
+    write(m, replace(saved, "width = 17" => "width = 12"))
+    fmts = ((write(m, saved); f) for f in [:png])
+    @test_throws "differs from its render report" render_figure(m; formats = fmts, verify = true)
+    @test verify_figure(m; save_path = store).ok && read(m, String) == saved
+    write(m, replace(saved, "width = 17" => "width = 12"))
+    fmts = ((write(m, saved); f) for f in [:png])
+    err = errtext(() -> render_figure(m; formats = fmts, digests = true))
+    @test occursin("changed during the render", err) && occursin("once.figure.toml", err)
+    @test verify_figure(m; save_path = store).ok
+    # the verification baseline is read once: a report edited during the render doesn't change the check after drawing
+    kept = joinpath(mktempdir(), "kept.render.toml"); cp(joinpath(paper, "once.render.toml"), kept)
+    P._FIGURE_PANEL_HOOK[] = id -> write(kept, replace(read(kept, String), r"report_version = \d+" => "report_version = 99"))
+    files = try
+        render_figure(m; formats = [:png], verify = kept)
+    finally
+        P._FIGURE_PANEL_HOOK[] = nothing
+    end
+    @test files[end] == joinpath(paper, "once.render.toml")
+
+    # 7. Reports are checked before use: schema, types, paths, uniqueness and coverage are clean ArgumentErrors
+    two = manifest(joinpath(paper, "two.figure.toml"), [("a", "lines.csv", 1, 1), ("b", "heat.csv", 1, 2)])
+    render_figure(two; formats = [:png], digests = true)
+    good = P.TOML.parsefile(joinpath(paper, "two.render.toml"))
+    @test verify_figure(two; save_path = store).ok
+    function edited(f)
+        r = deepcopy(good); f(r)
+        file = joinpath(mktempdir(), "edited.render.toml")
+        open(io -> P.TOML.print(io, r), file, "w")
+        return file
+    end
+    entries(r) = r["digests"]["file"]
+    first_of(r, role) = entries(r)[findfirst(e -> e["role"] == role, entries(r))]
+    sentinel = joinpath(root, "sentinel.txt"); write(sentinel, "secret")
+    cases = [
+        ("only the manifest entry", r -> filter!(e -> e["role"] == "manifest", entries(r)), "has no digest entry"),
+        ("report_version = true", r -> (r["render"]["report_version"] = true), "report_version = true"),
+        ("render is a text", r -> (r["render"] = "x"), "no [render] table"),
+        ("digests.file is a text", r -> (r["digests"]["file"] = "x"), "list of tables"),
+        ("algorithm", r -> (r["digests"]["algorithm"] = "md5"), "algorithm"),
+        ("an absolute path", r -> (first_of(r, "csv")["path"] = sentinel), "no valid path"),
+        ("a run outside the store", r -> (first_of(r, "run")["path"] = "../sentinel.txt"), "no valid path"),
+        ("a role with another base", r -> (first_of(r, "run")["base"] = "manifest"), "base = \"store\""),
+        ("an unknown role", r -> (first_of(r, "csv")["role"] = "other"), "role = \"other\""),
+        ("bytes = true", r -> (first_of(r, "csv")["bytes"] = true), "bytes = true"),
+        ("a sha256 of the wrong form", r -> (first_of(r, "csv")["sha256"] = "abc"), "sha256 = \"abc\""),
+        ("an entry twice", r -> push!(entries(r), deepcopy(first_of(r, "run"))), "listed twice"),
+        ("an entry of no panel", r -> push!(entries(r), merge(first_of(r, "csv"), Dict("path" => "other.csv"))),
+         "belongs to no panel"),
+        ("two manifest entries", r -> push!(entries(r), merge(first_of(r, "manifest"), Dict("path" => "x.figure.toml"))),
+         "2 manifest entries"),
+        ("no panels", r -> delete!(r, "panel"), "no [[panel]]"),
+        ("outputs of the wrong form", r -> (r["render"]["outputs"] = ["two.png"]), "render.outputs"),
+        ("a panel renamed", r -> (r["panel"][1]["id"] = "z"), "not those of the manifest"),
+    ]
+    @testset "report refused: $name" for (name, change, fragment) in cases
+        bad = edited(change)
+        err = try verify_figure(two; report = bad, save_path = store); nothing catch e; e end
+        @test err isa ArgumentError && occursin(fragment, sprint(showerror, err))
+        @test !occursin("secret", sprint(showerror, err))
+        @test_throws ArgumentError render_figure(two; formats = [:png], verify = bad)
+    end
+    @test verify_figure(two; save_path = store).ok   # (the good report still verifies)
+
+    # 8. Run files: one replaced by an identical copy (another inode, same size and time stamp) during the render is
+    #    found; the same file left alone passes
+    run_b = data(first(only(filter(p -> p["id"] == "b", good["panel"]))["run_files"])["name"])
+    P._FIGURE_PANEL_HOOK[] = id -> if id == "a"
+        tmp = run_b * ".copy"; cp(run_b, tmp)
+        run(`touch -r $run_b $tmp`)
+        mv(tmp, run_b; force = true)
+    end
+    err = try
+        errtext(() -> render_figure(two; formats = [:png], digests = true))
+    finally
+        P._FIGURE_PANEL_HOOK[] = nothing
+    end
+    @test occursin("changed after the render started", err) && occursin(run_b, err)
+    @test render_figure(two; formats = [:png], digests = true) isa Vector{String}
+
+    # 9. Font files the panels name are fingerprinted (role "font", absolute path) and read again for each render
+    fm = manifest(joinpath(paper, "font.figure.toml"), [("a", "fonted.csv", 1, 1)])
+    files = render_figure(fm; formats = [:png], digests = true)
+    rep = P.TOML.parsefile(files[end])
+    fe = only(filter(e -> e["role"] == "font", rep["digests"]["file"]))
+    @test fe["base"] == "file" && fe["path"] == font && fe["sha256"] == sha(font) && fe["panels"] == ["a"]
+    @test only(rep["panel"])["font_files"] == [font]
+    png_dejavu = read(files[1])
+    @test verify_figure(fm; save_path = store).ok
+    cp(P.Makie.assetpath("fonts", "NotoSans-Bold.ttf"), font; force = true)
+    v = verify_figure(fm; save_path = store)
+    @test !v.ok && only(v.drift).role == "font" && only(v.drift).file == font
+    r = render_figures(fm; save_path = store, formats = [:png], digests = true, only_stale = true, io = devnull)
+    @test only(r.rows).status === :rendered && read(joinpath(paper, "font.png")) != png_dejavu
+    @test verify_figure(fm; save_path = store).ok
+
+    # 10. Manifest bounds: version = true, grid positions and spans (no overflow), capped diagnostics, page sizes
+    refused(text) = (f = joinpath(paper, "bad.figure.toml"); write(f, text); errtext(() -> P._read_figure(f)))
+    panel(extra = "") = "[[panel]]\nid = \"a\"\ncsv = \"lines.csv\"\n$extra"
+    @test occursin("version = true is not supported", refused("[figure]\nversion = true\nwidth = 17\n" * panel("row = 1\ncol = 1\n")))
+    err = refused("[figure]\nversion = 1\nwidth = 17\n" * panel("row = 2\ncol = 1\nrowspan = 9223372036854775807\n"))
+    @test occursin("rowspan = 9223372036854775807 must be a whole number from 1 to 100", err)
+    err = refused("[figure]\nversion = 1\nwidth = 17\n" * panel("row = 5000\ncol = 1\n"))
+    @test occursin("row = 5000 must be a whole number from 1 to 100", err) && length(err) < 1000
+    @test occursin("ends at 103", refused("[figure]\nversion = 1\nwidth = 17\n" * panel("row = 99\ncol = 1\nrowspan = 5\n")))
+    err = refused("[figure]\nversion = 1\nwidth = 17\n" * panel("row = 1\ncol = 1\n") *
+                  "[[guide]]\nid = \"g\"\nkind = \"legend\"\nmembers = [\"a\", \"a\"]\nrow = 1\ncol = 2\ncolspan = 9223372036854775807\n")
+    @test occursin("colspan = 9223372036854775807 must be a whole number from 1 to 100", err)
+    many = "[figure]\nversion = 1\nwidth = 17\n" * join(["[[panel]]\nid = \"p$i\"\ncsv = \"lines.csv\"\nrow = 1\ncol = $i\nbad$i = 1\n" for i in 1:30], "\n")
+    err = refused(many)
+    @test occursin("… and 10 more problems", err) && count("unknown key", err) == 20
+    @test occursin("a page is 1 to 14400 pt", refused("[figure]\nversion = 1\nwidth = 0.01\n" * panel("row = 1\ncol = 1\n")))
+    @test occursin("a page is 1 to 14400 pt", refused("[figure]\nversion = 1\nwidth = 600\n" * panel("row = 1\ncol = 1\n")))
+    @test occursin("dpi = 1 must be between 10 and 10000", refused("[figure]\nversion = 1\nwidth = 17\ndpi = 1\n" * panel("row = 1\ncol = 1\n")))
+    big = manifest(joinpath(paper, "big.figure.toml"), [("a", "lines.csv", 1, 1)]; figure = "width = 100\ndpi = 1000")
+    err = errtext(() -> render_figure(big; formats = [:png]))
+    @test occursin("the PNG would be 39370 × ", err) && !isfile(joinpath(paper, "big.png")) && isempty(stages(paper))
+    @test render_figure(big; formats = [:pdf]) == [joinpath(paper, "big.pdf"), joinpath(paper, "big.render.toml")]
     fresh_studio!()
 end
 

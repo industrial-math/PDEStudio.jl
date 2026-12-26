@@ -22,6 +22,11 @@ const _PAGE_UNITS = (:cm, :mm, :in, :pt)                  # (lengths of the page
 const _TAG_FONTS = ("regular", "bold", "italic", "bold_italic")
 const _FIGURE_FORMATS = (:png, :pdf, :svg)
 const _SCALE_WARNING = 0.5                                # (a page scale below this is warned about without min_scale)
+const _MAX_GRID = 100                                     # (the largest row or column of a page grid, spans included)
+const _MAX_ERRORS = 20                                    # (problems listed by one manifest error; the rest counted)
+const _PAGE_PT_LIMITS = (1.0, 14400.0)                    # (a page side in pt: at least 1 pt, at most 200 inch (PDF))
+const _PNG_PX_MAX = 32767                                 # (a PNG side in pixels (Cairo's image surfaces))
+const _DPI_LIMITS = (10.0, 10000.0)
 
 struct _FigurePanel
     id::String
@@ -47,6 +52,7 @@ end
 
 struct _FigureSpec
     path::String
+    bytes::Vector{UInt8}               # (the manifest's bytes as read once: parsed, and fingerprinted, from these)
     version::Int
     unit::Symbol
     width::Float64                     # (in `unit`)
@@ -94,11 +100,12 @@ function _read_figure(path::AbstractString)
     endswith(file, _FIGURE_SUFFIX) ||
         throw(ArgumentError("$(repr(path)): a figure manifest is a TOML file named <name>$(_FIGURE_SUFFIX)"))
     isfile(file) || throw(ArgumentError("figure manifest $(repr(path)) not found"))
+    bytes = read(file)   # (read once: what is parsed here is what a report fingerprints)
     toml = try
-        TOML.parsefile(file)
+        TOML.parse(String(copy(bytes)))
     catch e
         e isa TOML.ParserError || rethrow()
-        throw(ArgumentError("$(basename(file)) is no valid TOML: " * sprint(showerror, e)))
+        throw(ArgumentError("$(basename(file)) is no valid TOML: " * _short(sprint(showerror, e), 400)))
     end
     errs = String[]
     bad!(msg) = (push!(errs, msg); nothing)
@@ -117,7 +124,7 @@ function _read_figure(path::AbstractString)
     version = get(fig, "version", nothing)
     if isnothing(version)
         bad!("[figure]: `version` is missing (version = 1)")
-    elseif !(version isa Integer && version in _FIGURE_VERSIONS)
+    elseif !(version isa Integer && !(version isa Bool) && version in _FIGURE_VERSIONS)
         bad!("[figure]: version = $(repr(version)) is not supported (supported: $(join(_FIGURE_VERSIONS, ", ")))")
     end
     unit_text = get(fig, "unit", "cm")
@@ -148,6 +155,13 @@ function _read_figure(path::AbstractString)
         bad!("[figure]: margin = $(repr(m)) must be a non-negative number or [left, right, bottom, top]")
     end
     dpi = length_value("dpi", 300; positive = true)
+    first(_DPI_LIMITS) <= dpi <= last(_DPI_LIMITS) ||
+        bad!("[figure]: dpi = $(repr(get(fig, "dpi", 300))) must be between $(Int(first(_DPI_LIMITS))) and " *
+             "$(Int(last(_DPI_LIMITS)))")
+    width_pt = width * _LENGTH_UNITS[unit] * 0.75
+    first(_PAGE_PT_LIMITS) <= width_pt <= last(_PAGE_PT_LIMITS) ||
+        bad!("[figure]: width = $(repr(get(fig, "width", nothing))) $unit is $(round(width_pt; sigdigits = 4)) pt: " *
+             "a page is $(Int(first(_PAGE_PT_LIMITS))) to $(Int(last(_PAGE_PT_LIMITS))) pt (200 inch) wide")
     background = get(fig, "background", nothing)
     if !isnothing(background)
         try
@@ -200,14 +214,8 @@ function _read_figure(path::AbstractString)
                                      "doesn't restyle a panel, edit its CSV in the studio instead)")
         end
         (id isa AbstractString && !isempty(strip(id))) || (bad!("$name: `id` must be a non-empty text"); id = "#$i")
-        function position(key, default)
-            v = get(e, key, default)
-            isnothing(v) && (bad!("$name: `$key` is missing"); return 1)
-            (v isa Integer && !(v isa Bool) && v >= 1) || (bad!("$name: $key = $(repr(v)) must be a whole number ≥ 1"); return 1)
-            return Int(v)
-        end
-        row, col = position("row", nothing), position("col", nothing)
-        rowspan, colspan = position("rowspan", 1), position("colspan", 1)
+        row, rowspan = _grid_place(bad!, name, e, "row", "rowspan")
+        col, colspan = _grid_place(bad!, name, e, "col", "colspan")
         tag = get(e, "tag", "")
         tag isa AbstractString || (bad!("$name: tag = $(repr(tag)) must be a text"); tag = "")
         given = get(e, "csv", nothing)
@@ -249,10 +257,37 @@ function _read_figure(path::AbstractString)
             any(k -> last(k) == c, keys(owner)) || bad!("column $c has no panel (columns 1…$ncols must all be used)")
         end
     end
-    isempty(errs) ||
-        throw(ArgumentError("invalid figure manifest $(basename(file)):\n  - " * join(unique(errs), "\n  - ")))
-    return _FigureSpec(file, version, unit, width, colgap, rowgap, margin, dpi, background, tag_fontsize,
+    isempty(errs) || throw(ArgumentError("invalid figure manifest $(basename(file)):\n  - " * _error_list(errs)))
+    return _FigureSpec(file, bytes, version, unit, width, colgap, rowgap, margin, dpi, background, tag_fontsize,
                        Symbol(tf), tag_color, min_scale, panels, guides)
+end
+
+# A position in the page grid and its span (`key`, `spankey` of the table `e`), both whole numbers ≥ 1 that end at row
+# or column `_MAX_GRID` at most (checked before any range is built, so nothing overflows or enumerates a huge grid);
+# problems go to `bad!` and give (1, 1)
+function _grid_place(bad!, name, e, key, spankey)
+    function whole(k, default)
+        v = get(e, k, default)
+        isnothing(v) && (bad!("$name: `$k` is missing"); return nothing)
+        (v isa Integer && !(v isa Bool) && 1 <= v <= _MAX_GRID) ||
+            (bad!("$name: $k = $(_short(repr(v), 40)) must be a whole number from 1 to $_MAX_GRID"); return nothing)
+        return Int(v)
+    end
+    at, span = whole(key, nothing), whole(spankey, 1)
+    (isnothing(at) || isnothing(span)) && return 1, 1
+    if at + span - 1 > _MAX_GRID
+        bad!("$name: $key = $at with $spankey = $span ends at $(at + span - 1), beyond the largest grid position " *
+             "$_MAX_GRID")
+        return 1, 1
+    end
+    return at, span
+end
+
+# The problems of a manifest as a list, the first `_MAX_ERRORS` of them (and how many more there are)
+function _error_list(errs)
+    errs = unique(errs)
+    shown = join(first(errs, _MAX_ERRORS), "\n  - ")
+    return length(errs) <= _MAX_ERRORS ? shown : shown * "\n  - … and $(length(errs) - _MAX_ERRORS) more problems"
 end
 
 # Reads the `[[guide]]` tables (`entries`; `nothing`: none) against the panels; problems go to `bad!`
@@ -313,15 +348,9 @@ function _read_guides!(bad!, entries, panels::Vector{_FigurePanel})
                 rows, cols = 0:0, minimum(p -> p.col, known):maximum(p -> p.col + p.colspan - 1, known)
             end
         elseif has_cell
-            function position(key, default)
-                v = get(e, key, default)
-                isnothing(v) && (bad!("$name: `$key` is missing"); return 1)
-                (v isa Integer && !(v isa Bool) && v >= 1) ||
-                    (bad!("$name: $key = $(repr(v)) must be a whole number ≥ 1"); return 1)
-                return Int(v)
-            end
-            r, c = position("row", nothing), position("col", nothing)
-            rows, cols = r:(r + position("rowspan", 1) - 1), c:(c + position("colspan", 1) - 1)
+            r, rs = _grid_place(bad!, name, e, "row", "rowspan")
+            c, cs = _grid_place(bad!, name, e, "col", "colspan")
+            rows, cols = r:(r + rs - 1), c:(c + cs - 1)
         else
             bad!("$name: say where it is drawn: `edge` (\"right\", \"left\", \"top\" or \"bottom\" of the page) " *
                  "or a cell of its own (`row`, `col`)")
@@ -459,11 +488,13 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   without sharing). Only if the members' guides agree as drawn (entries, labels, glyphs; colour range, map, norm,
   clipping, label); otherwise the render fails before writing, naming the guide, panels and property. Nothing of a
   panel's scales, ranges or styles changes.
-- All or nothing: the files are written into a temporary folder and moved into place only after every panel
-  succeeded. A failure (missing store or runs, an unsupported plot style, pending changes, a blank image) throws an
-  error naming the panel id, its CSV and a repair hint, and leaves earlier output untouched.
+- All or nothing: the files are written into a temporary folder and renamed into place (the report last) only after
+  every panel succeeded; a move that fails puts back the files already moved. A failure (missing store or runs, an
+  unsupported plot style, pending changes, a blank image) throws an error naming the panel id, its CSV and a repair
+  hint, and leaves earlier output untouched. A folder, link, special file or input file at an output name is refused
+  before drawing (nothing is removed); so is a PNG or page size that can't be written.
 - `digests = true`: the report also records the SHA-256 and size of every input file (the manifest, panel CSVs,
-  blueprint files and the run files the panels resolved; each file once), as file-change fingerprints (a CSV exported
+  blueprint files, font files and the run files the panels resolved; each file once), as file-change fingerprints (a CSV exported
   again or a run file with a cached conversion differs, although nothing plotted changed). The inputs are read before
   and after drawing; a file that changed during the render fails it.
 - `verify = report` (a report's path, or `true` for `<out>.render.toml`; implies `digests = true`): first checks the
@@ -490,17 +521,24 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
     manager.is_open &&
         throw(ArgumentError("render_figure draws its panels in a studio of its own and would replace the open " *
                             "studio: close it first (`reset_plotter!()`), or render in another Julia process"))
-    # explicit verification against an earlier report (before anything is drawn), and the inputs' digests
+    # where the files go (checked now, before anything is drawn, and again just before they are moved into place)
+    targets = [[base * ".$f" for f in fmts]; base * ".render.toml"]
+    inputs = unique(String[spec.path; [p.csv for p in spec.panels]; reduce(vcat, [_blueprint_files(p.csv) for p in spec.panels])])
+    _check_destinations(spec, targets, inputs)
+    # explicit verification against an earlier report (before anything is drawn), and the inputs' digests. The report
+    # is read and checked once: the check after drawing compares with the same baseline.
     vreport = verify === true ? base * ".render.toml" : verify isa AbstractString ? abspath(verify) : nothing
+    baseline = isnothing(vreport) ? nothing : _load_report(vreport)
     digests |= !isnothing(vreport)
     hasher = Dict{String, Any}()                       # (file => (sha256, bytes) as read before and while drawing)
-    if !isnothing(vreport)
-        v = _verify(spec.path, vreport, store, f -> _fingerprint!(hasher, f))
+    hasher[spec.path] = _fingerprint_bytes(spec.bytes) # (the manifest: the bytes parsed are the bytes fingerprinted)
+    if !isnothing(baseline)
+        v = _verify(spec.path, baseline, store, f -> _fingerprint!(hasher, f), spec.bytes)
         v.ok || error(_verification_text(v; rendering = true))
     end
     track = _FileTrack(dirname(spec.path), joinpath(store, "data"))
-    changed_while = String[]                             # (run files whose time stamp or size changed since the start)
-    stats0 = Dict{String, Tuple{Float64, Int}}()
+    changed_while = String[]                             # (run files whose time stamp, size or inode changed since the start)
+    stats0 = Dict{String, Tuple{Float64, Int, UInt}}()
     if digests
         _track!(track, "manifest", spec.path, nothing)
         for p in spec.panels
@@ -544,6 +582,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                 push!(tags, label)
             end
             collector = _WarnCollector(Base.CoreLogging.current_logger(), String[])
+            _forget_font_files!()   # (a font file is read again for each panel: the one drawn is the one fingerprinted)
             axes = try
                 Base.CoreLogging.with_logger(collector) do
                     reset_manager!()
@@ -559,7 +598,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                                       "row" => p.row, "col" => p.col, "rowspan" => p.rowspan, "colspan" => p.colspan,
                                       "tag" => p.tag, "style" => string(manager.widgets[:plot_style].selection[]),
                                       "axes" => length(axes), "run_files" => _panel_run_files(store),
-                                      "warnings" => unique(collector.warnings))
+                                      "font_files" => _panel_font_files(), "warnings" => unique(collector.warnings))
             push!(drawn, (axes, label))
             bp = _panel_blueprint(p.csv)
             isempty(bp) || (entry["blueprint"] = bp)
@@ -587,6 +626,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             error("figure $(basename(spec.path)): the page width $(spec.width) $(spec.unit) leaves no room for " *
                   "the panels after the gaps and margins")
         H = Float64(size(fig.scene)[2])
+        _check_page_size(spec, fmts, W * s * 0.75, H * s * 0.75)
         # where each panel landed: the plot area of its first axis, in units of the page figure (from the bottom left)
         # and its tag (the box of the tag's text with its padding), both in units of the page figure
         for (entry, (axes, label)) in zip(report_panels, drawn)
@@ -614,6 +654,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         end
 
         files = String[]
+        outputs = Dict{String, Any}[]                       # (the images, as written: name, format, size, SHA-256)
         for f in fmts
             file = joinpath(stage, basename(base) * ".$f")
             if f === :png
@@ -624,10 +665,13 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                 save(file, fig; backend = CairoMakie, pt_per_unit = s * 0.75)
             end
             push!(files, file)
+            sha, bytes = _fingerprint(file)
+            push!(outputs, Dict{String, Any}("format" => string(f), "path" => basename(file), "sha256" => sha,
+                                             "bytes" => bytes))
         end
         # the inputs read again after drawing: a file that changed during the render fails it (and a verified one must
         # still match its report)
-        digests && _check_unchanged(spec, track, hasher, changed_while, vreport, store)
+        digests && _check_unchanged(spec, track, hasher, changed_while, baseline, store)
 
         pt = s * 0.75
         page = Dict{String, Any}(
@@ -648,7 +692,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         report = Dict{String, Any}(
             "render" => Dict{String, Any}("manifest" => spec.path, "version" => spec.version,
                                           "time" => string(Dates.now()), "store" => store,
-                                          "outputs" => [base * ".$f" for f in fmts],
+                                          "outputs" => outputs,
                                           "operations" => vcat(["uniform page scale $(round(s; sigdigits = 6))",
                                                                 "page tags ($(count(p -> !isempty(p.tag), spec.panels)))"],
                                                                [r["operation"] for r in report_guides]),
@@ -662,13 +706,11 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         open(io -> TOML.print(io, report; sorted = true), report_file, "w")
         push!(files, report_file)
 
-        # everything succeeded: move the files into place
-        targets = String[]
-        for f in files
-            target = joinpath(dirname(base), basename(f))
-            mv(f, target; force = true)
-            push!(targets, target)
-        end
+        # everything succeeded: the destinations checked again (now with the run and font files read), then the files
+        # moved into place, the report last; a failing move puts back what was there
+        used = [joinpath(store, "data", rf["name"]) for e in report_panels for rf in e["run_files"]]
+        _check_destinations(spec, targets, unique([inputs; used; [f for e in report_panels for f in e["font_files"]]]))
+        _publish!(files, targets, stage)
         return targets
     finally
         rm(stage; recursive = true, force = true)
@@ -690,6 +732,105 @@ function _use_store!(store::AbstractString)
         PDEStudioCore._SAVE_ROOT_PATH[] = store
     else
         set_save_path!(store)
+    end
+    return nothing
+end
+
+# Refuses destinations that can't be replaced by a file safely (before anything is drawn and again before publishing):
+# a folder, a link, something that is no regular file, an input of the render, or a parent that is no folder. All
+# problems in one error; nothing is written.
+function _check_destinations(spec, targets, inputs)
+    probs = String[]
+    parent = dirname(first(targets))
+    ispath(parent) && !isdir(parent) && push!(probs, "$parent (the output folder) exists and is no folder")
+    for t in targets
+        if islink(t)
+            push!(probs, "$t is a symbolic link (to $(readlink(t))): remove it, or choose another `out`")
+        elseif isdir(t)
+            push!(probs, "$t is a folder: a render never replaces a folder (move it away, or choose another `out`)")
+        elseif ispath(t) && !isfile(t)
+            push!(probs, "$t exists and is no regular file (a device, a pipe or a socket)")
+        elseif isfile(t)
+            i = findfirst(f -> ispath(f) && samefile(f, t), inputs)
+            isnothing(i) || push!(probs, "$t is an input of the figure ($(inputs[i])): choose another `out`")
+        end
+    end
+    isempty(probs) ||
+        throw(ArgumentError("figure $(basename(spec.path)): can't write its output (nothing was written):\n  - " *
+                            join(probs, "\n  - ")))
+    return nothing
+end
+
+# A test seam: called with the destination before each file is moved into place (`nothing`: not called)
+const _FIGURE_PUBLISH_HOOK = Ref{Any}(nothing)
+
+# Moves the staged `files` to `targets` (each a rename in the same folder, replacing a file atomically; never a
+# recursive removal). The file a target replaces is kept (a hard link, or a copy, in `stage`) until all are in place:
+# when a move fails, the targets already moved are put back as they were (or removed if they didn't exist), and the
+# error is thrown. (Per file: a crash of the process in between can leave a mixed set.)
+function _publish!(files, targets, stage)
+    moved = Tuple{String, Union{Nothing, String}}[]   # (target, the old file kept, or nothing)
+    try
+        for (i, (f, t)) in enumerate(zip(files, targets))
+            old = nothing
+            if isfile(t)
+                old = joinpath(stage, ".previous_$i")
+                try
+                    hardlink(t, old)
+                catch
+                    cp(t, old)
+                end
+            end
+            push!(moved, (t, old))
+            isnothing(_FIGURE_PUBLISH_HOOK[]) || _FIGURE_PUBLISH_HOOK[](t)
+            Base.Filesystem.rename(f, t)
+        end
+    catch e
+        for (t, old) in Iterators.reverse(moved)
+            try
+                if isnothing(old)
+                    isfile(t) && !islink(t) && rm(t)
+                else
+                    Base.Filesystem.rename(old, t)
+                end
+            catch e2
+                @error "render_figure: could not put back $t (the previous file is $(something(old, "none")))" exception = e2
+            end
+        end
+        e isa InterruptException && rethrow()
+        throw(ErrorException("render_figure: moving the files into place failed, the previous files were put back " *
+                             "(nothing was written): " * _short(sprint(showerror, e), 300)))
+    end
+    return nothing
+end
+
+# Refuses a page whose images can't be written as asked (before Cairo): sides of `w` × `h` pt
+function _check_page_size(spec, fmts, w, h)
+    lo, hi = _PAGE_PT_LIMITS
+    probs = String[]
+    (lo <= w <= hi && lo <= h <= hi) ||
+        push!(probs, "the page is $(round(w; sigdigits = 4)) × $(round(h; sigdigits = 4)) pt; each side must be " *
+                     "$(Int(lo)) to $(Int(hi)) pt")
+    if :png in fmts
+        px = (w, h) ./ 72 .* spec.dpi
+        all(x -> 1 <= round(x) <= _PNG_PX_MAX, px) ||
+            push!(probs, "the PNG would be $(round(Int, px[1])) × $(round(Int, px[2])) pixels at $(spec.dpi) dpi; " *
+                         "each side must be 1 to $_PNG_PX_MAX pixels (change `dpi` or `width`)")
+    end
+    isempty(probs) || error("figure $(basename(spec.path)): " * join(probs, "; ") * " (nothing was written)")
+    return nothing
+end
+
+# File-backed fonts: the panel's font file (`axis_general.font` naming a file), as an absolute path, or none
+function _panel_font_files()
+    key = strip(string(get(get(manager.ui, :axis_general, Dict{Symbol, Any}()), :font, "default")))
+    (isempty(key) || key == "default" || !isfile(key)) && return String[]
+    return [normpath(abspath(key))]
+end
+# Drops the cached fonts read from files (`_FONT_CACHE` is keyed by the text): the next use reads the file again
+function _forget_font_files!()
+    lock(_FONT_CACHE_LOCK) do
+        foreach(k -> isfile(k) && delete!(_FONT_CACHE, k), collect(keys(_FONT_CACHE)))
     end
     return nothing
 end
