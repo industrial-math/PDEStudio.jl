@@ -115,6 +115,12 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   holds it; `_guide_signature`), then hidden (`blockscene.visible`, their layout space stays) and a copy of the first
   member's is drawn in the page grid. Never change a panel's ranges, colour maps or styles there, and never fall back
   to unshared guides silently; the legend's entry identities come from `manager.legend_ids`.
+- Digests, verification and batches (phase 4, `src/FigureVerify.jl`): `digests = true` fingerprints the input files
+  (SHA-256 of the bytes, each file once, paths relative to the manifest's folder or the store's `data/`); they are
+  file-change fingerprints, never described as fingerprints of the plotted values. `verify_figure` reads files only
+  (no studio, no writes). A render with digests reads the inputs before and after drawing and fails on a change;
+  `_FIGURE_PANEL_HOOK` (called after each panel) is the test seam for that. Bump `_REPORT_VERSION` when the report's
+  digest schema changes.
 
 ## Conventions
 

@@ -11,6 +11,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
   docs. Lines and heatmaps (flat and surface) are supported so far. Set `min_scale` in the manifest to make a page
   that would shrink the panels too far an error; tags sit at each cell's top-left corner. Panels whose legends or
   colourbars agree can share one (`[[guide]]` in the manifest); a requested sharing that doesn't fit is an error.
+  For release builds, `render_figure(...; digests = true)` fingerprints the inputs in the report,
+  `verify_figure` / `render_figure(...; verify = true)` check them against it, and `render_figures` renders a folder of
+  manifests in one go (`only_stale = true` skips the up-to-date ones).
 
 ## 0.9.5 - 2026-12-25
 

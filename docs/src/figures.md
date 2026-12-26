@@ -215,6 +215,79 @@ source panel, the placement (edge or cell, with rows and columns), the hidden gu
 `removed_boxes`) and the box of the drawn copy (`box`, with its tick labels and label); the applied operations list
 it too.
 
+### Digests and verification (release builds)
+
+While you work on a paper, paths stay live: edit a panel, export it, render again; nothing needs rehashing. For a
+release build (the figures you submit), the render report can also fingerprint the inputs, and a later build can be
+checked against it.
+
+- **`render_figure(path; digests = true)`** adds a `[digests]` table to the report: the SHA-256 and size of every input
+  file, each listed once with its `role` (`manifest`, `csv`, `blueprint`, `run`), the panels that use it and its `path`,
+  relative to the manifest's folder (`base = "manifest"`: the manifest, the panel CSVs, the files of their blueprint
+  folders) or to the store's `data/` folder (`base = "store"`: the run files the panels actually resolved). Every
+  panel also gets `csv_sha256`, a `sha256` per run file and its blueprint's `files`. The report says
+  `report_version = 2` and `digests = true` in `[render]`.
+- **These are file-change fingerprints**, not fingerprints of what is plotted. Any byte counts: a panel CSV exported
+  again with the same settings differs (its time stamp row), and a whole run file is hashed, so a conversion that
+  PDEStudioCore cached into it (`enable_cache!`) changes its digest although its values are the same. A digest says
+  *that* a file changed, not what. Hashing reads every run file of the figure, which takes time for large stores.
+- **A file changing during the render** fails it (with `digests = true`): the inputs are read before drawing (run files
+  right after their panel is drawn, with their time stamps and sizes from the start of the render) and again after
+  drawing; a difference lists the files with their digests before and after, and nothing is written.
+- **`verify_figure(path; report, save_path)`** checks a manifest against a report **without rendering**: it reads the
+  files the report lists, resolved relative to the manifest as it is now and to the store `save_path`, and compares
+  digests and sizes. Nothing is drawn or written, and an open studio is left alone. It returns a
+  `FigureVerification` (`ok`, `drift`, `notes`); printing it lists each differing file:
+
+  ```text
+  figure f3.figure.toml differs from its render report paper/figs/f3.render.toml in 1 of 36 files:
+    - csv ../heat.csv (/home/me/paper/heat.csv):
+        expected sha256 e2a14cb8… (6905 bytes)
+        observed sha256 f941ce42… (6906 bytes)
+    repair: if the changes are intended, render again with `digests = true` (without `verify`); …
+  ```
+
+  A missing file is `observed missing`. A tree moved to another folder (manifest, CSVs and blueprints together) is
+  compared by content and passes; the move, another store and other package versions are listed as `notes`, which
+  don't fail the check (the versions of PDEStudio, PDEStudioCore, Makie and CairoMakie are information: the digests
+  check the files, not the code that draws them). A report without digests, or of a newer report version, is refused
+  with an `ArgumentError`.
+- **`render_figure(path; verify = report)`** (or `verify = true` for `<out>.render.toml`) runs that check first and
+  fails before drawing on any drift; after drawing it checks once more. It also writes a report with digests.
+- **Accepting an edit** is a render with `digests = true` and without `verify`: its report replaces the old one only
+  once the render succeeded (a failing render leaves the old report and images as they were).
+
+### Several figures: `render_figures`
+
+`render_figures(folder; save_path, formats, digests, only_stale)` renders every `*.figure.toml` below a folder (or a
+list of manifests) one after the other in the current Julia process, each next to its manifest. A failing manifest
+doesn't stop the others; its earlier output stays as it was. It prints a table and returns it, with the number of
+failures and an `outcome` (0 if none failed, 1 otherwise) for a build script's exit code; it never exits itself.
+
+```text
+manifest        status    seconds  error
+f1.figure.toml  rendered      2.7
+f2.figure.toml  skipped       0.0  (up to date)
+f3.figure.toml  failed        3.1  figure f3.figure.toml: page scale 0.406 is below min_scale 1.0: …
+3 manifests: 1 rendered, 1 skipped, 1 failed
+```
+
+With `only_stale = true` (it needs `digests = true`) a manifest is skipped when its outputs in `formats` and its report
+exist and the report's digests still match its files (as `verify_figure` checks); everything else is rendered.
+
+**A release build**, for example:
+
+```julia
+using PDEStudio
+r = render_figures("paper/figures"; save_path = "/data/runs", digests = true)   # once: images and reports
+# … later, before submitting: render only what changed, or check without rendering
+r = render_figures("paper/figures"; save_path = "/data/runs", digests = true, only_stale = true)
+exit(r.outcome)
+verify_figure("paper/figures/fig3.figure.toml"; save_path = "/data/runs").ok
+```
+
+Render in the same project environment you check with; the report records the versions that drew each figure.
+
 ### Limits (version 1)
 
 - **Plot styles:** lines (1D, also comparison grids, blueprints and stored runs), flat heatmaps and heatmap
@@ -222,8 +295,12 @@ it too.
 - **Shared guides** only as described above: no common colour range, no shared axes or limits across panels, no
   sharing of comparison grids or categorical legends, and the members' own space isn't closed up.
 - `render_figure` uses a studio of its own and refuses to run while a studio window is open (close it with
-  `reset_plotter!()`, or render from another Julia process). Panels are drawn one after the other.
+  `reset_plotter!()`, or render from another Julia process). Panels are drawn one after the other, and so are the
+  manifests of `render_figures`.
 
 ```@docs
 render_figure
+verify_figure
+render_figures
+PDEStudio.FigureVerification
 ```

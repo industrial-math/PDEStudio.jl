@@ -436,8 +436,8 @@ function _layout_page!(fig, spec, tags, s)
 end
 
 """
-    render_figure(path; out = <path without .figure.toml>, save_path = get_save_path(), formats = [:png, :pdf])
-        -> Vector{String}
+    render_figure(path; out = <path without .figure.toml>, save_path = get_save_path(), formats = [:png, :pdf],
+                  digests = false, verify = nothing) -> Vector{String}
 
 Renders the publication figure of the manifest `path` (a `<name>.figure.toml`, see the documentation page
 *Publication Figures*): each panel's state CSV drawn as the studio's export draws it, the panels in their cells of
@@ -462,20 +462,27 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
 - All or nothing: the files are written into a temporary folder and moved into place only after every panel
   succeeded. A failure (missing store or runs, an unsupported plot style, pending changes, a blank image) throws an
   error naming the panel id, its CSV and a repair hint, and leaves earlier output untouched.
+- `digests = true`: the report also records the SHA-256 and size of every input file (the manifest, panel CSVs,
+  blueprint files and the run files the panels resolved; each file once), as file-change fingerprints (a CSV exported
+  again or a run file with a cached conversion differs, although nothing plotted changed). The inputs are read before
+  and after drawing; a file that changed during the render fails it.
+- `verify = report` (a report's path, or `true` for `<out>.render.toml`; implies `digests = true`): first checks the
+  inputs against that earlier report as [`verify_figure`](@ref) does, and fails before drawing if anything differs,
+  listing the files with their expected and observed digests (and again after drawing). Accept intended edits by
+  rendering with `digests = true` and without `verify`: the new report replaces the old one only once the render
+  succeeded.
 
 ```julia
 render_figure("paper/fig3.figure.toml"; save_path = "/data/runs")   # paper/fig3.png, .pdf, .render.toml
+render_figure("paper/fig3.figure.toml"; save_path = "/data/runs", verify = true)   # a release build
 ```
 """
 function render_figure(path::AbstractString; out::Union{Nothing, AbstractString} = nothing,
-                       save_path::AbstractString = get_save_path(), formats = [:png, :pdf])
+                       save_path::AbstractString = get_save_path(), formats = [:png, :pdf], digests::Bool = false,
+                       verify::Union{Nothing, Bool, AbstractString} = nothing)
     spec = _read_figure(path)
-    formats isa Union{Symbol, AbstractString} && (formats = [formats])
-    fmts = unique(Symbol.(lowercase.(string.(collect(formats)))))
-    (!isempty(fmts) && all(in(_FIGURE_FORMATS), fmts)) ||
-        throw(ArgumentError("formats = $(repr(formats)): one or more of $(join(repr.(_FIGURE_FORMATS), ", "))"))
-    base = isnothing(out) ? spec.path[1:end-length(_FIGURE_SUFFIX)] : abspath(out)
-    base = replace(base, r"\.(png|pdf|svg)$"i => "")
+    fmts = _figure_formats(formats)
+    base = _figure_base(spec.path, out)
     store = abspath(save_path)
     isdir(joinpath(store, "data")) ||
         throw(ArgumentError("save_path = $(repr(save_path)) is no store: it has no data folder with run files " *
@@ -483,6 +490,26 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
     manager.is_open &&
         throw(ArgumentError("render_figure draws its panels in a studio of its own and would replace the open " *
                             "studio: close it first (`reset_plotter!()`), or render in another Julia process"))
+    # explicit verification against an earlier report (before anything is drawn), and the inputs' digests
+    vreport = verify === true ? base * ".render.toml" : verify isa AbstractString ? abspath(verify) : nothing
+    digests |= !isnothing(vreport)
+    hasher = Dict{String, Any}()                       # (file => (sha256, bytes) as read before and while drawing)
+    if !isnothing(vreport)
+        v = _verify(spec.path, vreport, store, f -> _fingerprint!(hasher, f))
+        v.ok || error(_verification_text(v; rendering = true))
+    end
+    track = _FileTrack(dirname(spec.path), joinpath(store, "data"))
+    changed_while = String[]                             # (run files whose time stamp or size changed since the start)
+    stats0 = Dict{String, Tuple{Float64, Int}}()
+    if digests
+        _track!(track, "manifest", spec.path, nothing)
+        for p in spec.panels
+            _track!(track, "csv", p.csv, p.id)
+            foreach(f -> _track!(track, "blueprint", f, p.id), _blueprint_files(p.csv))
+        end
+        foreach(t -> _fingerprint!(hasher, t.file), track.order)
+        stats0 = _store_stats(track.data)
+    end
 
     backend = Makie.current_backend()
     old_store = get_save_path()
@@ -536,7 +563,9 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             push!(drawn, (axes, label))
             bp = _panel_blueprint(p.csv)
             isempty(bp) || (entry["blueprint"] = bp)
+            digests && _panel_digests!(entry, p, track, hasher, stats0, changed_while)
             push!(report_panels, entry)
+            isnothing(_FIGURE_PANEL_HOOK[]) || _FIGURE_PANEL_HOOK[](p.id)   # (a test seam: after a panel is drawn)
         end
 
         # the shared guides: all checked before any is drawn (an error names the guide, panels and property)
@@ -596,6 +625,9 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             end
             push!(files, file)
         end
+        # the inputs read again after drawing: a file that changed during the render fails it (and a verified one must
+        # still match its report)
+        digests && _check_unchanged(spec, track, hasher, changed_while, vreport, store)
 
         pt = s * 0.75
         page = Dict{String, Any}(
@@ -621,9 +653,11 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                                                                 "page tags ($(count(p -> !isempty(p.tag), spec.panels)))"],
                                                                [r["operation"] for r in report_guides]),
                                           "loaded" => _loaded_versions(),
-                                          "project" => something(Base.active_project(), "")),
+                                          "project" => something(Base.active_project(), ""),
+                                          "report_version" => _REPORT_VERSION, "digests" => digests),
             "page" => page, "panel" => report_panels)
         isempty(report_guides) || (report["guide"] = report_guides)
+        digests && (report["digests"] = _digest_report(track, hasher, store))
         report_file = joinpath(stage, basename(base) * ".render.toml")
         open(io -> TOML.print(io, report; sorted = true), report_file, "w")
         push!(files, report_file)

@@ -7623,6 +7623,240 @@ ingroup("agent") && @testset "Figure guides: shared legends and colourbars in re
     fresh_studio!()
 end
 
+ingroup("agent") && @testset "Figure digests, verification and batches: verify_figure, render_figures (headless)" begin
+    # Phase 4 of the publication figures (plans/2026-12-25-review-publication-plan.md §1, §3, §5): opt-in SHA-256
+    # file-change fingerprints in the render report, explicit verification against a report without rendering, a
+    # render that fails on drift (before drawing) or on a file changing while it draws, and a serial batch.
+    P = PDEStudio
+    fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!(); set_compute!(true))
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    sha(f) = bytes2hex(open(P.SHA.sha256, f))
+    data(name) = joinpath(store, "data", name)
+    # every file below `dir` with its checksum and time stamp (and the folders)
+    function tree(dir)
+        out = Dict{String, Any}()
+        for (d, dirs, files) in walkdir(dir)
+            for x in dirs; out[relpath(joinpath(d, x), dir)] = "dir"; end
+            for f in files; out[relpath(joinpath(d, f), dir)] = (sha(joinpath(d, f)), mtime(joinpath(d, f))); end
+        end
+        return out
+    end
+    function manifest(file, panels; figure = "width = 17\ncolgap = 0.5")
+        body = "[figure]\nversion = 1\n$figure\n"
+        for (id, csv, r, c) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n"
+        end
+        write(file, body)
+        return file
+    end
+    # a file changed for a moment: `f` runs with the file's bytes changed (one appended), then the bytes are put back
+    function changed(f, file; bytes = UInt8[0x20])
+        old = read(file); t = mtime(file)
+        try
+            write(file, [old; bytes])
+            return f()
+        finally
+            write(file, old)
+        end
+    end
+    shown(v) = sprint(show, MIME"text/plain"(), v)
+
+    # --- the fixtures: panel CSVs exported by the studio (lines, heatmap, a blueprint) ---------------------------
+    launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+    studio_export(joinpath(paper, "lines"); formats = [:png])
+    launch_plotter(test_heat_2d(); style = :heatmap)
+    studio_export(joinpath(paper, "heat"); formats = [:png])
+    bpdir = joinpath(paper, "cfg"); mkpath(bpdir)
+    write(joinpath(bpdir, "panel_cfg.jl"), "c = test_advection_1d(); c.shared[:N] = 30; c\n")
+    reset_plotter!(); reset_manager!(); launch_plotter(test_heat_1d(); style = :lines)
+    set_sim_config!(joinpath(bpdir, "panel_cfg.jl")); studio_press!(:run)
+    studio_export(joinpath(paper, "blueprint"); formats = [:png])
+    fresh!()
+    bp_folder = joinpath(paper, P._read_csv(joinpath(paper, "blueprint.csv"))[2]["Metadata"]["General"]["blueprint"])
+    @test isdir(bp_folder)
+    # "a" and "d" show the same CSV (and the same runs): their files are fingerprinted once
+    fig = manifest(joinpath(paper, "fig.figure.toml"),
+                   [("a", "lines.csv", 1, 1), ("b", "heat.csv", 1, 2), ("c", "blueprint.csv", 2, 1), ("d", "lines.csv", 2, 2)])
+
+    # 1. Without digests (the default): no digests in the report, which has a version; verifying against it is refused
+    files0 = render_figure(fig; formats = [:png])
+    rep0 = report(files0)
+    @test !haskey(rep0, "digests") && rep0["render"]["digests"] == false && rep0["render"]["report_version"] == 2
+    @test all(p -> !haskey(p, "csv_sha256") && all(f -> !haskey(f, "sha256"), p["run_files"]), rep0["panel"])
+    @test_throws "has no digests" verify_figure(fig; save_path = store)
+    @test_throws "has no digests" render_figure(fig; formats = [:png], verify = true)
+
+    # 2. With digests: each input file once, with its role, relative path, SHA-256, size and panels
+    files1 = render_figure(fig; formats = [:png, :pdf], digests = true)
+    rep1 = report(files1)
+    @test rep1["render"]["digests"] == true && rep1["digests"]["algorithm"] == "sha256"
+    @test occursin("file-change fingerprints", rep1["digests"]["note"]) && occursin("conversion", rep1["digests"]["note"])
+    entries = rep1["digests"]["file"]
+    @test allunique([(e["base"], e["path"]) for e in entries])
+    @test Set(e["role"] for e in entries) == Set(["manifest", "csv", "blueprint", "run"])
+    for e in entries
+        file = e["base"] == "store" ? data(e["path"]) : joinpath(paper, e["path"])
+        @test e["sha256"] == sha(file) && e["bytes"] == filesize(file)
+    end
+    byrole(r, path) = only(filter(e -> e["role"] == r && e["path"] == path, entries))
+    @test byrole("manifest", "fig.figure.toml")["panels"] == String[]
+    @test byrole("csv", "lines.csv")["panels"] == ["a", "d"] && byrole("csv", "heat.csv")["panels"] == ["b"]
+    bp_entries = filter(e -> e["role"] == "blueprint", entries)
+    @test any(e -> e["path"] == joinpath(basename(bp_folder), "blueprint.csv"), bp_entries) &&
+          all(e -> e["panels"] == ["c"], bp_entries) && length(bp_entries) >= 2
+    runs = filter(e -> e["role"] == "run", entries)
+    by_id(rep, id) = only(filter(p -> p["id"] == id, rep["panel"]))
+    @test Set(e["path"] for e in runs) == Set(f["name"] for p in rep1["panel"] for f in p["run_files"])
+    @test all(e -> e["base"] == "store", runs) && length(runs) == length(unique(e["path"] for e in runs))
+    @test all(e -> e["panels"] == ["a", "d"], filter(e -> e["path"] in [f["name"] for f in by_id(rep1, "a")["run_files"]], runs))
+    @test by_id(rep1, "a")["csv_sha256"] == sha(joinpath(paper, "lines.csv"))
+    @test all(f -> f["sha256"] == sha(data(f["name"])), by_id(rep1, "b")["run_files"])
+    @test by_id(rep1, "c")["blueprint"]["files"] == [e["path"] for e in bp_entries]
+
+    # 3. The same inputs give the same digests
+    rep1b = report(render_figure(fig; formats = [:png], digests = true))
+    @test rep1b["digests"]["file"] == entries
+
+    # 4. Verification without rendering: matches, and writes nothing (nor opens or closes a studio)
+    before = (tree(root), P.manager.is_open)
+    v = verify_figure(fig; save_path = store)
+    @test v isa P.FigureVerification && v.ok && isempty(v.drift) && v.files == length(entries) && isempty(v.notes)
+    @test occursin("matches its render report", shown(v))
+    @test (tree(root), P.manager.is_open) == before
+
+    # 5. Drift, found by verify with the path and the expected and observed fingerprints; `verify` refuses to draw
+    png_before = read(joinpath(paper, "fig.png")); rep_before = read(joinpath(paper, "fig.render.toml"))
+    for (role, file, path) in (("csv", joinpath(paper, "heat.csv"), "heat.csv"),
+                               ("run", data(first(by_id(rep1, "b")["run_files"])["name"]), first(by_id(rep1, "b")["run_files"])["name"]),
+                               ("blueprint", joinpath(bp_folder, "panel_cfg.jl"), joinpath(basename(bp_folder), "panel_cfg.jl")))
+        old = sha(file)
+        changed(file) do
+            new = sha(file)
+            v = verify_figure(fig; save_path = store)
+            @test !v.ok && length(v.drift) == 1
+            d = only(v.drift)
+            @test d.role == role && d.path == path && d.file == file
+            @test occursin(old, d.expected) && occursin(new, d.observed)
+            msg = shown(v)
+            @test occursin(path, msg) && occursin("expected sha256 $old", msg) && occursin("observed sha256 $new", msg)
+            t = tree(root)
+            err = try render_figure(fig; formats = [:png], verify = true); nothing catch e; sprint(showerror, e) end
+            @test !isnothing(err) && occursin("nothing was drawn or written", err) && occursin(new, err) && occursin(old, err)
+            @test tree(root) == t   # (no staging folder, nothing written)
+        end
+    end
+    @test read(joinpath(paper, "fig.png")) == png_before && read(joinpath(paper, "fig.render.toml")) == rep_before
+    # a missing run file, a changed manifest
+    run_b = data(first(by_id(rep1, "b")["run_files"])["name"])
+    mv(run_b, run_b * ".away")
+    v = verify_figure(fig; save_path = store)
+    @test !v.ok && only(v.drift).observed == "missing" && occursin("observed missing", shown(v))
+    mv(run_b * ".away", run_b)
+    changed(fig; bytes = Vector{UInt8}("\n# a comment\n")) do
+        @test only(verify_figure(fig; save_path = store).drift).role == "manifest"
+    end
+    @test verify_figure(fig; save_path = store).ok
+    # another store (empty): its run files are missing; an unknown report version; a report given explicitly
+    empty_store = mktempdir(); mkpath(joinpath(empty_store, "data"))
+    v = verify_figure(fig; save_path = empty_store)
+    @test !v.ok && all(d -> d.role == "run" && d.observed == "missing", v.drift) && length(v.drift) == length(runs)
+    @test any(occursin("used the store", n) for n in v.notes)
+    newer = joinpath(mktempdir(), "newer.render.toml")
+    write(newer, replace(read(joinpath(paper, "fig.render.toml"), String), r"report_version = \d+" => "report_version = 99"))
+    @test_throws "report_version = 99" verify_figure(fig; report = newer, save_path = store)
+    kept = joinpath(mktempdir(), "kept.render.toml"); cp(joinpath(paper, "fig.render.toml"), kept)
+    @test verify_figure(fig; report = kept, save_path = store).ok
+
+    # 6. A file changing while the render draws fails it (the test seam runs after each panel is drawn)
+    # (the CSV of b after b was drawn; a run file of a after a read it; a run file of b only touched before b reads it)
+    for (file, when, change) in ((joinpath(paper, "heat.csv"), "b", f -> write(f, [read(f); 0x20])),
+                                 (data(first(by_id(rep1, "a")["run_files"])["name"]), "a", f -> write(f, [read(f); 0x20])),
+                                 (run_b, "a", touch))
+        old = read(file)
+        P._FIGURE_PANEL_HOOK[] = id -> id == when && change(file)
+        err = try
+            render_figure(fig; formats = [:png], digests = true); nothing
+        catch e
+            sprint(showerror, e)
+        finally
+            P._FIGURE_PANEL_HOOK[] = nothing
+            write(file, old)
+        end
+        @test !isnothing(err) && occursin("changed during the render", err) && occursin(file, err)
+        @test read(joinpath(paper, "fig.png")) == png_before && read(joinpath(paper, "fig.render.toml")) == rep_before
+        @test isempty(filter(startswith(".render_figure_"), readdir(paper)))
+    end
+    @test read(joinpath(paper, "fig.png")) == png_before
+
+    # 7. A legitimate edit: the panel exported again; verify fails; a render with digests accepts it, the new report
+    # replaces the old one, and the next verified render passes
+    fresh!(); launch_plotter(); set_sim_config!(joinpath(paper, "lines.csv")); studio_press!(:run)
+    studio_option!(:plot_style, :line_width, 6)
+    studio_export(joinpath(paper, "lines"); formats = [:png])
+    fresh!()
+    @test only(verify_figure(fig; save_path = store).drift).path == "lines.csv"
+    @test_throws "differs from its render report" render_figure(fig; formats = [:png], verify = true)
+    files2 = render_figure(fig; formats = [:png], digests = true)
+    @test report(files2)["digests"]["file"] != entries && verify_figure(fig; save_path = store).ok
+    files3 = render_figure(fig; formats = [:png], verify = true)
+    @test report(files3)["render"]["digests"] == true && verify_figure(fig; save_path = store).ok
+
+    # 8. The tree moved to another folder: verified by content (paths relative), the move noted; a change there named
+    moved = joinpath(root, "moved"); cp(paper, moved)
+    mfig = joinpath(moved, "fig.figure.toml")
+    v = verify_figure(mfig; save_path = store)
+    @test v.ok && any(n -> occursin("now it is in $moved", n), v.notes)
+    mbp = joinpath(moved, basename(bp_folder), "panel_cfg.jl")
+    changed(mbp) do
+        d = only(verify_figure(mfig; save_path = store).drift)
+        @test d.role == "blueprint" && d.file == mbp
+    end
+    @test render_figure(mfig; formats = [:png], verify = true, save_path = store) isa Vector{String}
+
+    # 9. A batch: three manifests in a folder, one fails; the others are rendered, its earlier output stays
+    bdir = joinpath(paper, "batch"); mkpath(joinpath(bdir, "sub"))
+    m1 = manifest(joinpath(bdir, "one.figure.toml"), [("a", "../lines.csv", 1, 1)])
+    m2 = manifest(joinpath(bdir, "sub", "two.figure.toml"), [("a", "../../lines.csv", 1, 1), ("b", "../../heat.csv", 1, 2)])
+    m3 = manifest(joinpath(bdir, "three.figure.toml"), [("a", "../heat.csv", 1, 1)]; figure = "width = 8")
+    @test_throws "needs digests = true" render_figures(bdir; save_path = store, only_stale = true, io = devnull)
+    io = IOBuffer()
+    r = render_figures(bdir; save_path = store, formats = [:png], digests = true, io = io)
+    @test [x.manifest for x in r.rows] == [m1, m2, m3] && all(x -> x.status === :rendered, r.rows)
+    @test r.failed == 0 && r.outcome == 0 && all(x -> x.seconds > 0, r.rows)
+    @test all(m -> isfile(replace(m, ".figure.toml" => ".png")), (m1, m2, m3))
+    out = String(take!(io))
+    @test occursin("3 manifests: 3 rendered, 0 skipped, 0 failed", out) && occursin(joinpath("sub", "two.figure.toml"), out)
+    png3 = read(joinpath(bdir, "three.png")); rep3 = read(joinpath(bdir, "three.render.toml"))
+    # only_stale: everything up to date is skipped
+    r = render_figures(bdir; save_path = store, formats = [:png], digests = true, only_stale = true, io = io)
+    @test all(x -> x.status === :skipped && occursin("up to date", x.note), r.rows) && r.outcome == 0
+    @test occursin("3 manifests: 0 rendered, 3 skipped, 0 failed", String(take!(io)))
+    # m2 edited (re-rendered), m3 made to fail (min_scale), m1 unchanged (skipped)
+    manifest(m2, [("a", "../../lines.csv", 1, 1), ("b", "../../heat.csv", 1, 2)]; figure = "width = 16")
+    manifest(m3, [("a", "../heat.csv", 1, 1)]; figure = "width = 2\nmin_scale = 1")
+    r = render_figures([m1, m2, m3]; save_path = store, formats = [:png], digests = true, only_stale = true, io = io)
+    @test [x.status for x in r.rows] == [:skipped, :rendered, :failed] && r.failed == 1 && r.outcome == 1
+    @test occursin("min_scale", r.rows[3].error) && isempty(r.rows[1].error)
+    out = String(take!(io))
+    @test occursin("3 manifests: 1 rendered, 1 skipped, 1 failed", out) && occursin("below min_scale", out)
+    @test read(joinpath(bdir, "three.png")) == png3 && read(joinpath(bdir, "three.render.toml")) == rep3
+    @test isempty(filter(startswith(".render_figure_"), readdir(bdir)))
+    # m3 back as it was: its report (kept from the first batch) matches again; m1's output removed: rendered again
+    manifest(m3, [("a", "../heat.csv", 1, 1)]; figure = "width = 8")
+    rm(joinpath(bdir, "one.png"))
+    r = render_figures(bdir; save_path = store, formats = [:png], digests = true, only_stale = true, io = devnull)
+    @test [x.status for x in r.rows] == [:rendered, :skipped, :skipped] && isfile(joinpath(bdir, "one.png"))
+    # a PDF not rendered before: stale
+    r = render_figures(m1; save_path = store, formats = [:png, :pdf], digests = true, only_stale = true, io = devnull)
+    @test only(r.rows).status === :rendered && isfile(joinpath(bdir, "one.pdf"))
+    @test_throws "no figure manifests" render_figures(mktempdir(); io = devnull)
+    fresh_studio!()
+end
+
 ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin
     fresh_studio!()
     # an export of a configuration with its own sources: loading it binds its blueprint

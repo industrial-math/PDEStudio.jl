@@ -36,6 +36,18 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   never silently unshared, and nothing about the panels' ranges, colours or scales changes. Without `[[guide]]` the
   page is drawn exactly as before. The render report lists each shared guide (members, source panel, hidden guides,
   placement and boxes), and every panel's first axis limits and colour range.
+- **Publication figures: digests, verification, batches.** `render_figure(...; digests = true)` records in the
+  report the SHA-256 and size of every input file (manifest, panel CSVs, blueprint files and the run files the panels
+  resolved; each file once, paths relative to the manifest's folder or the store), described as file-change
+  fingerprints (a CSV exported again or a run file with a cached conversion differs too); the inputs are read again
+  after drawing and a file that changed during the render fails it. `verify_figure(path; report, save_path)` checks a
+  manifest against such a report without rendering and returns a `FigureVerification` listing each differing file with
+  its expected and observed fingerprint (a moved tree is compared by content); `render_figure(...; verify = report)`
+  (or `verify = true`) fails on drift before drawing. `render_figures(folder_or_paths; ..., only_stale)` renders several
+  manifests one after the other, keeps going after a failure and prints and returns a summary (`outcome` 1 if any
+  failed); `only_stale = true` skips manifests whose outputs and verified report are up to date. Reports carry
+  `report_version = 2`. SHA (a standard library) is a new dependency.
+
 ### Fixed
 
 - `launch_plotter(config)` (also with a function or run files) no longer fails with "the sources of a loaded export
