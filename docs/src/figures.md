@@ -80,14 +80,18 @@ edited on its own, and the manifest never drifts from the plots.
 A manifest is checked before anything is drawn, and refused (an `ArgumentError` listing every problem) for:
 
 - unknown tables or keys (e.g. `colormap` in a panel or a guide),
-- a missing or unsupported `version`, a missing `width`, non-positive `width`, `dpi` or `tag_fontsize`, negative gaps
-  or margins, a `min_scale` that isn't a number in (0, 1], an unknown unit, tag font or colour, invalid TOML (also a
-  key given twice),
-- no panels, duplicate panel ids, positions below 1, cells that overlap, a row or column without any panel,
+- a missing or unsupported `version` (a whole number: `version = true` is refused), a missing `width`, non-positive
+  `width`, `dpi` or `tag_fontsize`, negative gaps or margins, a `min_scale` that isn't a number in (0, 1], an unknown
+  unit, tag font or colour, invalid TOML (also a key given twice),
+- a page width outside 1 pt to 14400 pt (200 inch), a `dpi` outside 10 to 10000,
+- no panels, duplicate panel ids, positions and spans that aren't whole numbers from 1 to 100 (a cell ends at row or
+  column 100 at most), cells that overlap, a row or column without any panel,
 - absolute CSV paths (relative paths keep the folder movable; `../` is fine), missing CSV files, and CSV files that hold
   no configuration (a look only: the studio's *Load* accepts these, but a panel names its own configuration),
 - a file name without the suffix `.figure.toml`,
 - the problems of `[[guide]]` tables listed under *Shared legends and colourbars*.
+
+The error lists the first 20 problems and counts the rest.
 
 ### Where the data comes from
 
@@ -199,12 +203,20 @@ that breaks the agreement makes the next render fail in the same way; earlier ou
 ### Errors and the render report
 
 The files are written into a temporary folder and moved into place only after every panel was drawn: when anything
-fails, earlier output stays as it was. A failing panel gives an error with its id, its CSV and a repair hint, for
+fails, earlier output stays as it was. Each file is renamed into place, the report last; if a move fails, the files
+already moved are put back as they were. (This is per file: a process killed in between can leave a mixed set.)
+The destinations (`<out>.png`, …, `<out>.render.toml`) are checked before anything is drawn and again before the
+move: a folder, a symbolic link, a special file (a pipe, a device) or one of the figure's input files at a
+destination is refused, as is an output folder that is a file; nothing is removed or written then. The output name is
+the manifest's path without `.figure.toml` (`fig.png.figure.toml` gives `fig.png.png`), or `out` without a `.png`,
+`.pdf` or `.svg` ending; an empty name is refused. A page whose PNG would be less than 1 or more than 32767 pixels
+wide or high, or whose page is less than 1 pt or more than 14400 pt on a side, fails before an image is written. A failing panel gives an error with its id, its CSV and a repair hint, for
 example runs missing from the store (pass the right `save_path`), a plot style the renderer doesn't support yet,
 changes pending in the CSV, or a blank image. A page scale below the manifest's `min_scale` fails as well, with a
 message about the page (no panel is at fault) and a repair hint.
 
-The report `<out>.render.toml` describes the render: the manifest, store, outputs and the applied page operations; per
+The report `<out>.render.toml` describes the render: the manifest, store, outputs (each image's `format`, file name
+`path`, `bytes` and `sha256`) and the applied page operations; per
 panel its resolved CSV, cell, tag (and the box it landed in), plot style, the blueprint (folder and digest of its code), the run files resolved in
 the store (names and sizes), the warnings logged while it loaded and where its first axis landed on the page; and the
 versions (and paths) of the PDEStudio, PDEStudioCore, Makie and CairoMakie modules that drew it, not those listed in
@@ -222,18 +234,21 @@ release build (the figures you submit), the render report can also fingerprint t
 checked against it.
 
 - **`render_figure(path; digests = true)`** adds a `[digests]` table to the report: the SHA-256 and size of every input
-  file, each listed once with its `role` (`manifest`, `csv`, `blueprint`, `run`), the panels that use it and its `path`,
-  relative to the manifest's folder (`base = "manifest"`: the manifest, the panel CSVs, the files of their blueprint
-  folders) or to the store's `data/` folder (`base = "store"`: the run files the panels actually resolved). Every
-  panel also gets `csv_sha256`, a `sha256` per run file and its blueprint's `files`. The report says
-  `report_version = 2` and `digests = true` in `[render]`.
+  file, each listed once with its `role` (`manifest`, `csv`, `blueprint`, `run`, `font`), the panels that use it and
+  its `path`, relative to the manifest's folder (`base = "manifest"`: the manifest, the panel CSVs, the files of their
+  blueprint folders) or to the store's `data/` folder (`base = "store"`: the run files the panels actually resolved),
+  or absolute (`base = "file"`: a font file a panel names in `axis_general.font`; installed fonts by name and Makie's
+  theme are not files of the figure and not fingerprinted). Every panel also gets `csv_sha256`, a `sha256` per run
+  file, its blueprint's `files` and its `font_files`. The report says `report_version = 3` and `digests = true` in
+  `[render]`. The manifest is read once: the bytes drawn are the bytes fingerprinted.
 - **These are file-change fingerprints**, not fingerprints of what is plotted. Any byte counts: a panel CSV exported
   again with the same settings differs (its time stamp row), and a whole run file is hashed, so a conversion that
   PDEStudioCore cached into it (`enable_cache!`) changes its digest although its values are the same. A digest says
   *that* a file changed, not what. Hashing reads every run file of the figure, which takes time for large stores.
 - **A file changing during the render** fails it (with `digests = true`): the inputs are read before drawing (run files
-  right after their panel is drawn, with their time stamps and sizes from the start of the render) and again after
-  drawing; a difference lists the files with their digests before and after, and nothing is written.
+  right after their panel is drawn, with their time stamps, sizes and inodes from the start of the render) and again
+  after drawing; a difference lists the files with their digests before and after, and nothing is written. A change
+  that is undone between two reads can't be seen.
 - **`verify_figure(path; report, save_path)`** checks a manifest against a report **without rendering**: it reads the
   files the report lists, resolved relative to the manifest as it is now and to the store `save_path`, and compares
   digests and sizes. Nothing is drawn or written, and an open studio is left alone. It returns a
@@ -251,9 +266,14 @@ checked against it.
   compared by content and passes; the move, another store and other package versions are listed as `notes`, which
   don't fail the check (the versions of PDEStudio, PDEStudioCore, Makie and CairoMakie are information: the digests
   check the files, not the code that draws them). A report without digests, or of a newer report version, is refused
-  with an `ArgumentError`.
+  with an `ArgumentError`, and so is a malformed one, before any file it names is opened: a `report_version` that
+  isn't a whole number, entries of unknown roles or with the wrong base, absolute paths (but for font files), paths
+  leaving the store's data folder, a file listed twice, a panel's file without an entry, an entry of no panel, or
+  panels other than those of the manifest it fingerprints. Reports of version 2 (without output digests) are still
+  verified.
 - **`render_figure(path; verify = report)`** (or `verify = true` for `<out>.render.toml`) runs that check first and
-  fails before drawing on any drift; after drawing it checks once more. It also writes a report with digests.
+  fails before drawing on any drift; after drawing it checks once more against the same report (read once). It also
+  writes a report with digests.
 - **Accepting an edit** is a render with `digests = true` and without `verify`: its report replaces the old one only
   once the render succeeded (a failing render leaves the old report and images as they were).
 
@@ -272,8 +292,12 @@ f3.figure.toml  failed        3.1  figure f3.figure.toml: page scale 0.406 is be
 3 manifests: 1 rendered, 1 skipped, 1 failed
 ```
 
-With `only_stale = true` (it needs `digests = true`) a manifest is skipped when its outputs in `formats` and its report
-exist and the report's digests still match its files (as `verify_figure` checks); everything else is rendered.
+With `only_stale = true` (it needs `digests = true`) a manifest is skipped when its report lists every output in
+`formats` with the size and SHA-256 the file has now (an image overwritten, emptied or never published by that report
+is stale) and the report's input digests still match its files (as `verify_figure` checks); everything else is
+rendered, also when the report is of version 2 or can't be read. Manifests of a batch whose outputs would land on the
+same files (the same manifest reached through a linked folder) all fail before anything is written; a manifest given
+twice is rendered once.
 
 **A release build**, for example:
 

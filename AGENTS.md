@@ -120,7 +120,15 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   file-change fingerprints, never described as fingerprints of the plotted values. `verify_figure` reads files only
   (no studio, no writes). A render with digests reads the inputs before and after drawing and fails on a change;
   `_FIGURE_PANEL_HOOK` (called after each panel) is the test seam for that. Bump `_REPORT_VERSION` when the report's
-  digest schema changes.
+  digest schema changes. The manifest is read once (`_FigureSpec.bytes`: parsed and fingerprinted from the same bytes),
+  and a verification baseline once (`_load_report`, which checks the report's schema, paths and coverage before any
+  file it names is opened); keep both single reads. Run files are fingerprinted after their panel is drawn; their
+  time stamp, size and inode from the start of the render catch a replacement before that, but two reads can't catch
+  a change that is reverted in between.
+- Publishing (`_check_destinations`, `_publish!` in `src/Figures.jl`): destinations are checked before drawing and
+  again before the move (no folder, link, special file or input is ever replaced), the files are renamed into place
+  (never `mv(...; force = true)`, whose fallback removes recursively), and a failing move puts the previous files back;
+  `_FIGURE_PUBLISH_HOOK` is its test seam. A batch refuses manifests whose outputs collide (`_batch_collisions`).
 
 ## Conventions
 

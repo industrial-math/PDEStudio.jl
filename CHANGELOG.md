@@ -45,8 +45,21 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   its expected and observed fingerprint (a moved tree is compared by content); `render_figure(...; verify = report)`
   (or `verify = true`) fails on drift before drawing. `render_figures(folder_or_paths; ..., only_stale)` renders several
   manifests one after the other, keeps going after a failure and prints and returns a summary (`outcome` 1 if any
-  failed); `only_stale = true` skips manifests whose outputs and verified report are up to date. Reports carry
-  `report_version = 2`. SHA (a standard library) is a new dependency.
+  failed); `only_stale = true` skips manifests whose report lists the requested outputs with the size and SHA-256
+  they have now and whose inputs verify. Reports carry `report_version = 3` (each image with its format, name, size and
+  SHA-256; font files named by `axis_general.font` fingerprinted with role `font`). SHA (a standard library) is a new
+  dependency.
+- **Publication figures: safe publishing and checked reports.** A folder, symbolic link, special file or input file
+  at an output name (and an output folder that is a file) is refused before drawing and again before publishing;
+  files are renamed into place (never removed recursively) and a failing move puts back the files already moved. The
+  default output name removes only `.figure.toml` (`fig.png.figure.toml` gives `fig.png.png`; non-ASCII names work;
+  an empty name is refused), and `render_figures` fails manifests whose outputs collide before writing anything. The
+  manifest is read once (the bytes drawn are the bytes fingerprinted) and a verification report once; reports are
+  checked before any file they name is opened (whole-number `report_version`, roles, bases, path syntax, no
+  duplicates, complete coverage of the panels' files, the manifest's panels), a malformed one is an `ArgumentError`.
+  Run files replaced during a render are also found by their inode. Manifests: `version = true` is refused, rows,
+  columns and spans are 1 to 100, errors list the first 20 problems, the page width is 1 to 14400 pt and `dpi` 10 to
+  10000, and a page whose PNG or page size can't be written fails before an image is.
 
 ### Fixed
 
