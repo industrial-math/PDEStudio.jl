@@ -54,7 +54,7 @@ The look of the renderer and the display names. The overview is fixed and lists 
 
 **Math labels.** A label of *Labels → Plot* whose whole text is enclosed in dollar signs, e.g. `$\delta$` or
 `$T / T_\mathrm{fm}$`, is drawn as LaTeX math (Makie's `LaTeXString`), whether it is typed into the text box, given
-to `studio_option!(:labels, :x_label, L"\delta")` or read from an export CSV or a look preset (which store the text
+to `studio_option!(:labels, :x_label, L"\delta")` or read from an export's state file or a look preset (which store the text
 `$\delta$`). Any other text is drawn as it is, also one with dollar signs inside it (`cost in $`). To show a text that
 begins and ends with a dollar sign as text, add a space at one end. A `LaTeXString` that mixes text and math
 (`L"error $\epsilon$"`) is drawn as math in the window but read back from a CSV as text: write the whole label as

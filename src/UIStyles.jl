@@ -577,7 +577,7 @@ end
 
 The public entry point for loading visual themes.
 It checks if the requested `name` exists as a hardcoded `apply_plot_preset!` dispatch. If not, it loads the custom
-`<save path>/Presets/<name>.csv` template. Only the visual part of a file is applied (scene, UI styles, labels,
+`<save path>/Presets/<name>.toml` (or `.csv`) template. Only the visual part of a file is applied (scene, UI styles, labels,
 exploration); simulation parameters and blueprints are ignored, so a visual preset never changes the physics.
 """
 function set_plot_preset!(name::Union{Symbol, AbstractString})
@@ -598,7 +598,7 @@ function set_plot_preset!(name::Union{Symbol, AbstractString})
         return false
     end
 
-    parsed, raw = _read_csv(preset_path)
+    parsed, raw = _read_state(preset_path)
     visual = Dict(k => v for (k, v) in parsed if k in VISUAL_CSV_CATEGORIES)
     load_and_apply_csv!(visual, raw)
     manager.presets[name] = _preset_description(raw, "Custom disk preset")

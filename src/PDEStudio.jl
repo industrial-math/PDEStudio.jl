@@ -30,7 +30,7 @@ export studio_headless!, describe_studio, studio_state, studio_snapshot, studio_
        studio_press!, studio_options, studio_option!, studio_clip!, studio_clear_clip!, studio_categories, studio_view!, studio_zoom!, studio_pan!, studio_rotate!,
        studio_reset_view!
 # publication figures: a page of panel state CSVs (src/Figures.jl)
-export render_figure
+export render_figure, convert_state_file
 
 
 # ==============================================================================
@@ -407,6 +407,7 @@ include("Controls.jl")
 include("UILogic.jl")
 include("Render.jl")
 include("ConfigIO.jl")
+include("StateFiles.jl")
 include("Presets.jl")
 include("AgentAPI.jl")
 include("Figures.jl")

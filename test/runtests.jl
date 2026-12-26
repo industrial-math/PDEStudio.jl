@@ -255,6 +255,10 @@ end
 # settings), and the order of the testsets doesn't matter. `reset_manager!` resets everything held by the manager; the
 # rest is global state of PDEStudio and PDEStudioCore, listed here.
 const BASE_STAT_REGISTRY = deepcopy(PDEStudioCore.get_stat_registry())   # (:pointwise_diff, registered above)
+# The format of new state files: the testsets written before TOML expect CSV files and keep testing that path; the
+# TOML testsets set :toml themselves. PDESTUDIO_TEST_STATE_FORMAT=toml runs them all with the TOML default.
+const TEST_STATE_FORMAT = Symbol(get(ENV, "PDESTUDIO_TEST_STATE_FORMAT", "csv"))
+PDEStudio.DEFAULT_STATE_FORMAT[] = TEST_STATE_FORMAT   # (also for the helpers, which don't start with fresh_studio!)
 const DEFAULT_FILE_DIALOG = PDEStudio.FILE_DIALOG[]
 function fresh_studio!(; headless::Bool = true)
     headless && studio_headless!()               # CairoMakie, figures never shown
@@ -272,6 +276,7 @@ function fresh_studio!(; headless::Bool = true)
     set_compute!(true)                           # (after reset_manager!: no stored runs are open then)
     set_error_field!(false)
     PDEStudio.FILE_DIALOG[] = DEFAULT_FILE_DIALOG
+    PDEStudio.DEFAULT_STATE_FORMAT[] = TEST_STATE_FORMAT   # (see above)
     return nothing
 end
 
@@ -3948,7 +3953,7 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         events(fig.scene).dropped_files[] = [plain_csv]
         @test manager.active_config.shared[:N] == 40
         events(fig.scene).dropped_files[] = [joinpath(root, "notes.txt")]
-        @test occursin("Only CSV and Julia", status())
+        @test occursin("Only state files (.toml, .csv), Julia", status())
 
         # 5. Browse… asks FILE_DIALOG (the system dialog by default) and loads the chosen file
         default_dialog = PDEStudio.FILE_DIALOG[]
@@ -5436,6 +5441,89 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         studio_set!(:plot_style => :contour_colors)
         @test studio_state().style === :contour_colors && [hash(p.args[]) for p in first(axes).scene.plots] == drawn
         reset_plotter!(); reset_manager!()
+    end
+    ingroup("editors") && @testset "State files as TOML in the window: Export, Load, drop, Browse, presets" begin
+        # (the format of new state files is TOML in this testset only: the others of the group write CSV)
+        reset_plotter!(); reset_manager!()
+        PDEStudio.DEFAULT_STATE_FORMAT[] = :toml
+        try
+            root = mktempdir()
+            mkconfig(N) = SimulationConfig(create_param_dict(:cfl => 0.5, :N => N, :sim_func_name => :advection_solver_1d),
+                                           create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind])
+            set_sim_config!(mkconfig(20))
+            fig = launch_plotter()
+            display(fig)
+            w = manager.widgets
+            status() = replace(w[:status][], '\n' => ' ')
+            function wait_status(pred; timeout = 10)
+                t0 = time()
+                while !pred(status()) && time() - t0 < timeout; sleep(0.05); end
+                return pred(status())
+            end
+            click_button!(:run_button)
+
+            # 1. Export: the figure and the state as TOML next to it
+            w[:export_text].stored_string[] = joinpath(root, "win")
+            manager.ui[:export][:save_formats] = ["png"]
+            click_button!(:export_button)
+            toml = joinpath(root, "win.toml")
+            @test isfile(joinpath(root, "win.png")) && isfile(toml) && !isfile(joinpath(root, "win.csv"))
+            @test PDEStudio._is_state_file(toml)
+
+            # 2. Load (the path in the box) and Run Simulation: the TOML's configuration
+            set_sim_config!(mkconfig(33))
+            w[:export_text].stored_string[] = toml
+            click_button!(:load_config_button)
+            @test occursin("Loaded win.toml", status())
+            click_button!(:run_button)
+            @test manager.active_config.shared[:N] == 20 && !manager.flags[:Simulation][]
+
+            # 3. A drop of the TOML loads it; a figure manifest dropped on the studio is refused with a clear message
+            set_sim_config!(mkconfig(33))
+            events(fig.scene).dropped_files[] = [toml]
+            @test manager.active_config.shared[:N] == 20 && occursin("Loaded win.toml", status())
+            page = joinpath(root, "page.figure.toml")
+            write(page, "[figure]\nversion = 1\nwidth = 9\n\n[[panel]]\nid = \"a\"\ncsv = \"win.toml\"\nrow = 1\ncol = 1\n")
+            set_sim_config!(mkconfig(33))
+            events(fig.scene).dropped_files[] = [page]
+            @test occursin("page.figure.toml is a figure manifest", status()) && occursin("render_figure", status())
+            @test w[:status_color][] == PDEStudio.STATUS_COLORS[:error] && manager.active_config.shared[:N] == 33
+            events(fig.scene).dropped_files[] = [joinpath(root, "notes.txt")]
+            @test occursin("Only state files (.toml, .csv)", status())
+
+            # 4. Browse… loads the chosen TOML like Load
+            PDEStudio.FILE_DIALOG[] = () -> toml
+            click_button!(:browse_button)
+            @test wait_status(s -> occursin("Loaded win.toml", s))
+            @test manager.active_config.shared[:N] == 20
+            # (a browser upload, WGLMakie's picker or drop, stores the TOML and loads it the same way)
+            set_sim_config!(mkconfig(33))
+            stored = PDEStudio.receive_upload!(["win.toml" => read(toml)])
+            @test endswith(stored, joinpath("win", "win.toml")) && manager.active_config.shared[:N] == 20
+
+            # 5. Save (look) on the Files tab writes a TOML preset; the list shows it with a CSV preset; Apply, Edit ›
+            manager.ui[:export][:animation_FPS] = 12
+            PDEStudio._show_editor_text!(w[:export_text], "Window Look")      # (the box shows what was typed)
+            PDEStudio._show_editor_text!(w[:preset_desc_text], "a look as TOML")
+            click_button!(:save_presets_button)
+            @test isfile(joinpath(preset_dir(), "window_look.toml"))
+            PDEStudio.DEFAULT_STATE_FORMAT[] = :csv
+            @test save_plot_preset("Window CSV Look"; description = "a look as CSV")
+            PDEStudio.DEFAULT_STATE_FORMAT[] = :toml
+            manager.ui[:export][:animation_FPS] = 7
+            open_presets!(:visual)
+            @test :window_look in manager.editor_row_keys && :window_csv_look in manager.editor_row_keys
+            press_preset!(:window_look, :a)
+            @test manager.ui[:export][:animation_FPS] == 12
+            press_preset!(:window_look, :b)
+            @test startswith(w[:editor_title][], "Preset: window_look")
+            @test ["UI", "export", "animation_FPS", "12"] in manager.preset_file_rows
+            click_button!(:editor_back)
+        finally
+            PDEStudio.DEFAULT_STATE_FORMAT[] = TEST_STATE_FORMAT
+            PDEStudio.FILE_DIALOG[] = DEFAULT_FILE_DIALOG
+            reset_plotter!(); reset_manager!()
+        end
     end
     reset_plotter!()
 end
@@ -7452,4 +7540,298 @@ ingroup("agent") && @testset "Binding another configuration after a loaded bluep
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
+ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence, converter, presets, figures (headless)" begin
+    fresh_studio!()
+    P = PDEStudio
+    P.DEFAULT_STATE_FORMAT[] = :toml
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    err(f) = try quiet(f); nothing catch e; e end
+    msg(e) = e isa Exception ? sprint(showerror, e) : ""
+    tmp = mktempdir()
+    figs = mktempdir(); set_figure_path!(figs)
+    mkconfig() = SimulationConfig(create_param_dict(:N => 24, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                                  create_method_dict(:upwind => create_param_dict(:scheme => "upwind"),
+                                                     :lf => create_param_dict(:scheme => "lax_friedrichs")), [:upwind, :lf];
+                                  reference = :exact_advection_factory)
+    notime(f) = replace(read(f, String), r"Timestamp = \"[^\"]*\"" => "Timestamp")
+    # what a loaded file leaves in the studio
+    studio_of() = (ui = deepcopy(P.manager.ui), layout = deepcopy(P.manager.layout_cache), plot = deepcopy(P.manager.plot_cache),
+                   camera = deepcopy(P.manager.camera_cache), exploration = deepcopy(P.manager.exploration_cache),
+                   labels = deepcopy(P.manager.labels), value_labels = deepcopy(P.manager.value_labels),
+                   config = isnothing(P.manager.active_config) ? nothing :
+                            (deepcopy(P.manager.active_config.shared), deepcopy(P.manager.active_config.methods),
+                             copy(P.manager.active_config.defaults), deepcopy(P.manager.active_config.varied)),
+                   dims = P.manager.allowed_dims, max_params = P.manager.max_params,
+                   resolution = (copy(P.manager.resolution_base), copy(P.manager.resolution_ref)))
+    function loaded(f; window = false)
+        # (from the same structure: the dimensions and slider count are kept by reset_manager!)
+        P.manager.allowed_dims == (:x, :y, :z, :t) || set_allowed_dims!((:x, :y, :z, :t))
+        P.manager.max_params == 2 || set_max_params!(2)
+        reset_plotter!(); reset_manager!(); studio_clear_series!()
+        window && launch_plotter()
+        quiet(() -> set_sim_config!(f))
+        window && studio_press!(:run)
+        return studio_of()
+    end
+
+    @testset "export -> reset -> load -> export: the same TOML and the same studio" begin
+        launch_plotter(mkconfig()); studio_press!(:run)
+        set_label!(:x, "space 1e3")
+        set_label!(:component_1, " ")
+        studio_set!(:plot_style => :lines)
+        files = studio_export("rt"; formats = [:png])
+        @test basename.(files) == ["rt.png", "rt.toml"]
+        t1 = files[2]
+        text = read(t1, String)
+        @test startswith(text, "# PDEStudio state file (TOML)")
+        toml = P.TOML.parsefile(t1)
+        @test toml["meta"] == Dict("format" => "pdestudio-state", "version" => 1)
+        @test toml["scene"]["Layout"]["plot_style"] == "lines_1d" && toml["simulation"]["Shared"]["N"] == 24
+        @test toml["scene"]["Labels"]["x"] == "space 1e3" && toml["scene"]["Labels"]["component_1"] == " "
+        @test toml["simulation"]["Config"]["defaults"] == ["upwind", "lf"] && toml["config"]["Dimensions"]["allowed_dims"] == ["x", "y", "z", "t"]
+        @test toml["ui"]["plot_style"]["colors"][1] == ["black", 0.8]
+        @test haskey(toml["provenance"], "julia") && haskey(toml["metadata"]["General"], "run_files")
+        @test !occursin("julia =", text)            # (an export: every value in TOML's own terms)
+        before = studio_of()
+        # the CSV of the same state: the same rows
+        P.DEFAULT_STATE_FORMAT[] = :csv
+        c1 = studio_export("rt3"; formats = [:png])[2]
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        @test endswith(c1, "rt3.csv")
+        strip_time(e) = filter(r -> r[3] != "Timestamp", e)
+        @test strip_time(P._state_entries(c1)) == strip_time(P._state_entries(t1))
+        # loaded into a new studio: the state as exported (the camera is the exported one, locked), as from the CSV
+        from_csv = loaded(c1; window = true)
+        from_toml = loaded(t1; window = true)
+        @test from_toml == from_csv
+        for k in (:ui, :layout, :plot, :exploration, :labels, :value_labels, :config, :dims, :max_params, :resolution)
+            @test isequal(getfield(from_toml, k), getfield(before, k))
+        end
+        @test from_toml.camera == Dict(Symbol(k) => v for (k, v) in P._read_state(t1)[1]["Scene"]["Camera"])
+        again = studio_export("rt2"; formats = [:png])
+        @test notime(again[2]) == notime(t1)        # (byte for byte, but for the export time)
+        reset_plotter!()
+    end
+
+    @testset "every option type of the UI: non-default values round trip, TOML and CSV load alike" begin
+        reset_plotter!(); reset_manager!(); set_sim_config!(mkconfig())
+        other(v::Bool, k) = !v
+        other(v::Int64, k) = v + 2
+        other(v::Float64, k) = v == 0 ? 1e-12 : -2.5 * v
+        other(v::String, k) = isempty(v) ? "1e3" : v * " (edited, \"quoted\")\n2nd line"
+        other(v::Symbol, k) = Symbol(v, :_alt)
+        other(v::Vector{Symbol}, k) = [reverse(v); :star5]
+        other(v::Vector{String}, k) = [v; "pdf"]
+        other(v::Vector{Any}, k) = isempty(v) ? (occursin("lims", string(k)) || occursin("range", string(k)) ? Any[0.5, 2.0] :
+                                                 Any[(:red, 0.25), "x y", 1]) : Any[reverse(v); (:red, 0.25)]
+        other(v::Dict{String, Any}, k) = Dict{String, Any}("series 1" => Dict{String, Any}("x" => [1.0, 2.0], "label" => "s"),
+                                                           "b" => Any[1, :dot])
+        types = Set{DataType}()
+        mutated = Dict{Tuple{Symbol, Symbol}, Any}()
+        for (scope, opts) in P.MASTER_UI_DICT, (k, v) in opts
+            push!(types, typeof(v))
+            hasmethod(other, Tuple{typeof(v), Symbol}) || continue
+            nv = other(v, k)
+            @test !isequal(nv, v) && typeof(nv) === typeof(v)
+            P.set_ui_opt!(scope, k, nv)
+            mutated[(scope, k)] = nv
+        end
+        @test all(T -> hasmethod(other, Tuple{T, Symbol}), types)   # (a new option type needs a value here)
+        @test length(mutated) == sum(length, values(P.MASTER_UI_DICT))
+        @test P.save_params_to_csv("all", tmp, Dict("Save Type" => "test"); format = :toml)
+        @test P.save_params_to_csv("all", tmp, Dict("Save Type" => "test"); format = :csv)
+        t, c = joinpath(tmp, "all.toml"), joinpath(tmp, "all.csv")
+        @test P._read_state(t) == P._read_state(c)  # (parsed values and cell texts)
+        @test P._state_entries(t) == P._state_entries(c)
+        @test P.TOML.parsefile(t)["ui"]["labels"]["title"] isa String   # (text in TOML's own terms)
+        from_toml = loaded(t)
+        @test from_toml == loaded(c)
+        # the options the loader takes (it refuses values a plot can't be drawn with, in both formats) are as set
+        for ((scope, k), v) in mutated
+            isnothing(P._invalid_ui_reason(k, v)) || continue
+            @test isequal(from_toml.ui[scope][k], v) || (scope, k, from_toml.ui[scope][k], v)
+        end
+        # exported again from the studio each loaded: the same file (the refused values are the defaults in both)
+        @test P.save_params_to_csv("all_t", tmp, Dict("Save Type" => "test"); format = :toml)
+        loaded(c)
+        @test P.save_params_to_csv("all_c", tmp, Dict("Save Type" => "test"); format = :toml)
+        @test read(joinpath(tmp, "all_t.toml")) == read(joinpath(tmp, "all_c.toml"))
+        @test occursin("lims = { julia = \"Any[0.5, 2.0]\" }", read(t, String))   # (a literal: TOML would narrow it)
+    end
+
+    # A hand-written CSV of the format before TOML (spaces after the commas, quoted texts, old scope names, Float32,
+    # a dictionary of value names): loads as before, converts losslessly both ways
+    old_csv = joinpath(tmp, "hand.csv")
+    write(old_csv, """
+        Category, Scope, Parameter, Value
+        Metadata, Preset, description, "  Hand, written  "
+        Scene, Layout, plot_style, :lines_1d
+        Scene, Labels, x, " "
+        Scene, Labels, upwind, 1e3
+        Scene, Value_Labels, N, "Dict{Any, String}(24 => ""coarse"")"
+        UI, x_axis, log_scale, true
+        UI, labels, title, 1e3
+        UI, series, csv_x, <empty>
+        UI, plot_style, markers, "[:circle, :rect]"
+        Simulation, Shared, cfl, 0.5f0
+        Simulation, Shared, N, 24
+        Simulation, Shared, sim_func_name, :advection_solver_1d
+        Simulation, upwind, scheme, upwind
+        Simulation, Config, defaults, Symbol[:upwind]
+        Simulation, Config, methods, Symbol[:upwind]
+        Config, Dimensions, allowed_dims, "(:x, :t)"
+        """)
+
+    @testset "convert_state_file: lossless both ways, old CSVs load unchanged" begin
+        t = convert_state_file(old_csv)
+        @test t == joinpath(tmp, "hand.toml") && isfile(t)
+        @test P._read_state(old_csv) == P._read_state(t)
+        text = read(t, String)
+        @test occursin("cfl = { julia = \"0.5f0\" }", text) && occursin("x = \" \"", text)
+        @test occursin("log_scale = true", text) && occursin("[ui.x_axis]", text)
+        back = convert_state_file(t; dest = joinpath(tmp, "hand_back.csv"))
+        @test P._read_state(back) == P._read_state(old_csv)
+        t2 = convert_state_file(back; dest = joinpath(tmp, "hand2.toml"))
+        @test read(t2) == read(t)                    # (a converted file converts back to the same bytes)
+        @test convert_state_file(t2; dest = joinpath(tmp, "hand2.csv")) |> read == read(back)
+        old = loaded(old_csv)
+        @test old.labels[:x] == " " && old.labels[:upwind] == "1e3" && old.config[1][:cfl] === 0.5f0
+        @test old.ui[:labels][:title] == "1e3" && old.value_labels[:N] == Dict{Any, String}(24 => "coarse")
+        new = loaded(t)
+        for k in keys(old)
+            @test isequal(getfield(new, k), getfield(old, k)) || (k, getfield(new, k), getfield(old, k))
+        end
+        # every state file the tests above wrote converts both ways without loss
+        for f in filter(f -> P._is_state_path(f), readdir(tmp; join = true))
+            o = convert_state_file(f; dest = joinpath(mktempdir(), "x" * (P._is_toml_path(f) ? ".csv" : ".toml")))
+            @test P._read_state(o) == P._read_state(f)
+        end
+        # what it refuses
+        @test occursin("exists", msg(err(() -> convert_state_file(old_csv))))
+        @test convert_state_file(old_csv; force = true) == t
+        @test occursin("is the source", msg(err(() -> convert_state_file(t; dest = t))))
+        @test occursin("no state file", msg(err(() -> convert_state_file(joinpath(tmp, "a.figure.toml")))))
+        @test occursin("must end in .csv or .toml", msg(err(() -> convert_state_file(t; dest = joinpath(tmp, "x.txt")))))
+        @test occursin("not found", msg(err(() -> convert_state_file(joinpath(tmp, "none.csv")))))
+    end
+
+    @testset "malformed files: clear errors, unknown scopes warned about" begin
+        reset_plotter!(); reset_manager!()
+        meta = "[meta]\nformat = \"pdestudio-state\"\nversion = 1\n"
+        file(name, text) = (f = joinpath(tmp, name); write(f, text); f)
+        load(f) = err(() -> P.load_and_apply_csv!(f))
+        @test occursin("no valid TOML", msg(load(file("bad.toml", "[meta\nformat = "))))
+        @test occursin("no [meta] table", msg(load(file("nometa.toml", "[ui.labels]\ntitle = \"x\"\n"))))
+        @test occursin("format = \"pdestudio-figure\"", msg(load(file("fmt.toml", "[meta]\nformat = \"pdestudio-figure\"\nversion = 1\n"))))
+        @test occursin("newer than this PDEStudio", msg(load(file("v2.toml", "[meta]\nformat = \"pdestudio-state\"\nversion = 2\n"))))
+        @test occursin("dates", msg(load(file("date.toml", meta * "[ui.labels]\ntitle = 1979-05-27\n"))))
+        fig_text = "[figure]\nversion = 1\nwidth = 10\n\n[[panel]]\nid = \"a\"\ncsv = \"a.toml\"\nrow = 1\ncol = 1\n"
+        for name in ("page.figure.toml", "page.toml")
+            e = err(() -> set_sim_config!(file(name, fig_text)))
+            @test e isa ArgumentError && occursin("is a figure manifest", msg(e)) && occursin("render_figure", msg(e))
+        end
+        @test P._is_figure_manifest(joinpath(tmp, "page.toml")) && !P._is_state_file(joinpath(tmp, "page.toml"))
+        @test P._is_state_file(joinpath(tmp, "hand.toml")) && P._is_state_file(old_csv)
+        w = file("warn.toml", meta * "[scene.plot]\nx_axis = \"x\"\n\n[foo.bar]\nk = 1\n\n[ui]\ntitle = \"x\"\n\n[ui.labels]\ntitle = \"ok\"\n")
+        @test_logs (:warn, r"outside a scope table") (:warn, r"Unknown scope 'plot'") (:warn, r"Unknown CSV category 'foo'") match_mode = :any P.load_and_apply_csv!(w)
+        @test P.manager.ui[:labels][:title] == "ok"
+        # a value for a Symbol option given as text is a Symbol; the tagged forms where TOML can't tell
+        f = file("typed.toml", meta * "[ui.plot_style]\ncolor_map = \"magma\"\nmarkers = [\"rect\", \"circle\"]\n" *
+                               "[ui.labels]\ntitle = { symbol = \"x\" }\n[scene.Camera]\nlims = { tuple = [1, 2.5] }\n" *
+                               "[simulation.Shared]\ns = { julia = \"1//2\" }\n")
+        parsed = P.parse_csv_to_dict(f)
+        @test parsed["UI"]["plot_style"]["color_map"] === :magma && parsed["UI"]["plot_style"]["markers"] == [:rect, :circle]
+        @test parsed["UI"]["labels"]["title"] === :x && parsed["Scene"]["Camera"]["lims"] === (1, 2.5)
+        @test parsed["Simulation"]["Shared"]["s"] === 1//2
+    end
+
+    @testset "the default format and the extension decide" begin
+        fresh_studio!(); P.DEFAULT_STATE_FORMAT[] = :toml
+        set_figure_path!(figs)
+        launch_plotter(mkconfig()); studio_press!(:run)
+        P.DEFAULT_STATE_FORMAT[] = :csv
+        @test basename.(studio_export("sel"; formats = [:png])) == ["sel.png", "sel.csv"]
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        @test basename.(studio_export("sel"; formats = [:png])) == ["sel.png", "sel.toml"]
+        @test basename.(studio_export("tab.csv")) == ["tab_data.csv"]    # (a .csv name: the plotted numbers, as before)
+        # a name without extension: the default format's file first, the other one if it is the only one
+        @test P.find_config_csv("sel") == joinpath(figs, "figures", "sel.toml")
+        P.DEFAULT_STATE_FORMAT[] = :csv
+        @test P.find_config_csv("sel") == joinpath(figs, "figures", "sel.csv")
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        mv(joinpath(figs, "figures", "sel.toml"), joinpath(figs, "figures", "sel_moved.toml"))
+        @test P.find_config_csv("sel") == joinpath(figs, "figures", "sel.csv")
+        @test P.find_config_csv("sel_moved") == joinpath(figs, "figures", "sel_moved.toml")
+        @test P.find_config_csv("sel_moved.toml") == joinpath(figs, "figures", "sel_moved.toml")
+        P.DEFAULT_STATE_FORMAT[] = :xml
+        @test err(P._default_state_format) isa ArgumentError
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        reset_plotter!()
+    end
+
+    @testset "presets as TOML: saved, listed with CSV presets, applied, edited" begin
+        fresh_studio!(); P.DEFAULT_STATE_FORMAT[] = :toml
+        set_sim_config!(mkconfig())
+        P.set_ui_opt!(:export, :animation_FPS, 12)
+        set_label!(:component_1, "Density")
+        @test save_plot_preset("Toml Look"; description = "a look in TOML")
+        @test isfile(joinpath(preset_dir(), "toml_look.toml")) && !isfile(joinpath(preset_dir(), "toml_look.csv"))
+        P.DEFAULT_STATE_FORMAT[] = :csv
+        @test save_plot_preset("Old Look"; description = "a look in CSV")
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        @test isfile(joinpath(preset_dir(), "old_look.csv"))
+        reset_manager!()                                   # (scans the preset folder)
+        @test P.manager.presets[:toml_look] == "a look in TOML" && P.manager.presets[:old_look] == "a look in CSV"
+        @test P.manager.ui[:export][:animation_FPS] != 12
+        @test set_plot_preset!(:toml_look)
+        @test P.manager.ui[:export][:animation_FPS] == 12 && P.frontend_key(:component_1) == "Density"
+        # a CSV preset saved again stays CSV (no second file of the other format)
+        @test save_plot_preset("Old Look"; description = "still CSV")
+        @test isfile(joinpath(preset_dir(), "old_look.csv")) && !isfile(joinpath(preset_dir(), "old_look.toml"))
+        # the rows of a TOML preset (the preset editor) are the CSV's cells, and are written back as TOML
+        rows = P._preset_rows(:visual, :toml_look)
+        @test ["UI", "export", "animation_FPS", "12"] in rows
+        rows[findfirst(r -> r[3] == "description", rows)][4] = "edited, in TOML"
+        rows[findfirst(r -> r[3] == "animation_FPS", rows)][4] = "15"
+        @test P._write_preset_rows!(:visual, :toml_look, rows)
+        @test P.manager.presets[:toml_look] == "edited, in TOML"
+        tt = P.TOML.parsefile(joinpath(preset_dir(), "toml_look.toml"))
+        @test tt["ui"]["export"]["animation_FPS"] == 15 && tt["metadata"]["Preset"]["description"] == "edited, in TOML"
+        @test !isfile(joinpath(preset_dir(), "toml_look.toml.tmp"))
+        # a name with files of both formats means the default format's file
+        cp(joinpath(preset_dir(), "old_look.csv"), joinpath(preset_dir(), "toml_look.csv"))
+        @test P._preset_file(preset_dir(), :toml_look) == joinpath(preset_dir(), "toml_look.toml")
+        # simulation presets
+        set_sim_config!(mkconfig())
+        @test save_sim_preset("Toml Sim"; description = "physics in TOML")
+        @test isfile(joinpath(sim_preset_dir(), "toml_sim.toml"))
+        @test P.TOML.parsefile(joinpath(sim_preset_dir(), "toml_sim.toml"))["simulation"]["Shared"]["N"] == 24
+        P.manager.active_config.shared[:N] = 99
+        set_sim_preset!(:toml_sim)
+        @test P.manager.active_config.shared[:N] == 24 && P.manager.sim_presets[:toml_sim] == "physics in TOML"
+    end
+
+    @testset "render_figure draws a panel from a state TOML as from its CSV" begin
+        fresh_studio!(); P.DEFAULT_STATE_FORMAT[] = :toml
+        paper = mktempdir()
+        launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+        @test basename(studio_export(joinpath(paper, "lines"); formats = [:png])[2]) == "lines.toml"
+        P.DEFAULT_STATE_FORMAT[] = :csv
+        @test basename(studio_export(joinpath(paper, "lines_csv"); formats = [:png])[2]) == "lines_csv.csv"
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        reset_plotter!(); reset_manager!()
+        page(name, panel) = (f = joinpath(paper, name * ".figure.toml");
+                             write(f, "[figure]\nversion = 1\nunit = \"cm\"\nwidth = 9\n\n[[panel]]\nid = \"a\"\n" *
+                                      "csv = \"$panel\"\nrow = 1\ncol = 1\n"); f)
+        ft = render_figure(page("from_toml", "lines.toml"); formats = [:png])
+        fc = render_figure(page("from_csv", "lines_csv.csv"); formats = [:png])
+        @test read(ft[1]) == read(fc[1])
+        rep = P.TOML.parsefile(ft[2])
+        @test endswith(only(rep["panel"])["csv"], "lines.toml")
+        e = err(() -> P._read_figure(page("bad", "from_csv.figure.toml")))
+        @test e isa ArgumentError && occursin("no such state CSV (a figure manifest is no panel)", msg(e))
+    end
+    fresh_studio!()
+end
+
 ingroup("browser") && include("browser/browser_tests.jl")

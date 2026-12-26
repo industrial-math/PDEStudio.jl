@@ -64,6 +64,7 @@ fix without having looked at the result.
 | `src/PlottingLogic.jl`, `src/MakiePlotting.jl`, `src/Render.jl`, `src/PlottingUtils.jl` | Building and updating plots, render primitives (lines, heatmap, contour, scatter, volume) |
 | `src/DataHandler.jl` | Loading sweep data from PDEStudioCore into `PlotSweepData` |
 | `src/ConfigIO.jl` | CSV config read/write, provenance (git commit, package versions), exports |
+| `src/StateFiles.jl` | State files as TOML (reader, writer, `convert_state_file`, `DEFAULT_STATE_FORMAT`): the same rows as the CSV, read into the same `(parsed, raw)` dictionaries (`_read_state`) |
 | `src/Presets.jl` | Visual and simulation presets (stored under `<save path>/Presets/`) |
 | `ext/PDEStudioWGLMakieExt.jl` | Browser uploads (Browse… picker, drag & drop) via the Bonito session of each WGLMakie screen; `receive_upload!` in `src/UILogic.jl` does the rest |
 
@@ -123,7 +124,9 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
 - **CSV config format is a user-facing file format.** Changing categories or keys
   (`Simulation, Sweep`, `Simulation, Config`, …) breaks users' saved files; only when asked,
   and documented in the CHANGELOG under "Breaking". CSV files store backend keys, never
-  display labels.
+  display labels. The TOML state format (`src/StateFiles.jl`, `[meta] version`) holds the same rows: a new
+  category, scope or key works in both; a new option type that TOML can't say exactly falls back to the
+  `{ julia = … }` literal (the agent testset "State files as TOML" sets a value of every option type).
 - Every user-visible change gets a line in `CHANGELOG.md` under "[Unreleased]" (Breaking / Added /
   Changed / Fixed / Removed; the full description) and, if a user has to act on it or would
   notice it (breaking change, CSV format, changed results or hashes, stricter inputs, new API,
