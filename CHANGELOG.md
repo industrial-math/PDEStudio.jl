@@ -7,16 +7,16 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 ### Added
 
 - **Publication figures: `render_figure` and figure manifests.** A small TOML file (`<name>.figure.toml`, version 1)
-  lists panels, each an exported state CSV of the studio, with their cells (row, column, spans) and tags, and owns
-  only the page: width and unit (cm, mm, in, pt), gaps, margins, background, PNG resolution and the tags' text style.
+  lists panels, each an exported state CSV of the studio, with their cells (row, column, spans) and tags, and owns only
+  the page: width and unit (cm, mm, in, pt), gaps, margins, background, PNG resolution and the tags' text style.
   `render_figure(path; out, save_path, formats)` draws every panel as the export draws it, in a headless studio of its
-  own, read-only (nothing computed, nothing written into the store), scales the whole page uniformly to its exact
-  width (PNG in whole pixels, PDF page in whole points) and writes the images and a render report
-  (`<out>.render.toml`: resolved CSVs, blueprints, run files with sizes, warnings, page scale and sizes, versions of
-  the loaded modules). Manifests with unknown keys (plot settings belong in the panel CSVs), overlapping cells,
-  look-only CSVs and similar mistakes are refused; a failing panel (runs missing from the store, an unsupported plot
-  style) names its id and leaves earlier output untouched. New docs page *Publication Figures*. TOML (a standard
-  library) is a new dependency.
+  own, read-only (nothing computed, the panels write nothing into the store), scales the whole page uniformly to its
+  exact width (PNG in whole pixels, PDF page in whole points) and writes the images and a render report
+  (`<out>.render.toml`: resolved CSVs, blueprints, run files with sizes, warnings, page scale and sizes, versions of the
+  loaded modules). Manifests with unknown keys (plot settings belong in the panel CSVs), overlapping cells, look-only
+  CSVs and similar mistakes are refused; a failing panel (runs missing from the store, an unsupported plot style) names
+  its id and leaves earlier output untouched. New docs page *Publication Figures*. TOML (a standard library) is a new
+  dependency.
 - **Figure manifests: a minimum page scale, tags in the cell's corner.** The optional `[figure]` key `min_scale` (a
   number in (0, 1]) makes a page whose uniform scale falls below it fail ("page scale X is below min_scale Y: widen
   the page or shrink the panels' window size", with a repair hint) instead of rendering shrunken text; the report
@@ -36,17 +36,69 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   never silently unshared, and nothing about the panels' ranges, colours or scales changes. Without `[[guide]]` the
   page is drawn exactly as before. The render report lists each shared guide (members, source panel, hidden guides,
   placement and boxes), and every panel's first axis limits and colour range.
-- **Publication figures: digests, verification, batches.** `render_figure(...; digests = true)` records in the
-  report the SHA-256 and size of every input file (manifest, panel CSVs, blueprint files and the run files the panels
-  resolved; each file once, paths relative to the manifest's folder or the store), described as file-change
-  fingerprints (a CSV exported again or a run file with a cached conversion differs too); the inputs are read again
-  after drawing and a file that changed during the render fails it. `verify_figure(path; report, save_path)` checks a
-  manifest against such a report without rendering and returns a `FigureVerification` listing each differing file with
-  its expected and observed fingerprint (a moved tree is compared by content); `render_figure(...; verify = report)`
-  (or `verify = true`) fails on drift before drawing. `render_figures(folder_or_paths; ..., only_stale)` renders several
-  manifests one after the other, keeps going after a failure and prints and returns a summary (`outcome` 1 if any
-  failed); `only_stale = true` skips manifests whose outputs and verified report are up to date. Reports carry
-  `report_version = 2`. SHA (a standard library) is a new dependency.
+- **Publication figures: digests, verification, batches.** `render_figure(...; digests = true)` records in the report
+  the SHA-256 and size of the figure's input files (manifest, panel CSVs, the blueprint bundles' files and the run files
+  the panels resolved; one entry per file, paths relative to the manifest's folder or the store; not the drawing code,
+  installed fonts or files a blueprint reads by other means), described as file-change fingerprints (a CSV exported
+  again or a run file with a cached conversion differs too); the inputs are read again after drawing and a change seen
+  between the reads fails the render (a change reverted in between can't be seen). `verify_figure(path; report,
+  save_path)` checks a manifest against such a report without rendering and returns a `FigureVerification` listing each
+  differing file with its expected and observed fingerprint (a moved tree is compared by content); `render_figure(...;
+  verify = report)` (or `verify = true`) fails on drift before drawing. `render_figures(folder_or_paths; ...,
+  only_stale)` renders several manifests one after the other, keeps going after a failure and prints and returns a
+  summary (`outcome` 1 if any failed); `only_stale = true` skips manifests whose report lists the requested outputs with
+  the size and SHA-256 they have now and whose inputs verify. Reports carry `report_version = 3` (each image with its
+  format, name, size and SHA-256; font files named by `axis_general.font` fingerprinted with role `font`). SHA (a
+  standard library) is a new dependency.
+- **Publication figures: safe publishing and checked reports.** A folder, symbolic link, special file or input file
+  at an output name (and an output folder that is a file) is refused before drawing and again before publishing;
+  files are renamed into place (never removed recursively) and a failing move puts back the files already moved. The
+  default output name removes only `.figure.toml` (`fig.png.figure.toml` gives `fig.png.png`; non-ASCII names work;
+  an empty name is refused), and `render_figures` fails manifests whose outputs collide before writing anything. The
+  manifest is read once (the bytes drawn are the bytes fingerprinted) and a verification report once; reports are
+  checked before any file they name is opened (whole-number `report_version`, roles, bases, path syntax, no
+  duplicates, complete coverage of the panels' files, the manifest's panels), a malformed one is an `ArgumentError`.
+  Run files replaced during a render are also found by their inode. Manifests: `version = true` is refused, rows,
+  columns and spans are 1 to 100, errors list the first 20 problems, the page width is 1 to 14400 pt and `dpi` 10 to
+  10000, and a page whose PNG or page size can't be written fails before an image is.
+- **Publication figures: correctness gates and state isolation.** A panel shows what its CSV chose or fails: a field,
+  component, axis, comparison or line target the data doesn't offer (an unregistered statistic, a field that is gone)
+  is an error naming the choice instead of the menu's next entry, and a CSV that shows `:reference_error` gets
+  `set_error_field!` for its own load. A stored run that is gone, a run file that can't be read and a run file that
+  vanishes after drawing fail the panel (never a run left out of the figure); the report lists the run files of the
+  panel's actual run. A verified render also requires the input files it used to be exactly the report's. A plot
+  showing only axes (all values NaN, a missing axis choice, a comparison subplot without data) and an error logged
+  while a panel is drawn fail it; so does a page whose margins, gaps or tags leave no room for the panels (it raised
+  `InexactError` or rendered at a scale near 0 before). Each panel starts from the caller's window settings (mode,
+  dimensions, parameter sliders), and PDEStudioCore's target module, statistic registry, conversion cache, the error
+  field, computing and the confirmed blueprints are put back after every panel and at the end, also after an error or
+  an `InterruptException` (which now reaches the caller, also from a drawing step or a blueprint); the look presets
+  after a render are those of the caller's save path.
+- **Publication figures: shared legends and tags fit the page.** A shared legend at an edge of the page that is
+  longer than the columns (or rows) it spans is wrapped into more rows (or columns) of entries, instead of running
+  off both page edges and losing entries; one that doesn't fit even with one entry per row fails the render before
+  anything is written. A tag that a title wider than its plot area reaches is lifted above the title instead of being
+  drawn on it; a tag still lying on text fails the render. Both are listed in the report's operations. The docs page
+  now states the trust scope (the whole input tree, store and reports; reports hold absolute paths), what the
+  digests cover, the SVG's size in CSS pixels, the identity of External Series in shared legends (their label), and
+  a release script that verifies the kept reports before rebuilding.
+
+- **Publication figures: comparisons, references and reports checked further.** A compared field list shows the
+  fields the CSV names (u − u_ref included: each panel gets `set_error_field!` from its CSV, on where it shows or
+  compares the field, off otherwise, whatever the session has) or the panel fails, also for an entry of *Compare
+  Values* that matches nothing. Exports record what a comparison resolved to (`Metadata, General, compare_resolved`,
+  and the setting `error_field`: new rows, ignored by a load), so `all` fields must be the same again; reports record
+  each panel's comparison (`compare_target`, `compare`) and a verified render must show it. A reference solution that
+  can't be evaluated fails the panel, and an interrupt while it is evaluated (or a legend or colourbar is built) stops
+  the render instead of being logged. A reference slope no longer counts as data of a panel whose curves are all NaN.
+  A font file a panel names that is gone fails the panel (it was drawn from the session's cache before), and font
+  files are fingerprinted before their panel is drawn. When putting back the previous files after a failed move fails
+  as well, they are kept in the temporary folder and named in the error (they were deleted and the error claimed
+  success); only files the render installed are removed. Reports are checked for consistent roles, panels and repeated
+  digests, at least one run file per panel, `render.digests = true`, no version 1 with digests and a version 3 report
+  with outputs, and the manifest's entry first; a panel CSV given through `..` in the manifest verifies. A batch with
+  an output folder that can't be read fails that manifest only. The statistic registry is restored with its values
+  (a list changed in place leaked before). A shared legend that still doesn't fit after the last fitting step fails.
 
 ### Fixed
 

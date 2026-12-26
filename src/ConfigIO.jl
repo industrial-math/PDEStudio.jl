@@ -519,6 +519,9 @@ function _run_simulations(config::SimulationConfig; kwargs...)
     _record_extras!(config, include_sources(config.sources; within = within))
     summary = run_all_simulations(config; kwargs..., dry_run = !compute, load_sources = false)
     manager.missing_runs = compute ? ParamDict[] : copy(summary.ran)
+    # (what the run resolved, for publication figures: its failed tasks and the files it found)
+    manager.failed_runs = hasproperty(summary, :failed) ? Any[summary.failed...] : Any[]
+    manager.run_file_list = hasproperty(summary, :files) ? String[f for f in summary.files if !isnothing(f)] : nothing
     return summary
 end
 
@@ -681,6 +684,7 @@ function _build_blueprint(bp::_Blueprint, what::AbstractString)
         return (bp.builds === :function ? _call_builder(bp.func, ran_in) : nothing), included
     catch e
         e isa InterruptException && rethrow()
+        _load_error(e) isa InterruptException && throw(_load_error(e))   # (an interrupt in its code, wrapped by include)
         throw(ArgumentError("$what: its blueprint failed: " * first(split(sprint(showerror, _load_error(e)), '\n'))))
     end
 end
@@ -1467,6 +1471,13 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
             # what a load elsewhere needs besides the sources: the statistics, and the code it can't rerun
             add_row!(rows, "Metadata", "General", "statistics",
                      sort!([string(k) for k in keys(get_stat_registry()) if k !== :Solution]))
+            # (what the comparison resolved to, which the CSV's rows don't decide alone: the error field setting, which
+            # adds u − u_ref to the fields, and the subplots shown; read by publication figures, ignored by a load)
+            add_row!(rows, "Metadata", "General", "error_field", _ERROR_FIELD[])
+            ctarget, _, _, cvals = manager.compare_state
+            shown = get(merge(copy(manager.layout_cache), extract_layout_options()), :compare_target, :none)
+            ctarget !== :none && Symbol(lstrip(string(shown), ':')) === ctarget && !isempty(cvals) &&
+                add_row!(rows, "Metadata", "General", "compare_resolved", _compare_identities(cvals))
             outside = _code_outside_sources(config)
             isempty(outside) || add_row!(rows, "Metadata", "General", "code_outside_sources", outside)
             # (and the data it shows: the run files and where they are, so a load elsewhere says what to copy)

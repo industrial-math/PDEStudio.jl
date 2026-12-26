@@ -13,7 +13,13 @@ stores the simulations; each note says when a release needs a newer one. Before 
   colourbars agree can share one (`[[guide]]` in the manifest); a requested sharing that doesn't fit is an error.
   For release builds, `render_figure(...; digests = true)` fingerprints the inputs in the report,
   `verify_figure` / `render_figure(...; verify = true)` check them against it, and `render_figures` renders a folder of
-  manifests in one go (`only_stale = true` skips the up-to-date ones).
+  manifests in one go (`only_stale = true` skips the up-to-date ones). A figure panel never silently differs from its
+  CSV: a field the data doesn't offer in the rendering session (e.g. a statistic not registered there), a run that is
+  missing or unreadable, or a plot with only axes is an error, where the studio would warn and show something else.
+  A shared legend at a page edge that is too long is wrapped into rows (or columns) of entries, and a tag beside a
+  wide title is lifted above it; the report lists both. Exported state CSVs get two new metadata rows
+  (`error_field`, `compare_resolved`) that figures use to check comparisons; older versions ignore them. A figure
+  panel gets the error field setting from its CSV, not from your session.
 
 ## 0.9.5 - 2026-12-25
 

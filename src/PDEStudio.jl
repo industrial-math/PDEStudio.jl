@@ -225,6 +225,8 @@ Base.@kwdef mutable struct PlotManager
     is_exporting::Bool = false
     transform_notes::Dict{Symbol, String} = Dict{Symbol, String}()    # curves a display transform can't draw, and why
     missing_runs::Vector{ParamDict} = ParamDict[]                    # runs the last dry run (set_compute!(false)) didn't find
+    failed_runs::Vector{Any} = Any[]                                 # runs the last run reported as failed (params => error)
+    run_file_list::Union{Nothing, Vector{String}} = nothing              # the stored files the last run resolved (its summary)
     # Stored runs opened as the configuration (`launch_plotter(files)`, Load of `.jld2` files): their files (absolute,
     # in the order of the methods), the method names (empty: one file, no methods), the compute setting to restore when
     # another configuration is bound (computing is off while they are shown), and the configuration last built from run
@@ -234,6 +236,7 @@ Base.@kwdef mutable struct PlotManager
     compute_before::Union{Nothing, Bool} = nothing
     files_candidate::Any = nothing
     load_failures::Vector{String} = String[]                         # why stored runs couldn't be loaded for display (status line)
+    reference_failures::Vector{String} = String[]                    # why a reference couldn't be evaluated in the last load (panels fail on it)
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button
     last_export::Vector{String} = String[]                           # the files the last export wrote
     export_error::String = ""                                        # why the last export is incomplete (its CSV failed)

@@ -65,15 +65,17 @@ The indices into `vals` a comparison shows for the text of *Compare Values* (`Va
 (evenly spread, see `_compare_picks`), otherwise the entries in the order given, each matched by `kind`: `:numbers`
 the nearest value (swept values, times), `:components` a component number, `:names` a value, label or name
 written as in the titles (methods, non-numeric sweeps) or its position (`2`). Entries that match nothing are reported in
-the status line and left out; if none matches, all values are shown.
+the status line and left out (and kept in `_COMPARE_NO_MATCH[which]`); if none matches, all values are shown.
 """
-function _compare_selection(text::AbstractString, vals::AbstractVector, kind::Symbol)
+function _compare_selection(text::AbstractString, vals::AbstractVector, kind::Symbol; which::Symbol = :compare)
+    nomatch = empty!(get!(Vector{String}, _COMPARE_NO_MATCH, which))
     (text == "all" || isempty(vals)) && return _compare_picks(length(vals))
     picks, unknown = Int[], String[]
     for item in split(text, ", ")
         i = _compare_match(String(item), vals, kind)
         isnothing(i) ? push!(unknown, String(item)) : (i in picks || push!(picks, i))
     end
+    append!(nomatch, unknown)
     if !isempty(unknown)
         shown = kind === :names ? join((_fmt_compare(v) for v in vals), ", ") :
                 kind === :components ? "1 … $(length(vals))" : "numbers"
@@ -84,6 +86,10 @@ function _compare_selection(text::AbstractString, vals::AbstractVector, kind::Sy
     length(picks) > MAX_COMPARE_PLOTS && @info "Comparing the first $MAX_COMPARE_PLOTS of $(length(picks)) values."
     return picks[1:min(end, MAX_COMPARE_PLOTS)]
 end
+
+# The entries the last layout's *Compare Values* (`:compare`) and *Line Values* (`:line`) matched nothing (the studio
+# leaves them out; a publication panel fails on them, `_check_panel_comparison`)
+const _COMPARE_NO_MATCH = Dict{Symbol, Vector{String}}()
 
 function _compare_match(item::String, vals, kind::Symbol)
     if kind === :numbers
@@ -1267,6 +1273,7 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
             )
         end
     catch e
+        _is_interrupt(e) && rethrow()
         @error "Failed to create legend" exception=(e, catch_backtrace())
     end
 end
@@ -1313,6 +1320,7 @@ function create_or_update_colorbar!(plot_layout::GridLayout, plot_object, color_
             ticklabelsize = ui_gen[:ticklabel_size] 
         )
     catch e
+        _is_interrupt(e) && rethrow()
         @error "Failed to create colorbar." exception=(e, catch_backtrace())
     end
 
@@ -1778,6 +1786,7 @@ end
 
 const _FONT_CACHE = Dict{String, Any}()
 const _FONT_CACHE_LOCK = ReentrantLock()
+const _FONT_FILE_KEYS = Set{String}()   # (the keys of `_FONT_CACHE` that were read from a file)
 
 """
     _resolve_font(name) -> (regular, bold) or a String
@@ -1798,6 +1807,7 @@ function _resolve_font(name::AbstractString)
     return lock(_FONT_CACHE_LOCK) do
         get!(_FONT_CACHE, key) do
             if isfile(key)
+                push!(_FONT_FILE_KEYS, key)   # (read from a file: dropped by `_forget_font_files!`, also once it is gone)
                 f = try
                     Makie.FreeTypeAbstraction.FTFont(key)
                 catch

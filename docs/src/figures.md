@@ -11,12 +11,15 @@ configuration (one panel), and you edit a panel there.
 ### Workflow
 
 1. **Make each panel in the studio.** Set it up as usual (configuration, style, look, axis size, labels, font) and
-   export it (*Export*, or `studio_export("panels/heat"; formats = [:png])`). The export writes the state CSV
-   (`panels/heat.csv`) and, for a configuration built by a Julia file, its blueprint folder next to it.
-2. **List the panels in a manifest** next to them (`fig3.figure.toml`, see below).
-3. **Render:** `render_figure("fig3.figure.toml")` writes `fig3.png`, `fig3.pdf` and the render report
+   export it (*Export*, or `studio_export(abspath("paper/panels/heat"); formats = [:png])`). The export writes the
+   state CSV (`paper/panels/heat.csv`) and, for a configuration built by a Julia file, its blueprint folder next to it.
+   A relative path in `studio_export` is relative to the figure path (by default `<save path>/figures/`), not to
+   Julia's working directory: give an absolute path, or use the path it returns.
+2. **List the panels in a manifest** next to them (`paper/fig3.figure.toml`, see below).
+3. **Close the studio and render:** `reset_plotter!()` (the renderer refuses to run while a studio is open, also a
+   headless one), then `render_figure("paper/fig3.figure.toml")` writes `fig3.png`, `fig3.pdf` and the render report
    `fig3.render.toml` next to the manifest.
-4. **Edit a panel** by opening its CSV in the studio (*Load*, or `set_sim_config!("panels/heat.csv")` and *Run
+4. **Edit a panel** by opening its CSV in the studio (*Load*, or `set_sim_config!(abspath("paper/panels/heat.csv"))` and *Run
    Simulation*), changing what you want and exporting it again under the same name. The next `render_figure` uses it;
    the other panels stay exactly as they were.
 
@@ -29,7 +32,8 @@ render_figure("paper/fig3.figure.toml"; save_path = "/data/heat-runs",  # anothe
 
 ### The manifest
 
-A complete example with every key (TOML syntax; lengths in the page unit):
+A complete example with every key of `[figure]` and `[[panel]]` (TOML syntax; lengths in the page unit; shared guides
+are added as `[[guide]]` tables, see *Shared legends and colourbars*):
 
 ```toml
 [figure]
@@ -45,12 +49,14 @@ tag_fontsize = 9        # the tags' size in pt on the page (default 10)
 tag_font = "bold"       # "regular", "bold" (default), "italic" or "bold_italic"
 tag_color = "black"     # the tags' colour (default black)
 min_scale = 0.5         # the smallest page scale accepted, in (0, 1] (optional; see "Page width and scale")
+                        # (panels at the studio's default axis size need a page scale of about 0.4 here: export
+                        # them with a smaller axis size, e.g. axis_size = (5, :cm), or lower min_scale)
 
 [[panel]]
-id = "a"                # a name for the panel, unique (used in messages and in the report)
-csv = "panels/convergence.csv"   # its state CSV, relative to the manifest's folder
-row = 1                 # its cell (rows and columns start at 1)
-col = 1
+id = "a"                # a name for the panel, unique (used in messages and in the report)  [required]
+csv = "panels/convergence.csv"   # its state CSV, relative to the manifest's folder             [required]
+row = 1                 # its cell (rows and columns start at 1)                            [required]
+col = 1                 #                                                                   [required]
 tag = "(a)"             # text in the cell's top left corner (optional; see "Tags")
 
 [[panel]]
@@ -65,7 +71,8 @@ id = "c"
 csv = "panels/snapshots.csv"
 row = 2
 col = 1
-colspan = 2             # spans both columns (rowspan likewise; default 1)
+colspan = 2             # spans both columns (optional, default 1)
+rowspan = 1             # rows it spans (optional, default 1)
 tag = "(c)"
 ```
 
@@ -80,14 +87,19 @@ edited on its own, and the manifest never drifts from the plots.
 A manifest is checked before anything is drawn, and refused (an `ArgumentError` listing every problem) for:
 
 - unknown tables or keys (e.g. `colormap` in a panel or a guide),
-- a missing or unsupported `version`, a missing `width`, non-positive `width`, `dpi` or `tag_fontsize`, negative gaps
-  or margins, a `min_scale` that isn't a number in (0, 1], an unknown unit, tag font or colour, invalid TOML (also a
-  key given twice),
-- no panels, duplicate panel ids, positions below 1, cells that overlap, a row or column without any panel,
+- a missing or unsupported `version` (a whole number: `version = true` is refused), a missing `width`, non-positive
+  `width`, `dpi` or `tag_fontsize`, negative gaps or margins, a `min_scale` that isn't a number in (0, 1], an unknown
+  unit, tag font or colour, invalid TOML (also a key given twice),
+- a page width outside 1 pt to 14400 pt (200 inch), a `dpi` outside 10 to 10000,
+- no panels, duplicate panel ids, positions and spans that aren't whole numbers from 1 to 100 (a cell ends at row or
+  column 100 at most), cells that overlap, a row or column without any panel or guide cell (a `[[guide]]` in a cell
+  counts like a panel; one at an edge adds its own row or column),
 - absolute CSV paths (relative paths keep the folder movable; `../` is fine), missing CSV files, and CSV files that hold
   no configuration (a look only: the studio's *Load* accepts these, but a panel names its own configuration),
 - a file name without the suffix `.figure.toml`,
 - the problems of `[[guide]]` tables listed under *Shared legends and colourbars*.
+
+The error lists the first 20 problems and counts the rest.
 
 ### Where the data comes from
 
@@ -97,9 +109,43 @@ A manifest is checked before anything is drawn, and refused (an `ArgumentError` 
   render time: `save_path` of `render_figure`, by default the configured save path (`set_save_path!`). The save path
   recorded in a CSV is only informative. Point the studio and `render_figure` at the same store, so the figure shows
   what the studio shows.
-- **Read-only:** `render_figure` computes nothing (computing is off: a missing run is an error) and writes nothing
-  into the store (PDEStudioCore's conversion cache is off while the panels are drawn).
-- Loading a blueprint runs its Julia code, as *Load* does in the studio: render only figures whose files you trust.
+- **Read-only:** `render_figure` computes nothing (computing is off: a missing run is an error) and its panels write
+  nothing into the store (PDEStudioCore's conversion cache is off while the panels are drawn). The page's own files go
+  where `out` (or the manifest) says, also into the store if you put them there: keep them out of stores and source
+  folders. The renderer can't keep a blueprint's Julia code from writing files.
+- **All of a panel's runs, or none.** A run missing from the store, a run file that can't be read (a failed task of
+  the run) or a stored run the CSV opened that isn't there fails the panel; in the studio these are left out with a
+  warning, in a figure they never are. The report's run files are those the panel's run actually used.
+- **What the CSV chose, or an error.** The panel shows the field, component, axes, comparison and line target its
+  CSV names. A choice the data doesn't offer in the rendering session (a statistic that isn't registered, a
+  comparison field that is gone) fails the panel instead of showing the menu's next entry. A comparison must be laid
+  out as the CSV asks: every entry of *Compare Values* matched, and since this release the export records what it
+  compared (`Metadata, General, compare_resolved`, with the error field setting `error_field`), so `all` fields must
+  be the same fields again. The field u − u_ref (`:reference_error`) needs the session setting `set_error_field!`: each
+  panel gets it from its CSV (on when the CSV shows the field, names it among the compared fields, or compares all
+  fields and was exported with the setting on; off otherwise, whatever your session has), and your setting is back
+  afterwards. A CSV exported before this release that compares `all` fields gets them without u − u_ref; a verified
+  render (`verify`) then also requires the comparison its report recorded (the report's `compare`).
+- **References are required.** A reference solution that can't be evaluated fails the panel (the studio leaves it
+  out with a warning), and an interrupt while it is evaluated stops the render.
+- **No empty panels.** Every plot of a panel must show at least one value that can be drawn: a plot with only axes
+  (e.g. a transform whose values are all NaN, a missing axis choice, a comparison subplot that can't be drawn) fails
+  the panel with the studio's reason; only the studio's data plots and External Series count, not reference slopes or
+  other lines of the look, and so does an error logged while the panel is drawn (a legend or colourbar
+  that can't be built).
+- **Each panel starts from your settings.** The window's mode, dimensions and number of parameter sliders, PDEStudio-
+  Core's target module, statistic registry and conversion cache, the error field, computing and the blueprints
+  confirmed in this session are taken when `render_figure` starts; every panel starts from them, and whatever its CSV
+  or blueprint code changed among them is put back right after the panel (also after an error or an interrupt, which
+  reaches the caller). After the render they are as they were, and the look presets are those of your save path.
+  Other effects of a blueprint's Julia code (globals, method definitions, files it writes) are not undone: render
+  figures whose blueprints you don't control in a separate Julia process.
+- **Trust.** Loading a blueprint runs its Julia code, as *Load* does in the studio. Render only figures whose whole
+  input tree you trust: the manifest, the panel CSVs, their blueprint folders and the files that code reads, the store
+  and the render reports you verify against (a report is local provenance: it is checked for consistency, not
+  authenticated). Paths may lead out of the manifest's folder (`../`, symbolic links): the tree is movable, not
+  confined. Reports, warnings and error messages contain absolute paths (project, store, panels, modules); they are
+  not sanitized for publication.
 
 ### Page width and scale
 
@@ -109,9 +155,11 @@ out at that size and then scales the **whole page uniformly** to the manifest's 
 
 - Makie's unit is 1/96 inch (a 96-dpi pixel); the scale is the page width divided by the laid-out width. Gaps,
   margins and tags are page lengths, so they come out at their size on the page.
-- The PNG is the page width at `dpi`, rounded to whole pixels; the PDF (and SVG) page is rounded to whole points
-  (1/72 inch), e.g. 17 cm = 481.9 pt gives a page of 482 pt. The laid-out page has a whole number of units, so up to
-  1/96 inch (before scaling) of extra space can appear at the right and bottom edges.
+- The PNG is the page width at `dpi`, rounded to whole pixels; the PDF page is rounded to whole points (1/72 inch),
+  e.g. 17 cm = 481.9 pt gives a page of 482 pt (`pdf_page_pt` in the report). The SVG gives its size as unitless CSS
+  pixels (1/96 inch, 4/3 per point), rounded to whole pixels: 300.6 pt gives `width="401"`, not the report's 301 pt.
+  The laid-out page has a whole number of units, so up to 1/96 inch (before scaling) of extra space can appear at the
+  right and bottom edges.
 - The report records the scale, the page size in cm and pt and the rounded PDF and PNG sizes.
 - **Minimum scale.** Without `min_scale`, a scale below 0.5 (the panels' text at less than half its size) is warned
   about, in the log and in the report, and the page is rendered. With `min_scale = Y` in `[figure]` (a number in
@@ -119,6 +167,12 @@ out at that size and then scales the **whole page uniformly** to the manifest's 
   panels' window size", with a repair hint, and nothing is written; at or above `Y` the page renders without the
   warning and the report records `min_scale`. To repair, give the panels a smaller axis size (e.g.
   `axis_size = (7, :cm)` for a two-column page) and export them again, or widen the page.
+- **No room.** If the margins and gaps across the page already take its width, or the tags (their font size is a page
+  length) leave no room for the panels, the render fails before drawing the page ("leaves no room for the panels",
+  with a repair hint) instead of shrinking the panels towards nothing; so does a layout that doesn't settle on the
+  width.
+- **Blank images.** A PNG of a single colour fails the render; a PDF- or SVG-only render isn't checked that way. Each
+  plot of a panel must show a value (see *No empty panels* above), but a panel's pixels aren't inspected one by one.
 
 ### Tags
 
@@ -129,7 +183,10 @@ another panel has wider labels it starts a little to the right of the page margi
 cell is centred, and its tag stays in the panel's own corner.
 
 The corner grows where the tag needs more room than the labels and the title: a wide tag widens the space left of the
-plot area, a panel without a title gets room above it. So a tag never covers a title, an axis label or the plot, and
+plot area, a panel without a title gets room above it. A title wider than its plot area reaches into the corner: the
+tag is then lifted above the title (the corner gets the title's height more; listed in the report's operations). A
+tag that still lies on text (e.g. a title of a neighbouring panel) fails the render with a repair hint. So a tag never
+covers a title, an axis label or the plot, and
 the plot areas of a row stay aligned whether all, some or none of its cells have a tag. The tags are page lengths
 (`tag_fontsize` in pt on the page), so the scale doesn't shrink them, and they are part of the laid-out width: the page
 width stays exact. The report gives each tag's box (`tag_box`, in units of the page figure from the bottom left, like
@@ -142,6 +199,8 @@ in the same styles) or the same colourbar (the same quantity, colour map and ran
 copy is drawn for all of them, at an edge of the page or in a cell of its own. Sharing is a page operation: it never
 changes a panel's scales, limits, colour ranges or styles (no common range is computed, nothing is recoloured), and it
 is allowed only if the members' guides already agree.
+
+For a page with four panels `a` to `d` (two columns), e.g.:
 
 ```toml
 [[guide]]
@@ -158,11 +217,14 @@ row = 2                 # ... or a cell of its own (row, col, optionally rowspan
 col = 3
 ```
 
-- **Placement.** At the right or left edge the guide gets a column of its own outside the panel grid, spanning the
-  rows of its members (a colourbar is as tall as their plot areas); at the top or bottom a row, spanning their
-  columns. There it is drawn vertically (right, left) or horizontally (top, bottom); in a cell it keeps the source's
-  orientation. A cell must be free (no panel, no other guide) and counts like a panel's cell (no empty rows or
-  columns). Two guides at the same edge must not span the same rows (or columns).
+- **Placement.** At the right or left edge the guide gets a column of its own outside the panel grid, spanning the rows
+  of its members (a colourbar is as tall as their plot areas); at the top or bottom a row, spanning their columns. There
+  it is drawn vertically (right, left) or horizontally (top, bottom); in a cell it keeps the source's orientation. A
+  legend at an edge must fit the columns (top, bottom) or rows (right, left) it spans: one that is longer is wrapped
+  into more rows (or columns) of entries until it fits (listed in the report's operations), and one that doesn't fit
+  even with one entry per row fails the render before anything is written. A cell must be free (no panel, no other
+  guide) and counts like a panel's cell (no empty rows or columns). Two guides at the same edge must not span the same
+  rows (or columns).
 - **The drawn copy** is the first member's guide with all its attributes (fonts, sizes, ticks, title, entries, colour
   map, range, label), placed as above. The members' own guides are hidden.
 - **Plot areas stay as they were.** A hidden guide keeps its space in its panel: every panel is laid out exactly as
@@ -176,9 +238,11 @@ col = 3
 
 **When guides agree.** The checks read the guides as the panels drew them, not the options in the CSVs:
 
-- *Legends:* the same ordered entries: what each stands for (the method or External Series, not only its label),
-  the labels, the title, and the glyph of every entry (line colour, width and style, marker, size), plus the legend's
-  text style. Label equality alone is not enough.
+- *Legends:* the same ordered entries: what each stands for, the labels, the title, and the glyph of every entry
+  (line colour, width and style, marker, size), plus the legend's text style. A method entry stands for its method;
+  an External Series entry is identified by its label alone (its data is embedded in the CSV and not compared), so
+  two panels whose series of the same label and glyph show different samples share one entry. Label equality alone
+  is not enough for methods.
 - *Colourbars:* each member draws exactly one continuous colourbar, and they agree on the shown field and component,
   the effective colour range (a fixed `color_range` or, if automatic, the range of the data, which must then be equal),
   the norm (colour scale) and its parameters, the colour map (compared as colours, so `:viridis` matches its colour
@@ -199,12 +263,24 @@ that breaks the agreement makes the next render fail in the same way; earlier ou
 ### Errors and the render report
 
 The files are written into a temporary folder and moved into place only after every panel was drawn: when anything
-fails, earlier output stays as it was. A failing panel gives an error with its id, its CSV and a repair hint, for
-example runs missing from the store (pass the right `save_path`), a plot style the renderer doesn't support yet,
-changes pending in the CSV, or a blank image. A page scale below the manifest's `min_scale` fails as well, with a
+fails, earlier output stays as it was. Each file is renamed into place, the report last; if a move fails, the files
+already moved are put back as they were (only files this render put there: one another writer put at a name in the
+meantime is left alone). If putting back fails as well, the previous files are kept in the temporary folder
+(`.render_figure_*` beside the output), which is then not removed, and the error names them and both errors: copy them
+back by hand. (This is per file: a process killed in between can leave a mixed set.)
+The destinations (`<out>.png`, …, `<out>.render.toml`) are checked before anything is drawn and again before the
+move: a folder, a symbolic link, a special file (a pipe, a device) or one of the figure's input files at a
+destination is refused, as is an output folder that is a file; nothing is removed or written then. The output name is
+the manifest's path without `.figure.toml` (`fig.png.figure.toml` gives `fig.png.png`), or `out` without a `.png`,
+`.pdf` or `.svg` ending; an empty name is refused. A page whose PNG would be less than 1 or more than 32767 pixels
+wide or high, or whose page is less than 1 pt or more than 14400 pt on a side, fails before an image is written. A failing panel gives an error with its id, its CSV and a repair hint, for
+example runs missing from the store or that can't be read (pass the right `save_path`), a plot style the renderer
+doesn't support yet, changes pending in the CSV, a choice of the CSV the data doesn't offer, a plot with only axes, or
+a blank image. A page scale below the manifest's `min_scale` fails as well, with a
 message about the page (no panel is at fault) and a repair hint.
 
-The report `<out>.render.toml` describes the render: the manifest, store, outputs and the applied page operations; per
+The report `<out>.render.toml` describes the render: the manifest, store, outputs (each image's `format`, file name
+`path`, `bytes` and `sha256`) and the applied page operations; per
 panel its resolved CSV, cell, tag (and the box it landed in), plot style, the blueprint (folder and digest of its code), the run files resolved in
 the store (names and sizes), the warnings logged while it loaded and where its first axis landed on the page; and the
 versions (and paths) of the PDEStudio, PDEStudioCore, Makie and CairoMakie modules that drew it, not those listed in
@@ -213,7 +289,7 @@ records its first axis's limits (`first_axis_limits`, `[x_lo, y_lo, x_hi, y_hi]`
 (`color_range`, if it has a colour plot). Each shared guide gets a `[[guide]]` entry: its id, kind, members, the
 source panel, the placement (edge or cell, with rows and columns), the hidden guides (`removed`, with their boxes
 `removed_boxes`) and the box of the drawn copy (`box`, with its tick labels and label); the applied operations list
-it too.
+it too. `first_axis_limits` has six values (`[x_lo, y_lo, z_lo, x_hi, y_hi, z_hi]`) for a 3D axis.
 
 ### Digests and verification (release builds)
 
@@ -222,22 +298,35 @@ release build (the figures you submit), the render report can also fingerprint t
 checked against it.
 
 - **`render_figure(path; digests = true)`** adds a `[digests]` table to the report: the SHA-256 and size of every input
-  file, each listed once with its `role` (`manifest`, `csv`, `blueprint`, `run`), the panels that use it and its `path`,
-  relative to the manifest's folder (`base = "manifest"`: the manifest, the panel CSVs, the files of their blueprint
-  folders) or to the store's `data/` folder (`base = "store"`: the run files the panels actually resolved). Every
-  panel also gets `csv_sha256`, a `sha256` per run file and its blueprint's `files`. The report says
-  `report_version = 2` and `digests = true` in `[render]`.
+  file, each listed once with its `role` (`manifest`, `csv`, `blueprint`, `run`, `font`), the panels that use it and its
+  `path`, relative to the manifest's folder (`base = "manifest"`: the manifest, the panel CSVs, the files of their
+  blueprint bundles: `blueprint.csv`, the configuration's source and the files it includes as PDEStudioCore records
+  them; a file the code reads otherwise (`read`, a data file, package code) is not an input of the figure) or to the
+  store's `data/` folder (`base = "store"`: the run files the panels actually resolved), or absolute (`base = "file"`: a
+  font file a panel names in `axis_general.font`, fingerprinted before the panel is drawn; installed fonts by name and
+  Makie's theme are not files of the figure and not fingerprinted). A font file a panel CSV names that is gone fails the
+  panel (the studio would draw the default font), also when an earlier render of the session cached it. Every panel also gets `csv_sha256`, a `sha256` per run file, its blueprint's `files` and its
+  `font_files`. The report says `report_version = 3` and `digests = true` in `[render]`. The manifest is read once: the
+  bytes drawn are the bytes fingerprinted.
+- **What the digests cover.** One entry per file (by its normalized path; a file several panels use is listed once,
+  read once before and once after drawing). A run file is hashed right after the first panel using it was drawn;
+  until then only its time stamp, size and inode from the start of the render are compared, so a change undone in
+  between, or a change in place that keeps size, inode and time stamp, can't be seen. Not covered: the Julia code and
+  packages that draw (the report lists their versions), installed fonts and Makie's theme, and files a blueprint reads
+  by other means.
 - **These are file-change fingerprints**, not fingerprints of what is plotted. Any byte counts: a panel CSV exported
   again with the same settings differs (its time stamp row), and a whole run file is hashed, so a conversion that
   PDEStudioCore cached into it (`enable_cache!`) changes its digest although its values are the same. A digest says
   *that* a file changed, not what. Hashing reads every run file of the figure, which takes time for large stores.
 - **A file changing during the render** fails it (with `digests = true`): the inputs are read before drawing (run files
-  right after their panel is drawn, with their time stamps and sizes from the start of the render) and again after
-  drawing; a difference lists the files with their digests before and after, and nothing is written.
-- **`verify_figure(path; report, save_path)`** checks a manifest against a report **without rendering**: it reads the
-  files the report lists, resolved relative to the manifest as it is now and to the store `save_path`, and compares
-  digests and sizes. Nothing is drawn or written, and an open studio is left alone. It returns a
-  `FigureVerification` (`ok`, `drift`, `notes`); printing it lists each differing file:
+  right after their panel is drawn, with their time stamps, sizes and inodes from the start of the render) and again
+  after drawing; a difference lists the files with their digests before and after, and nothing is written. This
+  catches changes, it doesn't freeze the inputs: for a strict release, render from a store and tree nobody writes to.
+- **`verify_figure(path; report, save_path)`** checks a manifest against a report **without rendering** (a missing
+  manifest is an `ArgumentError`, any other missing file is drift): it reads the files the report lists, resolved
+  relative to the manifest as it is now and to the store `save_path`, and compares digests and sizes. Nothing is drawn
+  or written, and an open studio is left alone. It returns a `FigureVerification` (`ok`, `drift`, `notes`); printing it
+  lists each differing file:
 
   ```text
   figure f3.figure.toml differs from its render report paper/figs/f3.render.toml in 1 of 36 files:
@@ -251,18 +340,28 @@ checked against it.
   compared by content and passes; the move, another store and other package versions are listed as `notes`, which
   don't fail the check (the versions of PDEStudio, PDEStudioCore, Makie and CairoMakie are information: the digests
   check the files, not the code that draws them). A report without digests, or of a newer report version, is refused
-  with an `ArgumentError`.
+  with an `ArgumentError`, and so is a malformed one, before any file it names is opened: a `report_version` that
+  isn't a whole number, entries of unknown roles or with the wrong base, absolute paths (but for font files), paths
+  leaving the store's data folder, a file listed twice, a panel's file without an entry, an entry of no panel, an entry
+  whose role or panels differ from the panels' use of it, a panel's `csv_sha256` or run file `sha256` that isn't its
+  entry's, a panel without run files, `render.digests` not `true`, a version 1 report with digests, a version 3 report
+  without outputs, or panels other than those of the manifest it fingerprints (checked first, before any other file
+  the report names is read). A CSV path written with `..` in the manifest (`../paper/heat.csv` beside it) is resolved
+  against the folder the report recorded. Reports of version 2 (without output digests) are still verified.
 - **`render_figure(path; verify = report)`** (or `verify = true` for `<out>.render.toml`) runs that check first and
-  fails before drawing on any drift; after drawing it checks once more. It also writes a report with digests.
+  fails before drawing on any drift; after drawing it checks once more against the same report (read once), and the
+  input files the render used must be exactly those the report lists (a run file the report lists that the panels no
+  longer use, or a new one, fails it). It also writes a report with digests.
 - **Accepting an edit** is a render with `digests = true` and without `verify`: its report replaces the old one only
   once the render succeeded (a failing render leaves the old report and images as they were).
 
 ### Several figures: `render_figures`
 
-`render_figures(folder; save_path, formats, digests, only_stale)` renders every `*.figure.toml` below a folder (or a
-list of manifests) one after the other in the current Julia process, each next to its manifest. A failing manifest
-doesn't stop the others; its earlier output stays as it was. It prints a table and returns it, with the number of
-failures and an `outcome` (0 if none failed, 1 otherwise) for a build script's exit code; it never exits itself.
+`render_figures(folder; save_path, formats, digests, only_stale)` renders every `*.figure.toml` below a folder (hidden
+folders skipped; or a list of manifests) one after the other in the current Julia process, each next to its manifest. A
+failing manifest doesn't stop the others; its earlier output stays as it was. It prints a table and returns it, with the
+number of failures and an `outcome` (0 if none failed, 1 otherwise) for a build script's exit code; it never exits
+itself.
 
 ```text
 manifest        status    seconds  error
@@ -272,21 +371,30 @@ f3.figure.toml  failed        3.1  figure f3.figure.toml: page scale 0.406 is be
 3 manifests: 1 rendered, 1 skipped, 1 failed
 ```
 
-With `only_stale = true` (it needs `digests = true`) a manifest is skipped when its outputs in `formats` and its report
-exist and the report's digests still match its files (as `verify_figure` checks); everything else is rendered.
+With `only_stale = true` (it needs `digests = true`) a manifest is skipped when its report lists every output in
+`formats` with the size and SHA-256 the file has now (an image overwritten, emptied or never published by that report is
+stale) and the report's input digests still match its files (as `verify_figure` checks); everything else is rendered,
+also when the report is of version 2 or can't be read. A rerender accepts the inputs as they are now and replaces the
+report: `only_stale` is for rebuilding, not for checking that nothing changed. Manifests of a batch whose outputs would
+land on the same files (the same manifest reached through a linked folder) all fail before anything is written; a
+manifest whose output folder can't be checked (no permission to read it) fails alone, the others are still checked
+and rendered; a manifest given twice is rendered once.
 
 **A release build**, for example:
 
 ```julia
 using PDEStudio
 r = render_figures("paper/figures"; save_path = "/data/runs", digests = true)   # once: images and reports
-# … later, before submitting: render only what changed, or check without rendering
+# … later, before submitting: first check the kept reports without rendering (a rebuild would accept changes) …
+v = verify_figure("paper/figures/fig3.figure.toml"; save_path = "/data/runs")
+v.ok || (show(stdout, MIME"text/plain"(), v); exit(1))
+# … or rebuild what changed, accepting the changes (then exit with the batch's outcome)
 r = render_figures("paper/figures"; save_path = "/data/runs", digests = true, only_stale = true)
 exit(r.outcome)
-verify_figure("paper/figures/fig3.figure.toml"; save_path = "/data/runs").ok
 ```
 
-Render in the same project environment you check with; the report records the versions that drew each figure.
+Render in the same project environment you check with; the report records the versions that drew each figure. A
+changed package version is a note, not drift: after changing the environment, rebuild without `only_stale`.
 
 ### Limits (version 1)
 
@@ -296,7 +404,11 @@ Render in the same project environment you check with; the report records the ve
   sharing of comparison grids or categorical legends, and the members' own space isn't closed up.
 - `render_figure` uses a studio of its own and refuses to run while a studio window is open (close it with
   `reset_plotter!()`, or render from another Julia process). Panels are drawn one after the other, and so are the
-  manifests of `render_figures`.
+  manifests of `render_figures`. The settings the renderer changes are process-wide while it runs: don't use the
+  studio or PDEStudioCore from another task meanwhile, and don't render to the same output name from two processes
+  at once (files are published one by one, so two renders can leave images and report of different runs).
+- **Resources.** Manifests, CSVs and reports are read whole and every run file of a digested figure is hashed: very
+  large inputs take time and memory before a batch can report a per-figure error.
 
 ```@docs
 render_figure

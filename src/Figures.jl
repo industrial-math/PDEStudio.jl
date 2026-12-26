@@ -22,6 +22,12 @@ const _PAGE_UNITS = (:cm, :mm, :in, :pt)                  # (lengths of the page
 const _TAG_FONTS = ("regular", "bold", "italic", "bold_italic")
 const _FIGURE_FORMATS = (:png, :pdf, :svg)
 const _SCALE_WARNING = 0.5                                # (a page scale below this is warned about without min_scale)
+const _MAX_GRID = 100                                     # (the largest row or column of a page grid, spans included)
+const _MAX_ERRORS = 20                                    # (problems listed by one manifest error; the rest counted)
+const _PAGE_PT_LIMITS = (1.0, 14400.0)                    # (a page side in pt: at least 1 pt, at most 200 inch (PDF))
+const _PNG_PX_MAX = 32767                                 # (a PNG side in pixels (Cairo's image surfaces))
+const _DPI_LIMITS = (10.0, 10000.0)
+const _MIN_PAGE_SCALE = 1e-3                              # (a page scale below this leaves no room for the panels)
 
 struct _FigurePanel
     id::String
@@ -47,6 +53,7 @@ end
 
 struct _FigureSpec
     path::String
+    bytes::Vector{UInt8}               # (the manifest's bytes as read once: parsed, and fingerprinted, from these)
     version::Int
     unit::Symbol
     width::Float64                     # (in `unit`)
@@ -94,11 +101,12 @@ function _read_figure(path::AbstractString)
     endswith(file, _FIGURE_SUFFIX) ||
         throw(ArgumentError("$(repr(path)): a figure manifest is a TOML file named <name>$(_FIGURE_SUFFIX)"))
     isfile(file) || throw(ArgumentError("figure manifest $(repr(path)) not found"))
+    bytes = read(file)   # (read once: what is parsed here is what a report fingerprints)
     toml = try
-        TOML.parsefile(file)
+        TOML.parse(String(copy(bytes)))
     catch e
         e isa TOML.ParserError || rethrow()
-        throw(ArgumentError("$(basename(file)) is no valid TOML: " * sprint(showerror, e)))
+        throw(ArgumentError("$(basename(file)) is no valid TOML: " * _short(sprint(showerror, e), 400)))
     end
     errs = String[]
     bad!(msg) = (push!(errs, msg); nothing)
@@ -117,7 +125,7 @@ function _read_figure(path::AbstractString)
     version = get(fig, "version", nothing)
     if isnothing(version)
         bad!("[figure]: `version` is missing (version = 1)")
-    elseif !(version isa Integer && version in _FIGURE_VERSIONS)
+    elseif !(version isa Integer && !(version isa Bool) && version in _FIGURE_VERSIONS)
         bad!("[figure]: version = $(repr(version)) is not supported (supported: $(join(_FIGURE_VERSIONS, ", ")))")
     end
     unit_text = get(fig, "unit", "cm")
@@ -148,6 +156,13 @@ function _read_figure(path::AbstractString)
         bad!("[figure]: margin = $(repr(m)) must be a non-negative number or [left, right, bottom, top]")
     end
     dpi = length_value("dpi", 300; positive = true)
+    first(_DPI_LIMITS) <= dpi <= last(_DPI_LIMITS) ||
+        bad!("[figure]: dpi = $(repr(get(fig, "dpi", 300))) must be between $(Int(first(_DPI_LIMITS))) and " *
+             "$(Int(last(_DPI_LIMITS)))")
+    width_pt = width * _LENGTH_UNITS[unit] * 0.75
+    first(_PAGE_PT_LIMITS) <= width_pt <= last(_PAGE_PT_LIMITS) ||
+        bad!("[figure]: width = $(repr(get(fig, "width", nothing))) $unit is $(round(width_pt; sigdigits = 4)) pt: " *
+             "a page is $(Int(first(_PAGE_PT_LIMITS))) to $(Int(last(_PAGE_PT_LIMITS))) pt (200 inch) wide")
     background = get(fig, "background", nothing)
     if !isnothing(background)
         try
@@ -200,14 +215,8 @@ function _read_figure(path::AbstractString)
                                      "doesn't restyle a panel, edit its CSV in the studio instead)")
         end
         (id isa AbstractString && !isempty(strip(id))) || (bad!("$name: `id` must be a non-empty text"); id = "#$i")
-        function position(key, default)
-            v = get(e, key, default)
-            isnothing(v) && (bad!("$name: `$key` is missing"); return 1)
-            (v isa Integer && !(v isa Bool) && v >= 1) || (bad!("$name: $key = $(repr(v)) must be a whole number ≥ 1"); return 1)
-            return Int(v)
-        end
-        row, col = position("row", nothing), position("col", nothing)
-        rowspan, colspan = position("rowspan", 1), position("colspan", 1)
+        row, rowspan = _grid_place(bad!, name, e, "row", "rowspan")
+        col, colspan = _grid_place(bad!, name, e, "col", "colspan")
         tag = get(e, "tag", "")
         tag isa AbstractString || (bad!("$name: tag = $(repr(tag)) must be a text"); tag = "")
         given = get(e, "csv", nothing)
@@ -249,10 +258,37 @@ function _read_figure(path::AbstractString)
             any(k -> last(k) == c, keys(owner)) || bad!("column $c has no panel (columns 1…$ncols must all be used)")
         end
     end
-    isempty(errs) ||
-        throw(ArgumentError("invalid figure manifest $(basename(file)):\n  - " * join(unique(errs), "\n  - ")))
-    return _FigureSpec(file, version, unit, width, colgap, rowgap, margin, dpi, background, tag_fontsize,
+    isempty(errs) || throw(ArgumentError("invalid figure manifest $(basename(file)):\n  - " * _error_list(errs)))
+    return _FigureSpec(file, bytes, version, unit, width, colgap, rowgap, margin, dpi, background, tag_fontsize,
                        Symbol(tf), tag_color, min_scale, panels, guides)
+end
+
+# A position in the page grid and its span (`key`, `spankey` of the table `e`), both whole numbers ≥ 1 that end at row
+# or column `_MAX_GRID` at most (checked before any range is built, so nothing overflows or enumerates a huge grid);
+# problems go to `bad!` and give (1, 1)
+function _grid_place(bad!, name, e, key, spankey)
+    function whole(k, default)
+        v = get(e, k, default)
+        isnothing(v) && (bad!("$name: `$k` is missing"); return nothing)
+        (v isa Integer && !(v isa Bool) && 1 <= v <= _MAX_GRID) ||
+            (bad!("$name: $k = $(_short(repr(v), 40)) must be a whole number from 1 to $_MAX_GRID"); return nothing)
+        return Int(v)
+    end
+    at, span = whole(key, nothing), whole(spankey, 1)
+    (isnothing(at) || isnothing(span)) && return 1, 1
+    if at + span - 1 > _MAX_GRID
+        bad!("$name: $key = $at with $spankey = $span ends at $(at + span - 1), beyond the largest grid position " *
+             "$_MAX_GRID")
+        return 1, 1
+    end
+    return at, span
+end
+
+# The problems of a manifest as a list, the first `_MAX_ERRORS` of them (and how many more there are)
+function _error_list(errs)
+    errs = unique(errs)
+    shown = join(first(errs, _MAX_ERRORS), "\n  - ")
+    return length(errs) <= _MAX_ERRORS ? shown : shown * "\n  - … and $(length(errs) - _MAX_ERRORS) more problems"
 end
 
 # Reads the `[[guide]]` tables (`entries`; `nothing`: none) against the panels; problems go to `bad!`
@@ -313,15 +349,9 @@ function _read_guides!(bad!, entries, panels::Vector{_FigurePanel})
                 rows, cols = 0:0, minimum(p -> p.col, known):maximum(p -> p.col + p.colspan - 1, known)
             end
         elseif has_cell
-            function position(key, default)
-                v = get(e, key, default)
-                isnothing(v) && (bad!("$name: `$key` is missing"); return 1)
-                (v isa Integer && !(v isa Bool) && v >= 1) ||
-                    (bad!("$name: $key = $(repr(v)) must be a whole number ≥ 1"); return 1)
-                return Int(v)
-            end
-            r, c = position("row", nothing), position("col", nothing)
-            rows, cols = r:(r + position("rowspan", 1) - 1), c:(c + position("colspan", 1) - 1)
+            r, rs = _grid_place(bad!, name, e, "row", "rowspan")
+            c, cs = _grid_place(bad!, name, e, "col", "colspan")
+            rows, cols = r:(r + rs - 1), c:(c + cs - 1)
         else
             bad!("$name: say where it is drawn: `edge` (\"right\", \"left\", \"top\" or \"bottom\" of the page) " *
                  "or a cell of its own (`row`, `col`)")
@@ -355,13 +385,16 @@ end
 struct _WarnCollector <: Base.CoreLogging.AbstractLogger
     inner::Base.CoreLogging.AbstractLogger
     warnings::Vector{String}
+    errors::Vector{String}                 # (the records of level Error: a panel during which one is logged fails)
 end
+_WarnCollector(inner) = _WarnCollector(inner, String[], String[])
 Base.CoreLogging.min_enabled_level(l::_WarnCollector) =
     min(Base.CoreLogging.Warn, Base.CoreLogging.min_enabled_level(l.inner))
 Base.CoreLogging.shouldlog(l::_WarnCollector, args...) = true
 Base.CoreLogging.catch_exceptions(l::_WarnCollector) = Base.CoreLogging.catch_exceptions(l.inner)
 function Base.CoreLogging.handle_message(l::_WarnCollector, level, message, _module, group, id, file, line; kwargs...)
     level >= Base.CoreLogging.Warn && push!(l.warnings, _short(string(message), 300))
+    level >= Base.CoreLogging.Error && push!(l.errors, _short(string(message), 300))
     if level >= Base.CoreLogging.min_enabled_level(l.inner) && Base.CoreLogging.shouldlog(l.inner, level, _module, group, id)
         Base.CoreLogging.handle_message(l.inner, level, message, _module, group, id, file, line; kwargs...)
     end
@@ -380,6 +413,12 @@ function _panel_repair_hint(msg::AbstractString, store::AbstractString)
                "and export it again"
     occursin("nothing is plotted", msg) &&
         return "open the CSV in the studio, check that it shows plots and export it again"
+    occursin("not offered by the data", msg) &&
+        return "render in a session in which the data offers the choice (the statistic registered, the reference " *
+               "resolvable), or open the CSV in the studio, choose what the data offers and export it again"
+    occursin("errors were logged", msg) &&
+        return "open the CSV in the studio to see the error (legend, colourbar, statistic or run), fix it there and " *
+               "export it again"
     return "open the CSV in the studio (Load) to see the problem, fix it there and export it again"
 end
 
@@ -398,13 +437,97 @@ function _panel_blueprint(csv::AbstractString)
     return out
 end
 
-# The run files the bound configuration resolved in the store (names and sizes)
+# The run files the bound configuration resolved in the store (names and sizes): the stored runs it opened, or the
+# files of its last run (its summary; another dry run only with a PDEStudioCore whose summary lists no files). Fails
+# closed: a file that is gone now, or a list that can't be made, is an error (never a run left out of the report).
 function _panel_run_files(store::AbstractString)
-    names = isempty(manager.opened_files) ? first(_run_files(manager.active_config)) :
-            String[basename(f) for f in manager.opened_files]
+    names = if !isempty(manager.opened_files)
+        String[basename(f) for f in manager.opened_files]
+    elseif !isnothing(manager.run_file_list)
+        String[basename(f) for f in manager.run_file_list]
+    else
+        found, why = _run_files(manager.active_config)
+        isnothing(why) || error("panel not drawn: its run files can't be listed ($why)")
+        found
+    end
+    # (every panel draws stored data: a reference needs the domain of a stored run)
+    isempty(names) && error("panel not drawn: it uses no run file of the store (nothing a report could fingerprint)")
     data = joinpath(store, "data")
-    return [Dict{String, Any}("name" => n, "bytes" => (isfile(joinpath(data, n)) ? filesize(joinpath(data, n)) : -1))
-            for n in names]
+    gone = filter(n -> !isfile(joinpath(data, n)), names)
+    isempty(gone) ||
+        error("panel not drawn: $(length(gone)) of its run files are gone from $data after it was drawn: " *
+              _short(join(gone, ", "), 200))
+    return [Dict{String, Any}("name" => n, "bytes" => filesize(joinpath(data, n))) for n in names]
+end
+
+# The comparison the panel just drawn shows: its target and the identities of its compared values (`nothing`: none)
+function _panel_compare()
+    target, _, _, vals = manager.compare_state
+    target === :none && return nothing
+    return (string(target), _compare_identities(vals))
+end
+
+# A verified render shows the comparison its report recorded (reports written before they recorded it aren't checked):
+# with `Compare Values` = all, the fields offered (statistics, the error field) decide what is compared
+function _check_baseline_compare(spec, p, entry, baseline, store)
+    i = findfirst(x -> get(x, "id", nothing) == p.id, baseline.panels)
+    isnothing(i) && return nothing
+    was = baseline.panels[i]
+    haskey(was, "compare") || haskey(was, "compare_target") || return nothing
+    now = (get(entry, "compare_target", "none"), get(entry, "compare", String[]))
+    old = (string(get(was, "compare_target", "none")), String[string(x) for x in get(was, "compare", String[])])
+    now == old && return nothing
+    what(t) = t[1] == "none" ? "no comparison" : "a comparison of :$(t[1]) over $(_short(join(t[2], ", "), 120))"
+    throw(_panel_error(spec, p, "it shows $(what(now)), its report $(basename(baseline.file)) recorded $(what(old)) " *
+                                "(other statistics, another error field setting or other data)", store))
+end
+
+# The session settings a render may change (a panel's CSV, its blueprint or the studio's own load of it), taken at
+# its start: the window's mode, dimensions and parameter sliders (kept by `reset_manager!`, set by a CSV), and
+# PDEStudioCore's and PDEStudio's process settings (target module, statistic registry, conversion cache, the error
+# field, computing, the blueprints confirmed in this session)
+function _session_settings()
+    reg = PDEStudioCore.get_stat_registry()
+    return (mode = manager.mode[], dims = manager.allowed_dims, max_params = manager.max_params,
+            target = get_target_module(), registry = reg, registry_entries = deepcopy(reg),
+            cache = _conversion_cache_on(), error_field = _ERROR_FIELD[], compute = _compute_setting(),
+            confirmed = copy(_CONFIRMED_CODE))
+end
+
+# The window's settings back (mode, dimensions, parameter sliders): with the studio closed, before a panel's studio
+# is opened (each panel starts from the caller's settings) and at the end
+function _restore_window_settings!(st)
+    manager.is_open && reset_plotter!()
+    manager.mode[] === st.mode || set_mode!(st.mode)
+    manager.allowed_dims = st.dims
+    manager.max_params = st.max_params
+    return nothing
+end
+
+# The process settings back, each one also when restoring another fails (the first error is thrown afterwards)
+function _restore_process_settings!(st)
+    err = nothing
+    steps = (() -> get_target_module() === st.target || set_target_module!(st.target),
+             () -> begin
+                 isdefined(PDEStudioCore, :_ACTIVE_STAT_REGISTRY) && PDEStudioCore._ACTIVE_STAT_REGISTRY[] !== st.registry &&
+                     (PDEStudioCore._ACTIVE_STAT_REGISTRY[] = st.registry)
+                 reg = PDEStudioCore.get_stat_registry()
+                 # (the values too: a hook or blueprint may change a statistic's list in place; the snapshot itself
+                 # is never handed out, so it stays the caller's for the next restore)
+                 reg == st.registry_entries || (empty!(reg); merge!(reg, deepcopy(st.registry_entries)))
+             end,
+             () -> _conversion_cache_on() == st.cache || enable_cache!(st.cache),
+             () -> (_ERROR_FIELD[] = st.error_field),
+             () -> _CONFIRMED_CODE == st.confirmed || (empty!(_CONFIRMED_CODE); union!(_CONFIRMED_CODE, st.confirmed)))
+    for step in steps
+        try
+            step()
+        catch e
+            isnothing(err) && (err = e)
+        end
+    end
+    isnothing(err) || throw(err)
+    return nothing
 end
 
 # The versions of the loaded modules (what drew the figure; not the environment's manifest)
@@ -420,7 +543,9 @@ end
 
 # The page's layout at the uniform scale `s` (units of the panels per unit of the page): gaps, margins and the tags
 # are page lengths, so they are divided by `s` in the panels' units. Returns the figure's width in units.
-function _layout_page!(fig, spec, tags, s)
+# A tag in `lift` (tag => the height of its panel's top protrusion, in the panel's units) is lifted above that
+# protrusion: above the title, which may reach into the corner when it is wider than the plot area.
+function _layout_page!(fig, spec, tags, s, lift = Dict{Label, Float64}())
     u = _LENGTH_UNITS[spec.unit]
     nrows, ncols = size(fig.layout)   # (the panels' cells, and those of shared guides)
     ncols > 1 && colgap!(fig.layout, spec.colgap * u / s)
@@ -429,7 +554,7 @@ function _layout_page!(fig, spec, tags, s)
     fontsize = spec.tag_fontsize * _LENGTH_UNITS[:pt] / s
     for label in tags   # (a little space towards the plot area below and to the right of the tag)
         label.fontsize[] = fontsize
-        label.padding[] = (0, 0.3fontsize, 0.3fontsize, 0)
+        label.padding[] = (0, 0.3fontsize, 0.3fontsize + get(lift, label, 0.0), 0)
     end
     resize_to_layout!(fig)
     return Float64(size(fig.scene)[1])
@@ -447,34 +572,54 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
 - Not interactive and headless (CairoMakie): the panels are drawn in a studio of its own, which is closed
   afterwards; an open studio window is refused (close it with `reset_plotter!()`, or render in another Julia
   process). The active Makie backend is restored.
-- Read-only: computing and PDEStudioCore's conversion cache are off, nothing is written into the store
-  `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path).
-- Page width exact: one uniform scale for the whole page (Makie's unit is 1/96 inch); each panel keeps its own
-  axis size and fonts. The PNG is the page width at the manifest's `dpi` rounded to whole pixels, the PDF page is
-  rounded to whole points (both are in the report). Below the manifest's `min_scale` the render fails ("page scale X
-  is below min_scale Y"); without that key a scale below 0.5 is warned about.
-- Tags are drawn at the outer top-left corner of their cell, over the y labels and beside the title, never on them.
+- Read-only: computing and PDEStudioCore's conversion cache are off, the panels write nothing into the store
+  `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path);
+  the page's files go to `out` (keep it out of stores and source folders). A blueprint's Julia code runs as on *Load*:
+  render only figures whose manifest, CSVs, blueprints, store and reports you trust.
+- A panel shows what its CSV chose, or fails: a field or other menu choice the data doesn't offer, a run that is
+  missing or can't be read (also one of the stored runs it opened), a reference that can't be evaluated, a comparison
+  other than the CSV's (an entry of *Compare Values* that matches nothing, other fields than its export recorded), a
+  font file it names that is gone, a plot with only axes (reference slopes don't count), or an error logged while it is
+  drawn is an error (the studio would fall back or leave it out). Each panel gets `set_error_field!` from its CSV: on
+  where it shows or compares `:reference_error` (or compares all fields and its export had the setting on), off
+  otherwise.
+- Settings: each panel starts from the caller's window settings (mode, dimensions, parameter sliders); the target
+  module, statistic registry, conversion cache, error field, computing and confirmed blueprints are put back after
+  every panel and at the end, also after an error or an interrupt (which is rethrown).
+- Page width exact: one uniform scale for the whole page (Makie's unit is 1/96 inch); each panel keeps its own axis size
+  and fonts. The PNG is the page width at the manifest's `dpi` rounded to whole pixels, the PDF page is rounded to whole
+  points (both are in the report), the SVG's size is given in CSS pixels (4/3 per point), rounded. Below the manifest's
+  `min_scale` the render fails ("page scale X is below min_scale Y"); without that key a scale below 0.5 is warned
+  about. Margins, gaps or tags that leave no room for the panels are an error.
+- Tags are drawn at the outer top-left corner of their cell, over the y labels and beside the title, never on them:
+  a tag that a wide title reaches is lifted above it, and one that still lies on text fails the render.
 - Shared guides (`[[guide]]`, optional): one legend or colourbar for several panels, a copy of the first member's,
   at an edge of the page or in a cell; the members' own are hidden, their space kept (each panel laid out as
   without sharing). Only if the members' guides agree as drawn (entries, labels, glyphs; colour range, map, norm,
   clipping, label); otherwise the render fails before writing, naming the guide, panels and property. Nothing of a
-  panel's scales, ranges or styles changes.
-- All or nothing: the files are written into a temporary folder and moved into place only after every panel
-  succeeded. A failure (missing store or runs, an unsupported plot style, pending changes, a blank image) throws an
-  error naming the panel id, its CSV and a repair hint, and leaves earlier output untouched.
+  panel's scales, ranges or styles changes. A legend at an edge longer than the columns (or rows) it spans is wrapped
+  into more rows (columns) of entries; one that doesn't fit with one entry per row fails the render.
+- All or nothing: the files are written into a temporary folder and renamed into place (the report last) only after
+  every panel succeeded; a move that fails puts back the files already moved (only files the render put there); if
+  that fails too, the previous files are kept in the temporary folder beside the output and the error names them. A
+  failure (missing store or runs, an unsupported plot style, pending changes, a blank image) throws an error naming
+  the panel id, its CSV and a repair hint, and leaves earlier output untouched. A folder, link, special file or input file at an output name is refused
+  before drawing (nothing is removed); so is a PNG or page size that can't be written.
 - `digests = true`: the report also records the SHA-256 and size of every input file (the manifest, panel CSVs,
-  blueprint files and the run files the panels resolved; each file once), as file-change fingerprints (a CSV exported
+  blueprint files, font files and the run files the panels resolved; each file once), as file-change fingerprints (a CSV exported
   again or a run file with a cached conversion differs, although nothing plotted changed). The inputs are read before
   and after drawing; a file that changed during the render fails it.
 - `verify = report` (a report's path, or `true` for `<out>.render.toml`; implies `digests = true`): first checks the
   inputs against that earlier report as [`verify_figure`](@ref) does, and fails before drawing if anything differs,
-  listing the files with their expected and observed digests (and again after drawing). Accept intended edits by
+  listing the files with their expected and observed digests (and again after drawing, when the input files used
+  must also be exactly those the report lists). Accept intended edits by
   rendering with `digests = true` and without `verify`: the new report replaces the old one only once the render
   succeeded.
 
 ```julia
-render_figure("paper/fig3.figure.toml"; save_path = "/data/runs")   # paper/fig3.png, .pdf, .render.toml
-render_figure("paper/fig3.figure.toml"; save_path = "/data/runs", verify = true)   # a release build
+render_figure("paper/fig3.figure.toml"; save_path = "/data/runs", digests = true)   # paper/fig3.png, .pdf, .render.toml
+render_figure("paper/fig3.figure.toml"; save_path = "/data/runs", verify = true)    # later: a release build checked
+                                                                                     # against that report
 ```
 """
 function render_figure(path::AbstractString; out::Union{Nothing, AbstractString} = nothing,
@@ -490,17 +635,24 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
     manager.is_open &&
         throw(ArgumentError("render_figure draws its panels in a studio of its own and would replace the open " *
                             "studio: close it first (`reset_plotter!()`), or render in another Julia process"))
-    # explicit verification against an earlier report (before anything is drawn), and the inputs' digests
+    # where the files go (checked now, before anything is drawn, and again just before they are moved into place)
+    targets = [[base * ".$f" for f in fmts]; base * ".render.toml"]
+    inputs = unique(String[spec.path; [p.csv for p in spec.panels]; reduce(vcat, [_blueprint_files(p.csv) for p in spec.panels])])
+    _check_destinations(spec, targets, inputs)
+    # explicit verification against an earlier report (before anything is drawn), and the inputs' digests. The report
+    # is read and checked once: the check after drawing compares with the same baseline.
     vreport = verify === true ? base * ".render.toml" : verify isa AbstractString ? abspath(verify) : nothing
+    baseline = isnothing(vreport) ? nothing : _load_report(vreport)
     digests |= !isnothing(vreport)
     hasher = Dict{String, Any}()                       # (file => (sha256, bytes) as read before and while drawing)
-    if !isnothing(vreport)
-        v = _verify(spec.path, vreport, store, f -> _fingerprint!(hasher, f))
+    hasher[spec.path] = _fingerprint_bytes(spec.bytes) # (the manifest: the bytes parsed are the bytes fingerprinted)
+    if !isnothing(baseline)
+        v = _verify(spec.path, baseline, store, f -> _fingerprint!(hasher, f), spec.bytes)
         v.ok || error(_verification_text(v; rendering = true))
     end
     track = _FileTrack(dirname(spec.path), joinpath(store, "data"))
-    changed_while = String[]                             # (run files whose time stamp or size changed since the start)
-    stats0 = Dict{String, Tuple{Float64, Int}}()
+    changed_while = String[]                             # (run files whose time stamp, size or inode changed since the start)
+    stats0 = Dict{String, Tuple{Float64, Int, UInt}}()
     if digests
         _track!(track, "manifest", spec.path, nothing)
         for p in spec.panels
@@ -513,17 +665,19 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
 
     backend = Makie.current_backend()
     old_store = get_save_path()
+    session = _session_settings()
     report_panels = Dict{String, Any}[]
     fig = nothing
     local s, W
     mkpath(dirname(base))
     stage = mktempdir(dirname(base); prefix = ".render_figure_", cleanup = false)
+    keep_stage = Ref(false)   # (set when a failed publication couldn't put back the previous files kept there)
     try
         studio_headless!()
         _use_store!(store)
         fig = isnothing(spec.background) ? Figure() : Figure(; backgroundcolor = spec.background)
         tags = Label[]
-        drawn = Tuple{Vector{Any}, Union{Nothing, Label}}[]   # (the axes and the tag of each panel)
+        drawn = Tuple{Vector{Any}, Union{Nothing, Label}, Any}[]   # (the axes, the tag and the layout of each panel)
         # (a guide at the top or left edge takes the first row or column of the page: the panels move by one)
         roff = any(g -> g.edge === :top, spec.guides) ? 1 : 0
         coff = any(g -> g.edge === :left, spec.guides) ? 1 : 0
@@ -543,24 +697,44 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                               color = spec.tag_color)
                 push!(tags, label)
             end
-            collector = _WarnCollector(Base.CoreLogging.current_logger(), String[])
-            axes = try
-                Base.CoreLogging.with_logger(collector) do
-                    reset_manager!()
-                    launch_plotter()
-                    _render_panel_csv!(fig, target, p.csv)
+            collector = _WarnCollector(Base.CoreLogging.current_logger())
+            _forget_font_files!()   # (a font file is read again for each panel: the one drawn is the one fingerprinted)
+            # (and fingerprinted before it is drawn: a change while the panel reads it is found after drawing)
+            digests && foreach(f -> _fingerprint!(hasher, f), _csv_font_files(p.csv))
+            # each panel starts from the caller's settings and gives back what its CSV or code changed (also after an
+            # error or an interrupt): the next panel, and the caller, never see them
+            axes, run_files, style, compare = try
+                try
+                    _restore_window_settings!(session)
+                    _use_store!(store)
+                    Base.CoreLogging.with_logger(collector) do
+                        reset_manager!()
+                        launch_plotter()
+                        drawn_axes = _render_panel_csv!(fig, target, p.csv)
+                        (drawn_axes, _panel_run_files(store), string(manager.widgets[:plot_style].selection[]),
+                         _panel_compare())
+                    end
+                finally
+                    _restore_process_settings!(session)
                 end
             catch e
                 e isa InterruptException && rethrow()
                 throw(_panel_error(spec, p, _short(sprint(showerror, e), 400), store))
             end
+            isempty(collector.errors) ||
+                throw(_panel_error(spec, p, "errors were logged while it was drawn: " *
+                                            _short(join(unique(collector.errors), "; "), 400), store))
             any(g -> p.id in g.members, spec.guides) && (guide_info[p.id] = _panel_guides(target))
             entry = Dict{String, Any}("id" => p.id, "csv" => p.csv, "csv_in_manifest" => p.given,
                                       "row" => p.row, "col" => p.col, "rowspan" => p.rowspan, "colspan" => p.colspan,
-                                      "tag" => p.tag, "style" => string(manager.widgets[:plot_style].selection[]),
-                                      "axes" => length(axes), "run_files" => _panel_run_files(store),
-                                      "warnings" => unique(collector.warnings))
-            push!(drawn, (axes, label))
+                                      "tag" => p.tag, "style" => style,
+                                      "axes" => length(axes), "run_files" => run_files,
+                                      "font_files" => _panel_font_files(), "warnings" => unique(collector.warnings))
+            if !isnothing(compare)
+                entry["compare_target"], entry["compare"] = compare
+            end
+            isnothing(baseline) || _check_baseline_compare(spec, p, entry, baseline, store)
+            push!(drawn, (axes, label, target))
             bp = _panel_blueprint(p.csv)
             isempty(bp) || (entry["blueprint"] = bp)
             digests && _panel_digests!(entry, p, track, hasher, stats0, changed_while)
@@ -574,22 +748,14 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         # one uniform scale s (panel units per page unit) so that the page is `width` wide: the gaps, margins and
         # tags are page lengths, so the layout's width depends on s; a fixed point, reached in a few steps
         Wp = spec.width * _LENGTH_UNITS[spec.unit]          # (the page width in units of 1/96 inch)
-        s = 1.0
-        W = _layout_page!(fig, spec, tags, s)
-        for _ in 1:50
-            s_new = Wp / W
-            abs(s_new - s) <= 1e-12 * s && break
-            s = s_new
-            W = _layout_page!(fig, spec, tags, s)
-        end
-        s = Wp / W
-        (W > 0 && isfinite(s) && s > 0) ||
-            error("figure $(basename(spec.path)): the page width $(spec.width) $(spec.unit) leaves no room for " *
-                  "the panels after the gaps and margins")
+        # (then the shared legends wrapped and the tags lifted where they need it; the page laid out again)
+        s, W, fitted = _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
+        isnothing(_FIGURE_PAGE_HOOK[]) || _FIGURE_PAGE_HOOK[](fig)   # (a test seam: the page as laid out and fitted)
         H = Float64(size(fig.scene)[2])
+        _check_page_size(spec, fmts, W * s * 0.75, H * s * 0.75)
         # where each panel landed: the plot area of its first axis, in units of the page figure (from the bottom left)
         # and its tag (the box of the tag's text with its padding), both in units of the page figure
-        for (entry, (axes, label)) in zip(report_panels, drawn)
+        for (entry, (axes, label, _)) in zip(report_panels, drawn)
             ax = first(axes)
             box = ax.layoutobservables.computedbbox[]
             entry["first_axis_box"] = Float64[box.origin..., box.widths...]
@@ -614,6 +780,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         end
 
         files = String[]
+        outputs = Dict{String, Any}[]                       # (the images, as written: name, format, size, SHA-256)
         for f in fmts
             file = joinpath(stage, basename(base) * ".$f")
             if f === :png
@@ -624,10 +791,13 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                 save(file, fig; backend = CairoMakie, pt_per_unit = s * 0.75)
             end
             push!(files, file)
+            sha, bytes = _fingerprint(file)
+            push!(outputs, Dict{String, Any}("format" => string(f), "path" => basename(file), "sha256" => sha,
+                                             "bytes" => bytes))
         end
         # the inputs read again after drawing: a file that changed during the render fails it (and a verified one must
         # still match its report)
-        digests && _check_unchanged(spec, track, hasher, changed_while, vreport, store)
+        digests && _check_unchanged(spec, track, hasher, changed_while, baseline, store)
 
         pt = s * 0.75
         page = Dict{String, Any}(
@@ -637,7 +807,8 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             "width_pt" => W * pt, "height_pt" => H * pt,
             "pdf_page_pt" => [round(Int, W * pt), round(Int, H * pt)],
             "png_px" => [round(Int, W * s * spec.dpi / 96), round(Int, H * s * spec.dpi / 96)], "dpi" => spec.dpi,
-            "note" => "1 unit = 1/96 inch; the PDF/SVG page is rounded to whole points, the PNG to whole pixels")
+            "note" => "1 unit = 1/96 inch; the PDF page is rounded to whole points, the PNG and the SVG (CSS pixels, " *
+                      "4/3 per point) to whole pixels")
         isnothing(spec.min_scale) || (page["min_scale"] = spec.min_scale)
         if isnothing(spec.min_scale) && s < _SCALE_WARNING
             page["warning"] = "the panels are scaled to $(round(100s; digits = 1)) % on the page: their text shrinks " *
@@ -648,10 +819,10 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         report = Dict{String, Any}(
             "render" => Dict{String, Any}("manifest" => spec.path, "version" => spec.version,
                                           "time" => string(Dates.now()), "store" => store,
-                                          "outputs" => [base * ".$f" for f in fmts],
+                                          "outputs" => outputs,
                                           "operations" => vcat(["uniform page scale $(round(s; sigdigits = 6))",
                                                                 "page tags ($(count(p -> !isempty(p.tag), spec.panels)))"],
-                                                               [r["operation"] for r in report_guides]),
+                                                               [r["operation"] for r in report_guides], fitted),
                                           "loaded" => _loaded_versions(),
                                           "project" => something(Base.active_project(), ""),
                                           "report_version" => _REPORT_VERSION, "digests" => digests),
@@ -662,25 +833,212 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         open(io -> TOML.print(io, report; sorted = true), report_file, "w")
         push!(files, report_file)
 
-        # everything succeeded: move the files into place
-        targets = String[]
-        for f in files
-            target = joinpath(dirname(base), basename(f))
-            mv(f, target; force = true)
-            push!(targets, target)
-        end
+        # everything succeeded: the destinations checked again (now with the run and font files read), then the files
+        # moved into place, the report last; a failing move puts back what was there
+        used = [joinpath(store, "data", rf["name"]) for e in report_panels for rf in e["run_files"]]
+        _check_destinations(spec, targets, unique([inputs; used; [f for e in report_panels for f in e["font_files"]]]))
+        _publish!(files, targets, stage, keep_stage)
         return targets
     finally
-        rm(stage; recursive = true, force = true)
+        # the caller's settings first (each step also when one before it fails), the temporary folder last: the
+        # store before `reset_manager!`, which reads the presets of the store it finds
         try
-            manager.is_open && reset_plotter!()
-            reset_manager!()
-        catch e
-            @debug "render_figure: could not close its studio" exception = e
+            try
+                manager.is_open && reset_plotter!()
+            finally
+                try
+                    _use_store!(old_store)
+                    _restore_window_settings!(session)
+                finally
+                    try
+                        _restore_process_settings!(session)
+                    finally
+                        try
+                            reset_manager!()
+                            _set_compute_setting!(session.compute)
+                        finally
+                            backend === nothing || backend === CairoMakie || backend.activate!()
+                        end
+                    end
+                end
+            end
+        finally
+            try
+                keep_stage[] || rm(stage; recursive = true, force = true)
+            catch e
+                e isa InterruptException && rethrow()
+                @warn "render_figure: could not remove its temporary folder $stage" exception = e
+            end
         end
-        _use_store!(old_store)
-        backend === nothing || backend === CairoMakie || backend.activate!()
     end
+end
+
+# The uniform page scale s (panel units per page unit) for which the page is `Wp` units wide, and the layout's width
+# in units: the gaps, margins and tags are page lengths, so the layout's width depends on s; a fixed point, reached in
+# a few steps. A page on which they leave no room for the panels (s would go to 0) is an error, as is one whose layout
+# doesn't settle; nothing is written then.
+function _page_scale!(fig, spec, tags, Wp, lift = Dict{Label, Float64}())
+    name = basename(spec.path)
+    u = _LENGTH_UNITS[spec.unit]
+    ncols = size(fig.layout)[2]
+    fixed = (spec.margin[1] + spec.margin[2] + spec.colgap * (ncols - 1)) * u   # (page lengths across the page)
+    fixed < Wp ||
+        error("figure $name: the page width $(spec.width) $(spec.unit) leaves no room for the panels: the left and " *
+              "right margins ($(spec.margin[1]) + $(spec.margin[2])) and the gaps between the $ncols columns " *
+              "($(spec.colgap) each) take $(round(fixed / u; sigdigits = 4)) $(spec.unit)\n  repair: raise `width`, or " *
+              "lower `margin` or `colgap` in the manifest")
+    noroom() = error("figure $name: the page width $(spec.width) $(spec.unit) leaves no room for the panels after " *
+                     "the gaps, margins and tags (the page scale would go to 0)\n  repair: raise `width`, or lower " *
+                     "`margin`, `colgap`, `tag_fontsize` or shorten the tags")
+    s = 1.0
+    W = _layout_page!(fig, spec, tags, s, lift)
+    converged = false
+    for _ in 1:100
+        s_new = Wp / W
+        (isfinite(s_new) && s_new >= _MIN_PAGE_SCALE) || noroom()
+        if abs(s_new - s) <= 1e-9 * s
+            converged = true
+            break
+        end
+        s = s_new
+        W = try
+            _layout_page!(fig, spec, tags, s, lift)
+        catch e
+            e isa InterruptException && rethrow()
+            e isa InexactError || e isa OverflowError || rethrow()
+            noroom()
+        end
+    end
+    # (a layout of Float32 lengths may stop a hair short of 1e-9: accepted when the page is the requested width to a
+    # millionth)
+    converged || abs(Wp / W - s) <= 1e-6 * s ||
+        error("figure $name: the page layout doesn't settle on the width $(spec.width) $(spec.unit) (page scale " *
+              "$(round(s; sigdigits = 4)) → $(round(Wp / W; sigdigits = 4)))\n  repair: raise `width`, or lower " *
+              "`margin`, `colgap`, `tag_fontsize` or shorten the tags")
+    s = Wp / W
+    (W > 0 && isfinite(s) && s >= _MIN_PAGE_SCALE) || noroom()
+    return s, W
+end
+
+const _FIT_STEPS = Ref(1000)
+
+# The page laid out at its scale (`_page_scale!`), then fitted: a shared legend at an edge of the page is as wide (at
+# the top or bottom) or as high (at the right or left) as the cells it spans, which don't make room for it, so one that
+# overflows them is wrapped into one more row (or column) of entries at a time, and one that doesn't fit with one
+# entry per row is an error; a tag that overlaps text (a title wider than its plot area reaches into the tag's corner)
+# is lifted above its panel's top protrusion, and one that still overlaps text is an error. Nothing is written
+# before. Returns the scale, the layout's width and the operations done (for the report). At most `_FIT_STEPS[]`
+# layout steps (a test seam); a legend that still doesn't fit afterwards is an error as well.
+function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
+    name = basename(spec.path)
+    lift = Dict{Label, Float64}()
+    ops = String[]
+    s, W = _page_scale!(fig, spec, tags, Wp, lift)
+    legends = [(g, b) for (g, b) in guides_drawn if b isa Legend && g.edge !== :cell]
+    banks0 = Dict(g.id => Int(b.nbanks[]) for (g, b) in legends)
+    for _ in 1:_FIT_STEPS[]
+        changed = false
+        for (g, b) in legends
+            across = g.edge in (:top, :bottom) ? 1 : 2           # (the legend's length along its edge)
+            room = b.layoutobservables.suggestedbbox[].widths[across]
+            need = b.layoutobservables.computedbbox[].widths[across]
+            need <= room + 0.5 && continue
+            n = sum(e -> length(last(e)), b.entrygroups[]; init = 0)
+            b.nbanks[] >= max(n, 1) && _legend_misfit(name, g, need, room)
+            b.nbanks[] = Int(b.nbanks[]) + 1
+            changed = true
+        end
+        if !changed
+            for (_, label, target) in drawn
+                (isnothing(label) || haskey(lift, label) || !_tag_overlaps(fig, label)) && continue
+                lift[label] = _top_protrusion(target)
+                changed = true
+            end
+        end
+        changed || break
+        s, W = _page_scale!(fig, spec, tags, Wp, lift)
+    end
+    for (g, b) in legends   # (the final layout: a legend still too long, after the last step, fails too)
+        across = g.edge in (:top, :bottom) ? 1 : 2
+        room = b.layoutobservables.suggestedbbox[].widths[across]
+        need = b.layoutobservables.computedbbox[].widths[across]
+        need <= room + 0.5 || _legend_misfit(name, g, need, room)
+    end
+    for (g, b) in legends
+        k = Int(b.nbanks[])
+        k == banks0[g.id] && continue
+        push!(ops, "shared legend \"$(g.id)\" wrapped into $k $(g.edge in (:top, :bottom) ? "rows" : "columns") " *
+                   "of entries (to fit the cells it spans)")
+    end
+    for (p, (_, label, _)) in zip(spec.panels, drawn)
+        isnothing(label) && continue
+        haskey(lift, label) && push!(ops, "tag of panel \"$(p.id)\" lifted above its title (which reaches into " *
+                                          "the tag's corner)")
+        _tag_overlaps(fig, label) &&
+            error("figure $name: the tag of panel \"$(p.id)\" overlaps text of the page (a title or label of " *
+                  "another panel); nothing was written\n  repair: shorten the titles in the studio and export the " *
+                  "panels again, raise `colgap`/`rowgap`, or shorten the tag")
+    end
+    return s, W, ops
+end
+
+# The error of a shared legend at an edge that doesn't fit the cells it spans (an edge guide spans its members' rows
+# or columns: more members, a cell or another edge give it more room)
+function _legend_misfit(name, g, need, room)
+    what, per = g.edge in (:top, :bottom) ? ("width of the columns", "row") : ("height of the rows", "column")
+    error("figure $name: the shared legend \"$(g.id)\" doesn't fit the $what it spans at the $(g.edge) edge even " *
+          "with one entry per $per ($(round(need; digits = 1)) units, room $(round(room; digits = 1))); nothing was " *
+          "written\n  repair: shorten the legend labels or title in the studio and export the panels again, or place " *
+          "the guide in a cell of its own (`row`, `col`, `rowspan`, `colspan` instead of `edge`) or at another edge " *
+          "(an edge guide spans the rows or columns of its `members`)")
+end
+
+# The boxes [x0, y0, x1, y1] (in units of the page figure, from the bottom left) of the visible texts of `blocks`
+# (titles, labels, tick labels, legend entries, tags), but those of `except`
+function _text_boxes(blocks, except = nothing)
+    out = NTuple{4, Float64}[]
+    for b in blocks
+        (b === except || !hasproperty(b, :blockscene)) && continue
+        sc = b.blockscene
+        sc.visible[] || continue
+        for p in sc.plots
+            p isa Makie.Text && p.visible[] || continue
+            bb = Makie.boundingbox(p, :data)
+            lo, w = Makie.origin(bb), Makie.widths(bb)
+            (w[1] > 0 && w[2] > 0 && all(isfinite, lo) && all(isfinite, w)) || continue
+            push!(out, (lo[1], lo[2], lo[1] + w[1], lo[2] + w[2]))
+        end
+    end
+    return out
+end
+
+# The blocks (axes, legends, colourbars, labels) of a layout and of the layouts in it
+function _layout_blocks(gl)
+    out = Any[]
+    for c in gl.content
+        c.content isa GridLayout ? append!(out, _layout_blocks(c.content)) : push!(out, c.content)
+    end
+    return out
+end
+
+# Whether the text of the tag (its box without the padding) overlaps another text of the page (by more than half a
+# unit: glyph boxes of neighbours may touch)
+function _tag_overlaps(fig, label)
+    tb = label.layoutobservables.computedbbox[]
+    pad = label.padding[]
+    x0, y0 = tb.origin[1] + pad[1], tb.origin[2] + pad[3]
+    x1, y1 = tb.origin[1] + tb.widths[1] - pad[2], tb.origin[2] + tb.widths[2] - pad[4]
+    return any(_text_boxes(fig.content, label)) do (a0, b0, a1, b1)
+        min(x1, a1) - max(x0, a0) > 0.5 && min(y1, b1) - max(y0, b0) > 0.5
+    end
+end
+
+# How far the texts of a panel (its layout `target`) reach above its plot areas, in units: the tag is lifted by that
+# much (besides its usual gap), so it lies above the panel's titles
+function _top_protrusion(target)
+    bb = target.layoutobservables.computedbbox[]
+    top = bb.origin[2] + bb.widths[2]
+    return max(0.0, maximum((b[4] for b in _text_boxes(_layout_blocks(target))); init = top) - top)
 end
 
 # Points the save path at `store` without creating folders in it (PDEStudioCore's `set_save_path!` creates `data/`
@@ -692,6 +1050,149 @@ function _use_store!(store::AbstractString)
         set_save_path!(store)
     end
     return nothing
+end
+
+# Refuses destinations that can't be replaced by a file safely (before anything is drawn and again before publishing):
+# a folder, a link, something that is no regular file, an input of the render, or a parent that is no folder. All
+# problems in one error; nothing is written.
+function _check_destinations(spec, targets, inputs)
+    probs = String[]
+    parent = dirname(first(targets))
+    ispath(parent) && !isdir(parent) && push!(probs, "$parent (the output folder) exists and is no folder")
+    for t in targets
+        if islink(t)
+            push!(probs, "$t is a symbolic link (to $(readlink(t))): remove it, or choose another `out`")
+        elseif isdir(t)
+            push!(probs, "$t is a folder: a render never replaces a folder (move it away, or choose another `out`)")
+        elseif ispath(t) && !isfile(t)
+            push!(probs, "$t exists and is no regular file (a device, a pipe or a socket)")
+        elseif isfile(t)
+            i = findfirst(f -> ispath(f) && samefile(f, t), inputs)
+            isnothing(i) || push!(probs, "$t is an input of the figure ($(inputs[i])): choose another `out`")
+        end
+    end
+    isempty(probs) ||
+        throw(ArgumentError("figure $(basename(spec.path)): can't write its output (nothing was written):\n  - " *
+                            join(probs, "\n  - ")))
+    return nothing
+end
+
+# A test seam: called with the page figure once it is laid out and fitted, before it is saved (`nothing`: not called)
+const _FIGURE_PAGE_HOOK = Ref{Any}(nothing)
+
+# A test seam: called with the destination before each file is moved into place (`nothing`: not called)
+const _FIGURE_PUBLISH_HOOK = Ref{Any}(nothing)
+
+# The file system identity of a file (device and inode), or `nothing`
+function _file_id(f::AbstractString)
+    st = stat(f)
+    return isfile(st) && !islink(f) ? (st.device, st.inode) : nothing
+end
+
+# Moves the staged `files` to `targets` (each a rename in the same folder, replacing a file atomically; never a
+# recursive removal). The file a target replaces is kept (a hard link, or a copy, in `stage`) until all are in place:
+# when a move fails, the targets already moved are put back as they were (or removed if they didn't exist), and the
+# error is thrown. Only a target this call installed is touched (checked by its inode): a file another writer put
+# there is left alone. If putting back fails, the files kept in `stage` are not removed (`keep[] = true`) and the
+# error names them and both errors. (Per file: a crash of the process in between can leave a mixed set.)
+function _publish!(files, targets, stage, keep::Ref{Bool} = Ref(false))
+    moved = Tuple{String, Union{Nothing, String}, Any}[]   # (target, the old file kept or nothing, the id installed)
+    try
+        for (i, (f, t)) in enumerate(zip(files, targets))
+            old = nothing
+            if isfile(t)
+                old = joinpath(stage, ".previous_$i")
+                try
+                    hardlink(t, old)
+                catch e
+                    e isa InterruptException && rethrow()
+                    cp(t, old)
+                end
+            end
+            id = _file_id(f)
+            isnothing(_FIGURE_PUBLISH_HOOK[]) || _FIGURE_PUBLISH_HOOK[](t)
+            Base.Filesystem.rename(f, t)
+            push!(moved, (t, old, id))   # (only after the move: a failed move installed nothing)
+        end
+    catch e
+        failures = String[]
+        for (t, old, id) in Iterators.reverse(moved)
+            try
+                ours = ispath(t) && _file_id(t) == id
+                if !ours
+                    error("$t is no longer the file this render put there (another writer replaced or removed it)")
+                elseif isnothing(old)
+                    rm(t)
+                else
+                    Base.Filesystem.rename(old, t)
+                end
+            catch e2
+                push!(failures, "$t: " * _short(sprint(showerror, e2), 200) *
+                                (isnothing(old) ? "" : " (its previous file is kept at $old)"))
+            end
+        end
+        if !isempty(failures)
+            keep[] = true
+            kept = [x[2] for x in moved if !isnothing(x[2]) && ispath(x[2])]
+            msg = "render_figure: moving the files into place failed (" * _short(sprint(showerror, e), 300) *
+                  "), and putting back the previous files failed too:\n  - " * join(failures, "\n  - ") *
+                  "\n  the previous files are kept in $stage" * (isempty(kept) ? "" : " ($(join(kept, ", ")))") *
+                  ": copy them back by hand"
+            e isa InterruptException && (@error msg; rethrow())   # (an interrupt stays one; the kept files are named)
+            throw(ErrorException(msg))
+        end
+        e isa InterruptException && rethrow()
+        throw(ErrorException("render_figure: moving the files into place failed, the previous files were put back " *
+                             "(nothing was written): " * _short(sprint(showerror, e), 300)))
+    end
+    return nothing
+end
+
+# Refuses a page whose images can't be written as asked (before Cairo): sides of `w` × `h` pt
+function _check_page_size(spec, fmts, w, h)
+    lo, hi = _PAGE_PT_LIMITS
+    probs = String[]
+    (lo <= w <= hi && lo <= h <= hi) ||
+        push!(probs, "the page is $(round(w; sigdigits = 4)) × $(round(h; sigdigits = 4)) pt; each side must be " *
+                     "$(Int(lo)) to $(Int(hi)) pt")
+    if :png in fmts
+        px = (w, h) ./ 72 .* spec.dpi
+        all(x -> 1 <= round(x) <= _PNG_PX_MAX, px) ||
+            push!(probs, "the PNG would be $(round(Int, px[1])) × $(round(Int, px[2])) pixels at $(spec.dpi) dpi; " *
+                         "each side must be 1 to $_PNG_PX_MAX pixels (change `dpi` or `width`)")
+    end
+    isempty(probs) || error("figure $(basename(spec.path)): " * join(probs, "; ") * " (nothing was written)")
+    return nothing
+end
+
+# File-backed fonts: the panel's font file (`axis_general.font` naming a file), as an absolute path, or none
+function _panel_font_files()
+    key = strip(string(get(get(manager.ui, :axis_general, Dict{Symbol, Any}()), :font, "default")))
+    (isempty(key) || key == "default" || !isfile(key)) && return String[]
+    return [normpath(abspath(key))]
+end
+# Drops the cached fonts read from files (`_FONT_CACHE` is keyed by the text): the next use reads the file again, and
+# one whose file is gone since it was cached isn't drawn from the cache (its origin is kept in `_FONT_FILE_KEYS`)
+function _forget_font_files!()
+    lock(_FONT_CACHE_LOCK) do
+        foreach(k -> (k in _FONT_FILE_KEYS || isfile(k)) && delete!(_FONT_CACHE, k), collect(keys(_FONT_CACHE)))
+        empty!(_FONT_FILE_KEYS)
+    end
+    return nothing
+end
+# The font file a panel CSV names (`axis_general.font` naming an existing file), as an absolute path, or none (read
+# before the panel is drawn, so that its first fingerprint comes before the drawing reads it)
+function _csv_font_files(csv::AbstractString)
+    font = try
+        get(get(get(first(_read_csv(csv)), "UI", Dict()), "axis_general", Dict()), "font", nothing)
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    font isa AbstractString || return String[]
+    key = strip(font)
+    (isempty(key) || key == "default" || !isfile(key)) && return String[]
+    return [normpath(abspath(key))]
 end
 
 # Whether a PNG is one colour only
