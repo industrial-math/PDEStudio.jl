@@ -9135,7 +9135,7 @@ ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence,
         loaded(c)
         @test P.save_params_to_csv("all_c", tmp, Dict("Save Type" => "test"); format = :toml)
         @test read(joinpath(tmp, "all_t.toml")) == read(joinpath(tmp, "all_c.toml"))
-        @test occursin("lims = { julia = \"Any[0.5, 2.0]\" }", read(t, String))   # (a literal: TOML would narrow it)
+        @test occursin("lims = [0.5, 2.0]", read(t, String))   # (a native array: Vector{Any} by the default)
     end
 
     # A hand-written CSV of the format before TOML (spaces after the commas, quoted texts, old scope names, Float32,
@@ -9162,14 +9162,24 @@ ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence,
         """)
 
     @testset "convert_state_file: lossless both ways, old CSVs load unchanged" begin
+        # the same values, and the same texts in the rows the loader takes as text (a hand-written cell that isn't the
+        # studio's text, `[:circle, :rect]`, is converted as its value)
+        function same_state(a, b)
+            first(a) == first(b) || return false
+            for (c, scopes) in last(a), (s, ps) in scopes, k in keys(ps)
+                P._is_text_row(c, s, P._toml_template(c, s, k)) || continue
+                P._raw_value(last(a), c, s, k) == P._raw_value(last(b), c, s, k) || return false
+            end
+            return true
+        end
         t = convert_state_file(old_csv)
         @test t == joinpath(tmp, "hand.toml") && isfile(t)
-        @test P._read_state(old_csv) == P._read_state(t)
+        @test same_state(P._read_state(old_csv), P._read_state(t))
         text = read(t, String)
-        @test occursin("cfl = { julia = \"0.5f0\" }", text) && occursin("x = \" \"", text)
+        @test occursin("cfl = 0.5\n", text) && occursin("cfl = \"Float32\"", text) && occursin("x = \" \"", text)
         @test occursin("log_scale = true", text) && occursin("[ui.x_axis]", text)
         back = convert_state_file(t; dest = joinpath(tmp, "hand_back.csv"))
-        @test P._read_state(back) == P._read_state(old_csv)
+        @test same_state(P._read_state(back), P._read_state(old_csv))
         t2 = convert_state_file(back; dest = joinpath(tmp, "hand2.toml"))
         @test read(t2) == read(t)                    # (a converted file converts back to the same bytes)
         @test convert_state_file(t2; dest = joinpath(tmp, "hand2.csv")) |> read == read(back)
@@ -9183,7 +9193,7 @@ ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence,
         # every state file the tests above wrote converts both ways without loss
         for f in filter(f -> P._is_state_path(f), readdir(tmp; join = true))
             o = convert_state_file(f; dest = joinpath(mktempdir(), "x" * (P._is_toml_path(f) ? ".csv" : ".toml")))
-            @test P._read_state(o) == P._read_state(f)
+            @test same_state(P._read_state(o), P._read_state(f)) || basename(f)
         end
         # what it refuses
         @test occursin("exists", msg(err(() -> convert_state_file(old_csv))))
@@ -9214,13 +9224,14 @@ ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence,
         w = file("warn.toml", meta * "[scene.plot]\nx_axis = \"x\"\n\n[foo.bar]\nk = 1\n\n[ui]\ntitle = \"x\"\n\n[ui.labels]\ntitle = \"ok\"\n")
         @test_logs (:warn, r"outside a scope table") (:warn, r"Unknown scope 'plot'") (:warn, r"Unknown CSV category 'foo'") match_mode = :any P.load_and_apply_csv!(w)
         @test P.manager.ui[:labels][:title] == "ok"
-        # a value for a Symbol option given as text is a Symbol; the tagged forms where TOML can't tell
+        # a value for a Symbol option given as text is a Symbol; a [types] entry where TOML and the default can't tell
         f = file("typed.toml", meta * "[ui.plot_style]\ncolor_map = \"magma\"\nmarkers = [\"rect\", \"circle\"]\n" *
-                               "[ui.labels]\ntitle = { symbol = \"x\" }\n[scene.Camera]\nlims = { tuple = [1, 2.5] }\n" *
-                               "[simulation.Shared]\ns = { julia = \"1//2\" }\n")
+                               "[scene.Camera]\nlims = [1, 2.5]\n[simulation.Shared]\ns = { julia = \"1//2\" }\n" *
+                               "limiter = \"minmod\"\n[types.scene.Camera]\nlims = \"Tuple{Int64, Float64}\"\n" *
+                               "[types.simulation.Shared]\nlimiter = \"Symbol\"\n")
         parsed = P.parse_csv_to_dict(f)
         @test parsed["UI"]["plot_style"]["color_map"] === :magma && parsed["UI"]["plot_style"]["markers"] == [:rect, :circle]
-        @test parsed["UI"]["labels"]["title"] === :x && parsed["Scene"]["Camera"]["lims"] === (1, 2.5)
+        @test parsed["Scene"]["Camera"]["lims"] === (1, 2.5) && parsed["Simulation"]["Shared"]["limiter"] === :minmod
         @test parsed["Simulation"]["Shared"]["s"] === 1//2
     end
 
@@ -9326,9 +9337,9 @@ ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence,
     fresh_studio!()
 end
 
-# The TOML codec value by value (plan 2026-12-26 §4/§5 W1): every type the studio writes reads back with its type, as
-# from the CSV of the same rows. `@test_broken` marks what the codec rewrite (W2) changes: native values with a
-# `[types]` table instead of the tagged forms, typed literals and Float32 literals; the cases it fixes.
+# The TOML codec value by value (plan 2026-12-26 §4/§5): every type the studio writes reads back with its type, as
+# from the CSV of the same rows: native values, a `[types]` table where TOML's own type and the default don't say it,
+# literals only for values without a native form.
 ingroup("agent") && @testset "TOML values: every type, typed table (headless)" begin
     fresh_studio!()
     P = PDEStudio
@@ -9385,7 +9396,7 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
                [(1, 2), (3, 4)], [[1, 2], [3]], [1 2; 3 4], 1:10, 0:0.1:1, Dict("a" => 1), Dict(:a => 1), Dict(1 => "x"),
                Dict{Any, String}(24 => "coarse"), Dict{String, Any}("a" => Any[1, :dot]), (a = 1, b = 2.0), 'c', Float64,
                Val(:x), :a => 1, [nothing, 1], (nothing, 1.0), π, 1.0e-12, 3.0f-5, UInt(7)]
-    # (typemax(Int64) is below: today the whole export fails on it)
+    # (typemax(Int64) is below)
     scopes = ("Shared", "upwind", "Sweep")
     key(i) = "p" * lpad(i, 2, '0')
 
@@ -9425,10 +9436,10 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
         # Vector{Any} of numbers (the axis limits, colour ranges): a native array, the type from the default
         lims = [(s, k) for ((s, k), v) in mutated if v == Any[0.5, 2.0]]
         @test !isempty(lims)
-        @test_broken all(((s, k),) -> toml["ui"][string(s)][string(k)] == [0.5, 2.0], lims)
+        @test all(((s, k),) -> toml["ui"][string(s)][string(k)] == [0.5, 2.0], lims)
         @test !haskey(toml, "types")                 # (the defaults give every UI option's type)
         # Symbols nested under Any (§3): one literal for the whole value, no nested tags
-        @test_broken !anytag(toml["ui"])
+        @test !anytag(toml["ui"])
         lit = sort!([string(s, ".", k) for (s, d) in toml["ui"] for (k, x) in d if isliteral(x)])
         tagged = sort!([string(s, ".", k) for (s, d) in toml["ui"] for (k, x) in d if anytag(x)])
         @info "TOML inventory, every UI option set to a non-default value: $(inventory(t)); literals: " *
@@ -9442,10 +9453,10 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
         @test P.save_params_to_csv("texts", tmp, Dict("Save Type" => "test", "note" => "1.5"); format = :toml)
         toml = P.TOML.parsefile(joinpath(tmp, "texts.toml"))
         @test toml["scene"]["Labels"]["t"] == "1e3"
-        @test_broken toml["scene"]["Labels"]["x"] == "24"
-        @test_broken toml["scene"]["Labels"]["y"] == "true"
-        @test_broken toml["ui"]["labels"]["title"] == "24"
-        @test_broken toml["metadata"]["General"]["note"] == "1.5"
+        @test toml["scene"]["Labels"]["x"] == "24"
+        @test toml["scene"]["Labels"]["y"] == "true"
+        @test toml["ui"]["labels"]["title"] == "24"
+        @test toml["metadata"]["General"]["note"] == "1.5"
         reset_manager!(); quiet(() -> P.load_and_apply_csv!(joinpath(tmp, "texts.toml")))
         @test P.manager.labels[:x] == "24" && P.manager.labels[:y] == "true" && P.manager.ui[:labels][:title] == "24"
     end
@@ -9471,7 +9482,7 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
         # §1.2/§4, column "Proposed": native values; the type in [types.simulation.<scope>] where TOML's own isn't it
         expect = Any[:abs => ("abs", "Symbol"), (1, 2.5) => ([1, 2.5], "Tuple{Int64, Float64}"),
                      [:a, :b] => (["a", "b"], "Vector{Symbol}"), Float64[] => ([], "Vector{Float64}"),
-                     1.5f0 => (1.5, "Float32"), Float16(0.5) => (0.5, "Float16"), 3.0f-5 => (Float64(3.0f-5), "Float32"),
+                     1.5f0 => (1.5, "Float32"), Float16(0.5) => (0.5, "Float16"), 3.0f-5 => (3.0e-5, "Float32"),
                      Float32[1, 2] => ([1.0, 2.0], "Vector{Float32}"), Symbol[] => ([], "Vector{Symbol}"),
                      Dict{Any, String}(24 => "coarse") => ([[24, "coarse"]], "Dict{Any, String}"),
                      Dict(1 => "x") => ([[1, "x"]], "Dict{Int64, String}"),
@@ -9479,7 +9490,7 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
         for s in scopes, (v, (x, ty)) in expect
             k = key(findfirst(w -> isequal(w, v) && typeof(w) === typeof(v), vals))
             entry = get(typetable(toml, "simulation", s), k, nothing)
-            @test_broken isequal(toml["simulation"][s][k], x) && entry == ty
+            @test isequal(toml["simulation"][s][k], x) && entry == ty
         end
         # what TOML holds as it is: no entry
         for v in Any[1, 1.5, -0.0, true, "text", "1e3", "", [1, 2], [1.0, 2.0], ["a", "b"], [[1, 2], [3]], 1:10]
@@ -9493,7 +9504,7 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
             k = key(findfirst(w -> isequal(w, v) && typeof(w) === typeof(v), vals))
             @test isliteral(toml[category(v) == "Object" ? "object" : "simulation"]["Shared"][k]) || (v, k)
         end
-        @test_broken !anytag(toml["simulation"])     # (no { symbol = … } and { tuple = … } any more)
+        @test !anytag(toml["simulation"])     # (no { symbol = … } and { tuple = … } any more)
         @info "TOML inventory, the parameter table ($(length(vals)) values × $(length(scopes)) scopes): $(inventory(t))"
     end
 
@@ -9506,19 +9517,19 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
             catch
                 false
             end
-            name == "above53" ? (@test ok) : (@test_broken ok)   # (today the export fails: TOML reads an Int128)
+            @test ok || name
         end
         # Julia's TOML reads typemax(Int64) as an Int128 and hex integers as UInt64: TOML integers, Int64 values
         f = joinpath(tmp, "hand_ints.toml")
         write(f, meta * "[simulation.Shared]\nmask = 0xff\nbig = 9223372036854775807\nsmall = -9223372036854775808\n")
         got = try first(P._read_state(f))["Simulation"]["Shared"] catch e; e end
-        @test_broken got isa AbstractDict && got["mask"] === 255 && got["big"] === typemax(Int64) &&
+        @test got isa AbstractDict && got["mask"] === 255 && got["big"] === typemax(Int64) &&
                      got["small"] === typemin(Int64)
         # an integer TOML can't take as Int64 names its type
         write(f, meta * "[simulation.Shared]\nhuge = 9223372036854775808\n")
         e = try P._read_state(f); nothing catch e; e end
         @test e isa ArgumentError && occursin("huge", e.msg)
-        @test_broken e isa ArgumentError && occursin("Int128", e.msg) && !occursin("dates", e.msg)
+        @test e isa ArgumentError && occursin("Int128", e.msg) && !occursin("dates", e.msg)
         # floats TOML has (nan, inf, -0.0) are written natively and read back identically
         specials = (NaN, Inf, -Inf, -0.0, 0.0, 5e-324, floatmax(Float64), 1.0e-12)
         t, c = write_both("specials", rows -> for (i, v) in enumerate(specials)
@@ -9543,9 +9554,9 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
             @test all(i -> sh["x$i"] === xs[i], eachindex(xs))
             file = P.TOML.parsefile(t)["simulation"]["Shared"]
             # (the shortest decimal of the Float32/Float16, read as Float64: narrowed, the same number)
-            @test_broken all(i -> file["x$i"] === parse(Float64, string(xs[i])), eachindex(xs))
+            @test all(i -> file["x$i"] === parse(Float64, string(xs[i])), eachindex(xs))
             types = typetable(P.TOML.parsefile(t), "simulation", "Shared")
-            @test_broken length(types) == length(xs) && all(==(string(eltype(xs))), values(types))
+            @test length(types) == length(xs) && all(==(string(eltype(xs))), values(types))
         end
     end
 
@@ -9565,9 +9576,9 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
         launch_plotter(cfg(:cfl => 0.5f0, :limiter => :minmod)); studio_press!(:run)
         t = studio_export("adv32"; formats = [:png])[2]
         text, toml = read(t, String), P.TOML.parsefile(t)
-        @test_broken !occursin("{ julia = \"0.5f0\" }", text)
-        @test_broken toml["simulation"]["Shared"]["cfl"] === 0.5 && toml["simulation"]["Shared"]["limiter"] == "minmod"
-        @test_broken get(toml, "types", nothing) == Dict("simulation" => Dict("Shared" => Dict("cfl" => "Float32", "limiter" => "Symbol")))
+        @test !occursin("{ julia = \"0.5f0\" }", text)
+        @test toml["simulation"]["Shared"]["cfl"] === 0.5 && toml["simulation"]["Shared"]["limiter"] == "minmod"
+        @test get(toml, "types", nothing) == Dict("simulation" => Dict("Shared" => Dict("cfl" => "Float32", "limiter" => "Symbol")))
         sh = first(P._read_state(t))["Simulation"]["Shared"]
         @test sh["cfl"] === 0.5f0 && sh["limiter"] === :minmod
         @info "TOML inventory, the same with cfl = 0.5f0, limiter = :minmod: $(inventory(t))"
@@ -9575,8 +9586,8 @@ ingroup("agent") && @testset "TOML values: every type, typed table (headless)" b
     end
 
     @testset "CSV <-> TOML: every file of the testset, values and types both ways, converted twice = once" begin
-        # (not the hand-written integers, nor typemax/typemin: the export of these fails today, see above)
-        files = filter(f -> P._is_state_path(f) && !any(n -> occursin(n, f), ("hand_ints", "int_max", "int_min")),
+        # (not the hand-written integers: one of them doesn't fit an Int64)
+        files = filter(f -> P._is_state_path(f) && !occursin("hand_ints", f),
                        readdir(tmp; join = true))
         @test length(files) >= 10
         for f in files

@@ -16,14 +16,17 @@
 #   [config.<scope>]             Config rows (Dimensions, Resolution_Base, Resolution_Ref)
 # A category the studio doesn't know is a top-level table of its own name (and warned about when loading).
 #
-# A TOML value means what the CSV cell the studio writes for it means: a value is turned into that cell's text (the
-# literal `val2str`, for simulation parameters `param_literal`, writes for it) and then read like a CSV cell. Numbers,
-# booleans, strings, arrays and tables are TOML's own. TOML has no symbols, tuples or `nothing`: a string is a Symbol
-# where the option's default is one (`color_map = "viridis"`), an array a tuple where the default is a tuple; elsewhere
-# the tagged forms `{ symbol = "abs" }` and `{ tuple = [1, 2] }` say so. Anything else TOML can't hold exactly (Float32,
-# Rational, dictionaries with keys that aren't text, typed empty vectors, the objects of `Object` rows) is written as
-# its literal, `{ julia = "1.5f0" }`, read with the same safe parser as a CSV cell. The writer checks every value: what
-# it writes reads back as exactly the text the CSV holds, else it writes the literal.
+#   [types.<table>.<scope>]      the Julia types TOML can't say, under the values' keys (`cfl = "Float32"`)
+#
+# Values (docs page *File Operations*, "Values"): (1) a value is TOML's own: boolean, integer (Int64), float (Float64),
+# string, array (a vector), table. (2) It has another Julia type where one is declared: in `[types]` under the same
+# key, else by the option's default (`MASTER_UI_DICT`, `_TOML_TEMPLATES`: `color_map = "viridis"` is a Symbol); a type
+# applies element-wise (`Vector{Symbol}`, `Tuple{Int64, Float64}`, `Dict{Int64, String}` as `[key, value]` pairs).
+# (3) Text rows (labels, text options, metadata, objects) are strings. (4) Anything else is its literal,
+# `{ julia = "1//2" }`, read with the same safe parser as a CSV cell. The writer writes a `[types]` entry only where
+# the default and TOML's own type don't give the value, and checks the file it writes: every value reads back with
+# its type (text rows as their text), else it is written as its literal. The same values as in the CSV: a CSV cell
+# that isn't the studio's canonical text (`1e3`) is written as its value (`1000.0`).
 
 """
     DEFAULT_STATE_FORMAT
@@ -86,16 +89,16 @@ function _scope_rank(cat, scope)
 end
 _entry_rank(e) = (get(_CATEGORY_ORDER, e[1], length(_TOML_CATEGORIES) + 1), e[1], _scope_rank(e[1], e[2])..., e[3])
 
-# Rows as unique entries (cat, scope, param, text) in the canonical order; a later row of the same key replaces an
-# earlier one (as when a CSV is read).
-function _canonical_entries(entries)
-    seen = Dict{NTuple{3, String}, String}()
-    for (c, s, p, v) in entries
-        seen[(String(c), String(s), String(p))] = String(v)
-    end
-    out = NTuple{4, String}[(k..., v) for (k, v) in seen]
-    return sort!(out, by = _entry_rank)
+# Entries (cat, scope, param, …) unique by key in the canonical order; a later entry of the same key replaces an earlier
+# one (as when a CSV is read)
+function _unique_entries(entries::Vector{T}) where {T}
+    seen = Dict{NTuple{3, String}, T}()
+    foreach(e -> seen[(e[1], e[2], e[3])] = e, entries)
+    return sort!(collect(values(seen)), by = _entry_rank)
 end
+# Rows as unique entries (cat, scope, param, text) in the canonical order
+_canonical_entries(entries) = _unique_entries(NTuple{4, String}[(String(c), String(s), String(p), String(v))
+                                                                for (c, s, p, v) in entries])
 _canonical_entries(rows::_CSVRows) = _canonical_entries(zip(rows.cats, rows.scopes, rows.params, rows.vals))
 
 function _entries_to_rows(entries)
@@ -133,17 +136,27 @@ function _toml_template(cat::AbstractString, scope::AbstractString, param::Abstr
         return isnothing(d) ? nothing : get(d, Symbol(param), nothing)
     end
     cat in ("Simulation", "Object") && param == "sim_func_name" && return :none
+    cat == "Scene" && scope == "Value_Labels" && return Dict{Any, String}()   # (value => name of a swept value)
     return get(_TOML_TEMPLATES, (String(cat), String(scope), String(param)), nothing)
 end
 
 # ------------------------------------------------------------------------------
-# Values: cell text <-> TOML value
+# Values: Julia value <-> TOML value
 # ------------------------------------------------------------------------------
 
-# A literal (`{ julia = "…" }`): the cell text itself
-struct _TOMLLiteral
-    text::String
+# Whether a row is text, which the loader takes as text: labels, text options (a String default), metadata (but the
+# lists above) and objects. A text row is a TOML string; `parsed` and `raw` are those of the CSV cell the studio writes.
+function _is_text_row(cat::AbstractString, scope::AbstractString, template)
+    cat == "Object" && return true
+    cat == "Scene" && return scope == "Labels"
+    cat == "UI" && return template isa AbstractString
+    return cat == "Metadata" && isnothing(template)
 end
+
+# The text a text row's cell stands for (as `_raw_value` reads it; an object's literal as it is), and back the cell the
+# studio writes for it (`add_row!`, `_add_param_row!`)
+_cell_string(cell::AbstractString, cat) = cell == "<empty>" ? "" : cat == "Object" ? String(cell) : _unquoted_text(String(cell))
+_string_cell(s::AbstractString, cat) = isempty(s) ? "<empty>" : cat == "Object" ? String(s) : val2str(String(s))
 
 # The text of the CSV cell that holds the value `v` of the category `cat` (as the writers write it)
 function _cell_literal(v, cat::AbstractString)
@@ -154,18 +167,32 @@ function _cell_literal(v, cat::AbstractString)
     return val2str(v)
 end
 
-# The kind of a Julia value or of a TOML value, to find the matching element of a template
+# The same value with the same type, also of the elements (`isequal(1, 1.0)` is true; the literal names the types)
+_same_typed(a, b) = typeof(a) === typeof(b) && _csv_text(a) == _csv_text(b)
+
+_toml_literal(cell::AbstractString) = Dict{String, Any}("julia" => String(cell))
+_is_toml_literal(x) = x isa AbstractDict && length(x) == 1 && haskey(x, "julia")
+
+# The type a `[types]` entry names: a type name as `val2str` writes it, read with `str2val`'s allowlist (nothing runs);
+# `nothing` for any other text
+const _TYPE_NAMES = Dict{String, Any}()
+const _TYPE_NAMES_LOCK = ReentrantLock()
+function _parse_type(name::AbstractString)
+    return lock(_TYPE_NAMES_LOCK) do
+        get!(_TYPE_NAMES, String(name)) do
+            T = try
+                _parse_csv_value(name)
+            catch
+                nothing
+            end
+            T isa Type ? T : nothing
+        end
+    end
+end
+
+# The kind of a value, Julia's or TOML's, to find the matching element of a template
 _shape(v) = v isa Union{AbstractString, Symbol} ? :text : v isa Union{Tuple, AbstractVector} ? :array :
             v isa Real ? :number : v isa AbstractDict ? :table : :other
-function _toml_shape(x)
-    if x isa AbstractDict && length(x) == 1
-        k = only(keys(x))
-        k == "symbol" && return :text
-        k == "tuple" && return :array
-        k == "julia" && return :other
-    end
-    return _shape(x)
-end
 
 # The template of the `i`-th element (of shape `shape`) of a value whose template is `template`: by position in a
 # tuple, the first element of the same kind in a vector (`colors`: a tuple for `(:black, 0.8)`, a symbol for `:blue`)
@@ -182,89 +209,163 @@ function _elem_template(template, i::Int, shape::Symbol)
     return nothing
 end
 
-# The TOML value of a Julia value (`nothing`: TOML can't hold it; see `_toml_cell`)
-function _toml_encode(v, template)
+# The TOML value of `v`, or `nothing` where TOML has no form for it: Bool, Int64, Float64, String as they are, integers
+# in Int64's range, Float32/Float16 as their shortest decimal (narrowed, the same number), a Symbol as its name, tuples
+# and vectors as arrays, dictionaries with text keys as tables, others as arrays of `[key, value]` pairs
+function _native(v)
     v isa Union{Bool, Int64, Float64, String} && return v
-    v isa Symbol && return template isa Symbol ? String(v) : Dict{String, Any}("symbol" => String(v))
-    if v isa Tuple
-        xs = Any[_toml_encode_elem(e, _elem_template(template, i, _shape(e))) for (i, e) in enumerate(v)]
-        return template isa Tuple ? xs : Dict{String, Any}("tuple" => xs)
+    v isa Integer && return typemin(Int64) <= v <= typemax(Int64) ? Int64(v) : nothing
+    v isa Union{Float32, Float16} && return parse(Float64, string(v))
+    v isa Symbol && return String(v)
+    if v isa Union{Tuple, Vector}
+        xs = Any[_native(e) for e in v]
+        return any(isnothing, xs) ? nothing : xs
     end
-    v isa Vector && return Any[_toml_encode_elem(e, _elem_template(template, i, _shape(e))) for (i, e) in enumerate(v)]
-    if v isa AbstractDict && all(k -> k isa String, keys(v))
-        return Dict{String, Any}(k => _toml_encode_elem(x, nothing) for (k, x) in v)
+    v isa AbstractDict || return nothing
+    if all(k -> k isa Union{String, Symbol}, keys(v))
+        d = Dict{String, Any}(String(k) => _native(x) for (k, x) in v)
+        return (length(d) < length(v) || any(isnothing, values(d))) ? nothing : d
     end
-    return nothing
+    pairs = Any[Any[_native(k), _native(x)] for (k, x) in sort!(collect(v), by = p -> _csv_text(first(p)))]
+    return any(p -> any(isnothing, p), pairs) ? nothing : pairs
 end
-_toml_encode_elem(e, template) = something(_toml_encode(e, template), Dict{String, Any}("julia" => val2str(e)))
 
-# A literal inside an array or table is its value
-_literal_value(d) = d isa _TOMLLiteral ? _parse_csv_value(d.text) : d
+_toml_error(msg) = throw(ArgumentError(msg))
+_toml_shown(x) = x isa Union{Bool, Int64, Float64, AbstractString} ? _toml_value_text(x) : repr(x)
 
-# The Julia value of a TOML value (with the template of its option; a literal at the top is `_TOMLLiteral`)
-function _toml_decode(x, template)
+# TOML's own value (no type declared, no default): an integer is an Int64 (Julia's TOML reads hex integers as unsigned
+# ones and the limits of Int64 as Int128), an array a vector of its elements' common type, a table a Dict{String, Any}
+function _from_toml(x, ::Nothing)
     x isa Union{Bool, Int64, Float64} && return x
-    x isa AbstractString && return template isa Symbol ? Symbol(x) : String(x)
-    elems(xs, t) = Any[_literal_value(_toml_decode(e, _elem_template(t, i, _toml_shape(e)))) for (i, e) in enumerate(xs)]
-    if x isa AbstractVector
-        es = elems(x, template)
-        template isa Tuple && return Tuple(es)
-        return _narrow(es, template)
+    x isa AbstractString && return String(x)
+    if x isa Integer
+        typemin(Int64) <= x <= typemax(Int64) && return Int64(x)
+        _toml_error("the integer $x doesn't fit an Int64 (Julia's TOML reads it as $(typeof(x))); write it as " *
+                    "{ julia = \"$x\" }")
     end
-    if x isa AbstractDict
-        if length(x) == 1
-            k, v = only(x)
-            k == "symbol" && v isa AbstractString && return Symbol(v)
-            k == "tuple" && v isa AbstractVector && return Tuple(elems(v, template isa Tuple ? template : nothing))
-            k == "julia" && v isa AbstractString && return _TOMLLiteral(String(v))
-        end
-        return Dict{String, Any}(String(k) => _literal_value(_toml_decode(v, nothing)) for (k, v) in x)
-    end
-    throw(ArgumentError("a TOML value of type $(typeof(x)) (dates and times) has no meaning in a state file; " *
-                        "write it as text"))
+    x isa AbstractVector && return _narrow(Any[_from_toml(e, nothing) for e in x], nothing)
+    x isa AbstractDict && return Dict{String, Any}(String(k) => _from_toml(e, nothing) for (k, e) in x)
+    _toml_error("a TOML value of type $(typeof(x)) (dates and times) has no meaning in a state file; write it as text")
 end
 
-# The element type of a decoded array: the template's (empty arrays, `Symbol[]`), else the common type of the elements
+# The value with the option's default as template: a string is a Symbol where the default is one, an array a tuple
+# where it is a tuple, the elements as the default's elements (`_elem_template`); else TOML's own value
+function _from_toml(x, template)
+    x isa AbstractString && template isa Symbol && return Symbol(x)
+    if x isa AbstractVector && template isa Union{Tuple, AbstractVector}
+        es = Any[_from_toml(e, _elem_template(template, i, _shape(e))) for (i, e) in enumerate(x)]
+        return template isa Tuple ? Tuple(es) : _narrow(es, template)
+    end
+    if template isa AbstractDict && (x isa AbstractDict || (x isa AbstractVector && !(keytype(template) <: Union{String, Symbol})))
+        return _from_toml(x, typeof(template))
+    end
+    return _from_toml(x, nothing)
+end
+
+# The value as the declared type `T`, element-wise (`Dict{Symbol, Int64}` from a table, `Dict{Int64, String}` from
+# `[key, value]` pairs, `Any`: TOML's own). A float is rounded to a narrower float type (`Float32(0.1)`), an integer is
+# taken for a float type, a float for an integer type only if whole; anything else that doesn't fit is an error.
+function _from_toml(x, T::Type)
+    T === Any && return _from_toml(x, nothing)
+    bad() = _toml_error("$(_toml_shown(x)) doesn't fit the type $T")
+    number = x isa Real && !(x isa Bool)
+    if T === Bool
+        x isa Bool || bad()
+        return x
+    elseif T <: Integer && isconcretetype(T)
+        (number && (x isa Integer || isinteger(x))) || bad()
+        return try
+            T(x)
+        catch
+            bad()
+        end
+    elseif T <: AbstractFloat && isconcretetype(T)
+        number || bad()
+        return T(x)
+    elseif T === String || T === Symbol
+        x isa AbstractString || bad()
+        return T(x)
+    elseif T <: Tuple && isconcretetype(T)
+        (x isa AbstractVector && length(x) == fieldcount(T)) || bad()
+        return Tuple(_from_toml(e, fieldtype(T, i)) for (i, e) in enumerate(x))::T
+    elseif T <: Vector && isconcretetype(T)
+        x isa AbstractVector || bad()
+        return eltype(T)[_from_toml(e, eltype(T)) for e in x]
+    elseif T <: Dict && isconcretetype(T)
+        K, V = keytype(T), valtype(T)
+        if x isa AbstractDict
+            K in (String, Symbol, Any) || bad()
+            return T((K === Symbol ? Symbol(k) : String(k)) => _from_toml(e, V) for (k, e) in x)
+        end
+        (x isa AbstractVector && all(p -> p isa AbstractVector && length(p) == 2, x)) || bad()
+        return T(_from_toml(p[1], K) => _from_toml(p[2], V) for p in x)
+    end
+    _toml_error("the type $T has no TOML form; write the value as { julia = \"<literal>\" }")
+end
+
+# The element type of a decoded array: the template's (empty arrays, `Symbol[]`, `Vector{Any}`), else the common type
+# of the elements
 function _narrow(es::Vector{Any}, template)
     T = template isa AbstractVector ? eltype(template) : Any
+    T === Any && template isa AbstractVector && return es
     isempty(es) && return Vector{T}()
     T !== Any && all(e -> e isa T, es) && return Vector{T}(es)
     return Vector{mapreduce(typeof, typejoin, es)}(es)
 end
 
-# The cell text of a TOML value at `(cat, scope, param)`
-function _toml_cell_text(x, cat::AbstractString, scope::AbstractString, param::AbstractString)
-    d = _toml_decode(x, _toml_template(cat, scope, param))
-    return d isa _TOMLLiteral ? d.text : _cell_literal(d, cat)
+# Whether `x` decodes to `v` (with type) by the template or type `t`
+_decodes_to(x, t, v) = try
+    _same_typed(_from_toml(x, t), v)
+catch
+    false
 end
 
-"""
-    _toml_cell(text, cat, scope, param)
+# `(x, type name or nothing)` written for the value `v` of an option with the default `template`: its native form, with
+# its type (a `[types]` entry) where neither the default nor TOML's own type gives `v` back; `nothing`: the literal
+function _to_toml(v, template)
+    x = _native(v)
+    isnothing(x) && return nothing
+    _decodes_to(x, template, v) && return (x, nothing)
+    T = typeof(v)
+    name = string(T)
+    (_parse_type(name) === T && _decodes_to(x, T, v)) && return (x, name)
+    return nothing
+end
 
-The TOML value written for a CSV cell `text` at `(cat, scope, param)`: the value it holds in TOML's own terms (see the
-top of this file), or the cell text as a string (text options like a label "1e3"), whichever reads back as exactly
-`text`; otherwise the literal `{ julia = text }`. (The text as a string only where the loader takes the text: text
-options, labels, metadata; elsewhere a string that reads as a vector would hide the vector.)
-"""
-function _toml_cell(text::AbstractString, cat::AbstractString, scope::AbstractString, param::AbstractString)
+# What a row of `_CSVRows` (cell text) is written as: `(x, type name or nothing, kind, value)`, the kind `:text` (a text
+# row: its string), `:value` (`value`, from the cell) or `:literal` (the cell itself, `{ julia = cell }`)
+function _row_to_toml(cat::AbstractString, scope::AbstractString, param::AbstractString, cell::AbstractString)
     template = _toml_template(cat, scope, param)
-    candidates = Any[]
-    try
-        push!(candidates, _toml_encode(_parse_csv_value(text), template))
+    _is_text_row(cat, scope, template) && return (_cell_string(cell, cat), nothing, :text, nothing)
+    v = try
+        _parse_csv_value(cell)
     catch
+        return (_toml_literal(cell), nothing, :literal, nothing)
     end
-    (template isa AbstractString || cat == "Metadata" || (cat == "Scene" && scope == "Labels")) &&
-        push!(candidates, String(text))
-    for c in candidates
-        isnothing(c) && continue
-        same = try
-            _toml_cell_text(c, cat, scope, param) == text
-        catch
-            false
-        end
-        same && return c
+    form = _to_toml(v, template)
+    isnothing(form) && return (_toml_literal(cell), nothing, :literal, nothing)
+    return (form..., :value, v)
+end
+
+# `(parsed, cell)` of the TOML value `x` of a row, read with the declared type `T` (`nothing`: none): the value and the
+# CSV cell that holds it, as `_read_csv` gives them for that cell
+function _toml_to_row(x, cat::AbstractString, scope::AbstractString, param::AbstractString, T)
+    if _is_toml_literal(x)
+        t = x["julia"]
+        t isa AbstractString || _toml_error("{ julia = … } holds a literal as a string, e.g. { julia = \"1//2\" }")
+        isnothing(T) || _toml_error("a literal { julia = … } names its own type; remove its [types] entry")
+        return (_parse_csv_value(t), String(t))
     end
-    return Dict{String, Any}("julia" => String(text))
+    template = _toml_template(cat, scope, param)
+    if _is_text_row(cat, scope, template)
+        isnothing(T) || _toml_error("this row is text; remove its [types] entry")
+        v = _from_toml(x, nothing)   # (a number is taken as its text; dates are an error)
+        v isa Union{String, Real} || _toml_error("this row is text: write it as a string")
+        cell = _string_cell(v isa String ? v : val2str(v), cat)
+        return (_parse_csv_value(cell), cell)
+    end
+    v = isnothing(T) ? _from_toml(x, template) : _from_toml(x, T)
+    return (v, _cell_literal(v, cat))
 end
 
 # ------------------------------------------------------------------------------
@@ -319,39 +420,64 @@ const _STATE_TOML_HEADER = """
 # convert_state_file converts it to CSV and back. Format: docs page "File Operations".
 """
 
-# The text of a state TOML holding `entries` (canonical, see `_canonical_entries`)
-function _state_toml_text(entries)
+# The text of a state TOML holding `entries` (canonical, see `_canonical_entries`) as `forms` (`_row_to_toml`): the
+# values, then the `[types]` tables in the same order
+function _state_toml_text(entries, forms)
     io = IOBuffer()
     print(io, _STATE_TOML_HEADER)
     println(io, "\n[meta]")
     println(io, "format = ", _toml_string(_STATE_TOML_FORMAT))
     println(io, "version = ", _STATE_TOML_VERSION)
-    current = nothing
-    for (cat, scope, param, text) in entries
-        header = (_toml_table_path(cat)..., scope)
-        if header != current
-            println(io, "\n[", join(map(_toml_key, header), "."), "]")
-            current = header
+    for types in (false, true)
+        current = nothing
+        for ((cat, scope, param, _), (x, type)) in zip(entries, forms)
+            types && isnothing(type) && continue
+            header = ((types ? ("types",) : ())..., _toml_table_path(cat)..., scope)
+            if header != current
+                println(io, "\n[", join(map(_toml_key, header), "."), "]")
+                current = header
+            end
+            println(io, _toml_key(param), " = ", _toml_value_text(types ? type : x))
         end
-        println(io, _toml_key(param), " = ", _toml_value_text(_toml_cell(text, cat, scope, param)))
     end
     return String(take!(io))
 end
 
-# Writes rows as a state TOML. The text is read back before it is written: it must hold exactly the rows' texts.
+# The rows whose value doesn't read back from `text` (a text row: its text, a value: the value with its type, a
+# literal: its cell)
+function _rows_not_read_back(text, entries, forms, name)
+    back = Dict((e[1], e[2], e[3]) => (e[4], e[5]) for e in _toml_values(TOML.parse(text), name))
+    return filter(eachindex(entries)) do i
+        (cat, scope, param, cell), (_, _, kind, v) = entries[i], forms[i]
+        got = get(back, (cat, scope, param), nothing)
+        isnothing(got) && return true
+        kind === :text && return _cell_string(got[2], cat) != _cell_string(cell, cat)
+        kind === :value && return !_same_typed(got[1], v)
+        return got[2] != cell
+    end
+end
+
+# Writes rows as a state TOML. The text is read back before it is written: every row must read back (`_rows_not_read_
+# back`); a value that doesn't is written as its literal.
 function _write_toml_rows(path::AbstractString, rows::_CSVRows)
     entries = _canonical_entries(rows)
     for (cat, _, _, _) in entries
-        reserved = cat in ("meta", "provenance") || haskey(_CATEGORY_OF_TABLE, cat)
+        reserved = cat in ("meta", "provenance", "types") || haskey(_CATEGORY_OF_TABLE, cat)
         (haskey(_TOML_TABLE_OF, cat) || !reserved) ||
             throw(ArgumentError("the category $(repr(cat)) can't be written to a state TOML (a reserved table name)"))
     end
-    text = _state_toml_text(entries)
-    back = _toml_entries(TOML.parse(text), basename(path))
-    if back != entries
-        bad = first(setdiff(entries, back))
-        error("writing $(basename(path)): the row $(join(bad[1:3], ", ")) = $(bad[4]) doesn't read back from TOML " *
-              "(please report this); write a CSV instead (PDEStudio.DEFAULT_STATE_FORMAT[] = :csv)")
+    forms = [_row_to_toml(e...) for e in entries]
+    text = _state_toml_text(entries, forms)
+    for pass in 1:3
+        bad = _rows_not_read_back(text, entries, forms, basename(path))
+        isempty(bad) && break
+        if pass == 3 || all(i -> forms[i][3] === :literal, bad)
+            e = entries[first(bad)]
+            error("writing $(basename(path)): the row $(join(e[1:3], ", ")) = $(e[4]) doesn't read back from TOML " *
+                  "(please report this); write a CSV instead (PDEStudio.DEFAULT_STATE_FORMAT[] = :csv)")
+        end
+        foreach(i -> forms[i] = (_toml_literal(entries[i][4]), nothing, :literal, nothing), bad)
+        text = _state_toml_text(entries, forms)
     end
     mkpath(dirname(abspath(path)))
     write(path, text)
@@ -398,12 +524,25 @@ function _check_state_meta(toml::AbstractDict, name::AbstractString)
     return nothing
 end
 
-# The entries (cat, scope, param, text) of a parsed state TOML, in the canonical order. Values outside a scope table
-# are warned about and ignored (as unknown scopes are).
-function _toml_entries(toml::AbstractDict, name::AbstractString)
+# The rows of a parsed state TOML as `(cat, scope, param, parsed, cell)`, in the canonical order: the value of each
+# (by its `[types]` entry, else the default, else TOML's own type) and the CSV cell that holds it. Values outside a
+# scope table are warned about and ignored (as unknown scopes are); a `[types]` entry without a value is an error.
+function _toml_values(toml::AbstractDict, name::AbstractString)
     _check_state_meta(toml, name)
-    entries = NTuple{4, String}[]
-    function collect_category!(cat, table, where_)
+    types = get(toml, "types", Dict{String, Any}())
+    types isa AbstractDict || throw(ArgumentError("$name: `types` must be a table ([types.<table>.<scope>])"))
+    used = Set{Vector{String}}()
+    rows = Tuple{String, String, String, Any, String}[]
+    function types_of(path)
+        t = types
+        for k in path
+            t = get(t, k, nothing)
+            t isa AbstractDict || return nothing
+        end
+        return t
+    end
+    function collect_category!(cat, table, path)
+        where_ = join(path, ".")
         if !(table isa AbstractDict)
             @warn "$name: `$where_` is not a table of scopes ([$where_.<scope>]); ignored."
             return
@@ -413,31 +552,59 @@ function _toml_entries(toml::AbstractDict, name::AbstractString)
                 @warn "$name: `$where_.$scope` is a value outside a scope table (values belong in [$where_.<scope>]); ignored."
                 continue
             end
+            declared = types_of([path; scope])
             for (param, x) in params
-                text = try
-                    _toml_cell_text(x, cat, scope, param)
+                tname = isnothing(declared) ? nothing : get(declared, param, nothing)
+                v, cell = try
+                    T = nothing
+                    if !isnothing(tname)
+                        push!(used, [path; scope; param])
+                        tname isa AbstractString ||
+                            _toml_error("its [types] entry must be a type name in quotes, e.g. \"Float32\"")
+                        T = _parse_type(tname)
+                        isnothing(T) && _toml_error("its [types] entry $(repr(tname)) is no type name this reads " *
+                                                    "(e.g. \"Float32\", \"Symbol\", \"Vector{Symbol}\", " *
+                                                    "\"Tuple{Int64, Float64}\")")
+                    end
+                    _toml_to_row(x, cat, scope, param, T)
                 catch e
                     e isa InterruptException && rethrow()
                     throw(ArgumentError("$name: [$where_.$(_toml_key(scope))] $(_toml_key(param)): " *
                                         (e isa ArgumentError ? e.msg : sprint(showerror, e))))
                 end
-                push!(entries, (String(cat), String(scope), String(param), text))
+                push!(rows, (String(cat), String(scope), String(param), v, cell))
             end
         end
     end
     for (top, table) in toml
-        top == "meta" && continue
+        top in ("meta", "types") && continue
         if top == "provenance" && table isa AbstractDict
             for (sub, t) in table
                 cat = sub == "git" ? "Git" : sub == "julia" ? "Julia" : "provenance.$sub"
-                collect_category!(cat, t, "provenance.$sub")
+                collect_category!(cat, t, ["provenance", sub])
             end
         else
-            collect_category!(get(_CATEGORY_OF_TABLE, top, top), table, top)
+            collect_category!(get(_CATEGORY_OF_TABLE, top, top), table, [top])
         end
     end
-    return _canonical_entries(entries)
+    # every [types] entry names a value
+    function check_types(t, path)
+        for k in sort!(collect(keys(t)))
+            p = [path; k]
+            t[k] isa AbstractDict && (check_types(t[k], p); continue)
+            p in used && continue
+            throw(ArgumentError("$name: [types.$(join(map(_toml_key, path), "."))] $(_toml_key(k)) names no value " *
+                                "(there is no $(_toml_key(k)) in [$(join(map(_toml_key, path), "."))]): remove the " *
+                                "entry, or rename it with its value"))
+        end
+    end
+    check_types(types, String[])
+    return _unique_entries(rows)
 end
+
+# The entries (cat, scope, param, cell text) of a parsed state TOML, in the canonical order
+_toml_entries(toml::AbstractDict, name::AbstractString) =
+    NTuple{4, String}[(e[1], e[2], e[3], e[5]) for e in _toml_values(toml, name)]
 
 _toml_entries(path::AbstractString) = _toml_entries(_parse_toml_file(path), basename(path))
 
@@ -467,8 +634,8 @@ _state_entries(path::AbstractString) = _is_toml_path(path) ? _toml_entries(path)
 function _read_state_toml(path::AbstractString)
     parsed = Dict{String, Dict{String, Dict{String, Any}}}()
     raw = Dict{String, Dict{String, Dict{String, String}}}()
-    for (cat, scope, param, text) in _toml_entries(path)
-        get!(Dict{String, Any}, get!(Dict{String, Dict{String, Any}}, parsed, cat), scope)[param] = _parse_csv_value(text)
+    for (cat, scope, param, value, text) in _toml_values(_parse_toml_file(path), basename(path))
+        get!(Dict{String, Any}, get!(Dict{String, Dict{String, Any}}, parsed, cat), scope)[param] = value
         get!(Dict{String, String}, get!(Dict{String, Dict{String, String}}, raw, cat), scope)[param] = text
     end
     return parsed, raw
