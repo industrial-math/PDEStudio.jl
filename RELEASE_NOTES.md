@@ -23,8 +23,10 @@ stores the simulations; each note says when a release needs a newer one. Before 
 - Changed: exports and new presets write their state as **TOML** (`profile.toml` next to `profile.png`,
   `Presets/<name>.toml`) instead of CSV. CSV files keep loading unchanged; to write CSV as before set
   `PDEStudio.DEFAULT_STATE_FORMAT[] = :csv` (e.g. in `startup.jl`). `convert_state_file` converts between the two
-  formats without loss; scripts that expect `<name>.csv` after an export need that setting or the new name. See
-  *File Operations → State files* in the docs.
+  formats without loss; scripts that expect `<name>.csv` after an export need that setting or the new name. When you
+  edit a TOML state file by hand, keep the `[types]` entries with their values (copy and rename them together): a
+  Symbol or `Float32` parameter without its entry reads as text or `Float64`. See *File Operations → State files* in
+  the docs.
 
 ## 0.9.5 - 2026-12-25
 

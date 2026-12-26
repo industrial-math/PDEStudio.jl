@@ -266,7 +266,10 @@ PDEStudio.DEFAULT_STATE_FORMAT[] = :csv   # :toml is the default
 ```
 
 **Converting.** [`convert_state_file`](@ref) converts a state file both ways without loss (the same rows, the same
-values: it loads exactly like the original; the rows come out in a fixed order):
+values: it loads exactly like the original; the rows come out in a fixed order). It reads the new file back before it
+writes it: a value that would read back differently (another type, another text in a label) is an error naming the
+row, and nothing is written. A hand-written CSV cell that isn't the studio's own text, such as `1e3`, is converted as
+its value (`1000.0`); labels and other text rows keep their text.
 
 ```julia
 convert_state_file("figures/profile.csv")                      # -> figures/profile.toml
@@ -371,27 +374,91 @@ x = 100
 | `[ui.<scope>]` | `UI`: one table per option scope (`labels`, `export`, `plot_style`, `y_axis_1d`, …) |
 | `[simulation.Shared]`, `.<method>`, `.Config`, `.Sweep` | `Simulation`; `[object.<scope>]` the `Object` rows (structs of the blueprint, as text) |
 | `[config.Dimensions]`, `.Resolution_Base`, `.Resolution_Ref` | `Config`: the structure of the studio |
+| `[types.<table>.<scope>]` | the Julia types TOML can't say, under the values' keys (see *Values*) |
 
 A category or scope the studio doesn't know (a typo such as `[scene.plot]`) is ignored with a warning, as in a CSV;
 so is a value outside a scope table (`[ui]` + `title = …`). A file that is no valid TOML, has no `[meta]` table or
 another `format` is an error that says so.
 
-**Values.** A TOML value means what the CSV cell the studio would write for it means: numbers, booleans, strings,
-arrays and tables are TOML's own (`log_floor = 1.0e-12`, `title = "Density"`, `lims = [0.0, 1.0]`). TOML has no symbols,
-tuples or `nothing`, so the type comes from the option's default:
+**Values.** Four rules say what a value is:
 
-*   a **string is a Symbol** where the default is one (`color_map = "viridis"`, `plot_style = "lines_1d"`,
-    `sim_func_name = "advection_solver_1d"`, `defaults = ["upwind"]`), elsewhere it is text;
-*   an **array is a tuple** where the default is one (`allowed_dims = ["x", "t"]`; a colour `["black", 0.8]` in
-    `colors`), elsewhere a vector;
-*   where the default doesn't say it, the tagged forms do: `{ symbol = "abs" }`, `{ tuple = [1, 2.5] }`;
-*   a value TOML can't hold exactly is written as its Julia literal, `{ julia = "0.5f0" }` (a `Float32`, a `Rational`,
-    a dictionary with keys that aren't text such as the names of swept values, an `Any[…]` vector of numbers, the
-    objects of `Object` rows). It is read with the same safe parser as a CSV cell (nothing is evaluated).
+1.  A value is TOML's own: boolean, integer (`Int64`), float (`Float64`), string, array (a vector), table.
+2.  It has another Julia type where one is declared: in `[types.<table>.<scope>]` under the same key, else by the
+    option's default (`color_map = "viridis"` is a Symbol because the default is one; `colors = [["black", 0.8]]`
+    holds a tuple and Symbols because the default's elements are). A declared type applies element-wise
+    (`Vector{Float32}`, `Tuple{Symbol, Float64}`, `Dict{Symbol, Int64}`); a dictionary whose keys aren't text is an
+    array of `[key, value]` pairs. Type names are written as Julia prints them and read with the same safe parser as
+    a CSV cell (nothing is evaluated).
+3.  Text rows are strings: labels, text options (such as the title), metadata, objects. A label `"24"` stays the text
+    `24`.
+4.  Anything else is its literal, `{ julia = "<literal>" }` (a `Rational`, a complex number, `nothing`, a matrix, an
+    integer beyond `Int64`). A literal names its own type and needs no `[types]` entry.
 
-The studio checks every value it writes: what it writes reads back as exactly the value the CSV would hold, else it
-writes the literal. So exporting, loading and exporting again gives the same file (but for the time stamp), from TOML
-as from CSV. Dates and times of TOML have no meaning in a state file (an error).
+The studio writes a `[types]` entry only where rule 2's default and rule 1 don't already give the type, so an export
+usually has none; simulation parameters that are Symbols, `Float32` or tuples get one:
+
+```toml
+[scene.Labels]
+N = "24"                              # a text row: always a string
+
+[scene.Value_Labels]
+N = [[24, "coarse"], [48, "fine"]]    # Dict{Any, String}, known row
+
+[ui.plot_style]
+color_map = "viridis"                 # Symbol by the default
+colors = [["black", 0.8], "blue"]     # tuple and Symbols by the default's elements
+
+[ui.y_axis_1d]
+lims = [0.5, 2.0]                     # Vector{Any} by the default
+
+[simulation.Shared]
+N = 24
+cfl = 0.1
+limiter = "minmod"
+stencil = [1, 2.5]
+tags = []
+ratio = { julia = "1//2" }
+
+[simulation.Sweep]
+scheme = ["upwind", "lf"]
+
+[types.simulation.Shared]
+cfl = "Float32"
+limiter = "Symbol"
+stencil = "Tuple{Int64, Float64}"
+tags = "Vector{Symbol}"
+
+[types.simulation.Sweep]
+scheme = "Vector{Symbol}"
+```
+
+A `Float32` is written as its shortest decimal (`cfl = 0.1`, not `0.10000000149011612`) and reads back as the same
+`Float32`. NaN and infinities are TOML's `nan`, `inf`, `-inf`. Dates and times of TOML have no meaning in a state file
+(an error).
+
+**Editing by hand.** The file is checked strictly, so a slip is an error that names the table and key rather than a
+silently different value:
+
+*   a `[types]` entry without a value under that key is an error (a renamed or mistyped key: rename the entry with
+    its value, or remove it);
+*   a value that doesn't fit its type (`cfl = "fast"` under `Float32`, `N = 1.5` under `Int64`) is an error; a float
+    under `Float32` is rounded as `Float32(0.1)` would;
+*   an integer where the type is a float (`cfl = 1` under `Float32`) is accepted, a float for an integer type only if
+    it is whole;
+*   a type name the parser doesn't know (`"Float33"`, any code) is an error; an entry that disagrees with the
+    option's default wins;
+*   a `[types]` entry for a text row or for a `{ julia = … }` literal is an error;
+*   `types`, like `meta` and `provenance`, is a reserved table name.
+
+The types live apart from the values: **copy a `[simulation.*]` block together with its `[types]` entries.** Without
+them the file still loads, but the values have TOML's own types (`limiter = "minmod"` is then the text `"minmod"`,
+`cfl = 0.1` a `Float64`), which is a different configuration (a different run in the store). A file without any
+`[types]` table is read the same way. Files of a development version of this format that used the tags
+`{ symbol = … }` or `{ tuple = … }` are refused with a message: export them again.
+
+The studio checks every file it writes: each value reads back with its type (and each text row as its text), else it
+is written as its literal. So exporting, loading and exporting again gives the same file (but for the time stamp),
+from TOML as from CSV.
 
 Data tables stay CSV: the plotted numbers (`table.csv` → `table_data.csv`), rates and External Series files are
 not state files. A figure manifest (`.figure.toml`) points to panel state files of either format with its `csv` key.
