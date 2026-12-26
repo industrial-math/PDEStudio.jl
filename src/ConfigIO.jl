@@ -42,7 +42,9 @@ function _add_param_row!(rows::_CSVRows, cat, scope, param, value)
     return rows
 end
 
-function _write_rows(path::AbstractString, rows::_CSVRows)
+# Writes rows as a state file: TOML or CSV (`format`, by default by the extension of `path`; see StateFiles.jl)
+function _write_rows(path::AbstractString, rows::_CSVRows; format::Symbol = _state_format_of(path))
+    format === :toml && return _write_toml_rows(path, rows)
     mkpath(dirname(abspath(path)))
     CSV.write(path, DataFrame(Category = rows.cats, Scope = rows.scopes, Parameter = rows.params, Value = rows.vals))
     return path
