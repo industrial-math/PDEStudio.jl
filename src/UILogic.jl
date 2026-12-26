@@ -3057,7 +3057,8 @@ and data, and later changes of the studio (another configuration, another panel)
 
 Afterwards (also after an error) the window's listeners, plots and camera are back as they were; after an error,
 `target` is emptied. Refused (an error, nothing drawn): a plot style not in `_PANEL_STYLES`, stored runs that can't be
-shown, runs missing from the store (computing off), runs whose files can't be read (failed tasks of the last run), a
+shown, a reference that couldn't be evaluated (`manager.reference_failures`), runs missing from the store (computing
+off), runs whose files can't be read (failed tasks of the last run), a
 pending Run Simulation, Apply Layout, Update Plot, window rebuild or dimension change, nothing plotted, a plot that
 shows no finite value (only axes), an invalid `axis_size` (as the export setting, `[]` for the window's size).
 """
@@ -3070,6 +3071,9 @@ function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager
                             join(repr.(_PANEL_STYLES), ", ") * ")"))
     isempty(manager.load_failures) ||
         throw(ErrorException("panel not drawn: some stored runs can't be shown (" * join(manager.load_failures, "; ") * ")"))
+    isempty(manager.reference_failures) ||
+        throw(ErrorException("panel not drawn: the reference solution could not be evaluated (" *
+                             _short(join(manager.reference_failures, "; "), 300) * "); the studio leaves it out"))
     isempty(manager.missing_runs) ||
         throw(ErrorException("panel not drawn: $(length(manager.missing_runs)) run(s) of the configuration are not " *
                              "in the store ($(get_save_path())); computing is off for panels"))
@@ -3100,7 +3104,8 @@ function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager
             error("the plots could not be drawn for the panel (" * _short(_status_text(), 120) * ")")
         # (every plot of the panel shows values: not only axes, e.g. a transform whose values are all NaN, a missing
         # axis selection or a comparison subplot without a method that can be drawn)
-        empty_axes = findall(ax -> !_axis_shows_values(ax), axes)
+        data_plots = _panel_data_plots(axes)
+        empty_axes = findall(ax -> !_axis_shows_values(ax, data_plots), axes)
         isempty(empty_axes) ||
             error("panel not drawn: nothing is plotted in plot $(join(empty_axes, ", ")) of $(length(axes)) (only axes: " *
                   "no value that can be drawn; the studio says: " * _short(_status_text(), 200) * ")")
@@ -3124,15 +3129,36 @@ end
 const _DATA_PLOT_TYPES = (:lines, :scatter, :scatterlines, :heatmap, :surface, :image, :contour, :contourf, :contour3d,
                           :mesh, :meshscatter, :band, :stairs, :barplot, :volume)
 
-# Whether a drawn axis shows at least one value that can be drawn (a finite point or cell of a data plot)
-function _axis_shows_values(ax)
+# Whether a drawn axis shows at least one value that can be drawn (a finite point or cell of a data plot). With
+# `data` (the panel's data plots, `_panel_data_plots`), only those count: a reference slope or line of the look is a
+# `lines` plot as well, but no data.
+function _axis_shows_values(ax, data = nothing)
     plots = Any[]
-    stack = Any[ax.scene.plots...]
+    stack = Any[p for p in ax.scene.plots if isnothing(data) || p in data]
     while !isempty(stack)
         p = pop!(stack)
         Makie.plotkey(p) in _DATA_PLOT_TYPES ? push!(plots, p) : append!(stack, p.plots)
     end
     return any(_plot_shows_values, plots)
+end
+
+# The plots of the studio's data just drawn into `axes`: the primitives of the plot caches (`Render.jl`) and the
+# External Series
+function _panel_data_plots(axes)
+    out = Base.IdSet{Any}()
+    for caches in values(manager.caches), cache in values(caches)
+        foreach(p -> push!(out, p), values(cache.primitives))
+    end
+    for ax in axes, p in ax.scene.plots
+        label = try
+            to_value(p.label)
+        catch e
+            e isa InterruptException && rethrow()
+            nothing
+        end
+        label == "External Series" && push!(out, p)
+    end
+    return out
 end
 function _plot_shows_values(p)
     v = try
@@ -3174,9 +3200,10 @@ computing is off (missing runs are an error, nothing is computed or written) and
 off (no conversion is appended to a run file); then draws it with `_render_panel!`. Both settings are back as
 they were afterwards, also after an error. The studio then shows the CSV's configuration. Private (phase 1).
 
-Fails instead of drawing something else than the CSV: a stored run the CSV opened that isn't in the store, or a
-choice of the CSV in the data menus (`_PANEL_SELECTIONS`) the data doesn't offer (`_check_panel_selections`). A CSV
-showing `:reference_error` gets the session's error field (`set_error_field!`) for its load, which is put back.
+Fails instead of drawing something else than the CSV: a stored run the CSV opened that isn't in the store, a
+choice of the CSV in the data menus (`_PANEL_SELECTIONS`) the data doesn't offer (`_check_panel_selections`), a
+comparison other than the CSV's (`_check_panel_comparison`), or a font file it names that is gone (`_check_panel_font`).
+The session's error field (`set_error_field!`) is set from the CSV for its load (`_panel_error_field`) and put back.
 """
 function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString; kwargs...)
     _studio_window()
@@ -3189,14 +3216,18 @@ function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString
         throw(ArgumentError("$(basename(file)) holds no configuration (no `Simulation` rows, no stored runs): " *
                             "a panel is a state CSV the studio exported"))
     requested = _panel_selections(parsed)
+    comparison = _panel_comparison(parsed)
+    _check_panel_font(parsed, file)
     opened = _csv_opened_runs(parsed)
     compute, conv, errfield = _compute_setting(), _conversion_cache_on(), _ERROR_FIELD[]
     try
         _set_compute_setting!(false)
         conv && enable_cache!(false)
-        # (the field u − u_ref exists only with the session setting `set_error_field!`, which the state doesn't hold:
-        # a CSV that shows it gets it for this panel)
-        any(==("reference_error"), values(requested)) && (_ERROR_FIELD[] = true)
+        # (the field u − u_ref exists only with the session setting `set_error_field!`: set for this panel from its CSV,
+        # on where the CSV shows the field, also as a compared field, or recorded the setting with all fields compared;
+        # off otherwise, whatever the caller's session has)
+        _ERROR_FIELD[] = _panel_error_field(requested, comparison)
+        foreach(empty!, values(_COMPARE_NO_MATCH))
         set_sim_config!(file)
         studio_press!(:run)
         # (a CSV that needs another window, or data with axes the window doesn't have: Run Simulation once more, as in
@@ -3210,6 +3241,7 @@ function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString
                                      "shown: " * _short(join(gone, ", "), 200)))
         end
         _check_panel_selections(requested)
+        _check_panel_comparison(comparison)
         return _render_panel!(fig, target; kwargs...)
     finally
         _ERROR_FIELD[] = errfield
@@ -3233,6 +3265,76 @@ function _panel_selections(parsed::Dict)
         isnothing(v) || (out[k] = lstrip(string(v), ':'))
     end
     return out
+end
+
+# The comparison a state CSV asks for: its target (`nothing` or "none": no comparison), the text of *Compare Values*,
+# and what its export recorded (`Metadata, General`: the error field setting and the compared values; `nothing` in
+# CSVs written before they were recorded)
+function _panel_comparison(parsed::Dict)
+    layout = get(get(parsed, "Scene", Dict()), "Layout", Dict())
+    general = get(get(parsed, "Metadata", Dict()), "General", Dict())
+    target = get(layout, "compare_target", nothing)
+    vals = get(layout, "compare_values", "all")
+    text = vals isa AbstractVector ? join(string.(vals), ", ") : string(something(vals, "all"))
+    resolved = get(general, "compare_resolved", nothing)
+    lt = get(layout, "line_target", nothing)
+    ef = get(general, "error_field", nothing)
+    return (target = isnothing(target) ? nothing : String(lstrip(string(target), ':')), values = strip(text),
+            error_field = ef isa Bool ? ef : nothing, lines = !isnothing(lt) && lstrip(string(lt), ':') != "none",
+            resolved = resolved isa AbstractVector ? String[string(x) for x in resolved] : nothing)
+end
+
+# The identities of the compared values (`manager.compare_state`): the fields, the indices of the methods or components,
+# the swept values (or their indices) or times, as texts (labels can be renamed, these can't)
+_compare_identities(vals) = String[string(v) for v in vals]
+
+# Whether a panel needs the field u − u_ref (`set_error_field!`): its CSV shows it in a data menu, names it in the
+# compared fields, or compares all fields and was exported with the setting on
+function _panel_error_field(requested::Dict{Symbol, String}, c)
+    any(==("reference_error"), values(requested)) && return true
+    c.target == "fields" || return false
+    c.values == "all" && return c.error_field === true
+    names = ("reference_error", frontend_key(:reference_error))
+    return any(item -> lstrip(strip(item), ':') in names, split(c.values, ','))
+end
+
+# The comparison a panel shows is the one its CSV asked for: the target laid out (not the single plot the studio falls
+# back to), every entry of *Compare Values* matched, and the subplots its export recorded (`compare_resolved`), e.g.
+# all fields of the configuration with the statistics and the error field it had
+function _check_panel_comparison(c)
+    nolines = get(_COMPARE_NO_MATCH, :line, String[])
+    c.lines && !isempty(nolines) &&
+        throw(ErrorException("panel not drawn: its CSV's Line Values match nothing for $(join(repr.(nolines), ", ")) " *
+                             "(the studio leaves them out)"))
+    (isnothing(c.target) || c.target == "none") && return nothing
+    target, _, _, vals = manager.compare_state
+    labels = _compare_identities(vals)
+    shown = String(lstrip(string(target), ':'))
+    bad = String[]
+    shown == c.target || push!(bad, "compare_target = :$(c.target) can't be laid out (the studio would show " *
+                                    (shown == "none" ? "one plot" : "a comparison over :$shown") * ")")
+    nomatch = get(_COMPARE_NO_MATCH, :compare, String[])
+    isempty(nomatch) || push!(bad, "Compare Values $(repr(c.values)): no match for $(join(repr.(nomatch), ", "))")
+    !isnothing(c.resolved) && shown == c.target && labels != c.resolved &&
+        push!(bad, "the comparison shows $(_short(join(labels, ", "), 120)), its export showed " *
+                   _short(join(c.resolved, ", "), 120))
+    isempty(bad) && return nothing
+    throw(ErrorException("panel not drawn: its comparison differs from the CSV: " * join(bad, "; ") * ". A compared " *
+                         "statistic must be registered (`register_stat!`, e.g. by the CSV's blueprint), the field " *
+                         ":reference_error needs the configuration's reference"))
+end
+
+# A font file the CSV names (`axis_general.font` written as a path) must be there: the studio would draw the default
+# font instead
+function _check_panel_font(parsed::Dict, file::AbstractString)
+    font = get(get(get(parsed, "UI", Dict()), "axis_general", Dict()), "font", nothing)
+    font isa AbstractString || return nothing
+    key = String(strip(font))
+    looks_like_file = isabspath(key) || occursin('/', key) || occursin('\\', key) ||
+                      occursin(r"\.(ttf|otf|ttc|otc|pfb|pfa|woff2?)$"i, key)
+    (looks_like_file && !isfile(key)) || return nothing
+    throw(ErrorException("panel not drawn: its font file $(repr(key)) (axis_general.font in $(basename(file))) is not " *
+                         "there; the studio would draw the default font"))
 end
 
 # The panel shows what its CSV chose: a choice the data doesn't offer (a statistic that isn't registered, the field

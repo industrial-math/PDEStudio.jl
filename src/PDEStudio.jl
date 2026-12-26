@@ -236,6 +236,7 @@ Base.@kwdef mutable struct PlotManager
     compute_before::Union{Nothing, Bool} = nothing
     files_candidate::Any = nothing
     load_failures::Vector{String} = String[]                         # why stored runs couldn't be loaded for display (status line)
+    reference_failures::Vector{String} = String[]                    # why a reference couldn't be evaluated in the last load (panels fail on it)
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button
     last_export::Vector{String} = String[]                           # the files the last export wrote
     export_error::String = ""                                        # why the last export is incomplete (its CSV failed)

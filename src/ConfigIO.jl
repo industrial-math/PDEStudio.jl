@@ -1471,6 +1471,13 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
             # what a load elsewhere needs besides the sources: the statistics, and the code it can't rerun
             add_row!(rows, "Metadata", "General", "statistics",
                      sort!([string(k) for k in keys(get_stat_registry()) if k !== :Solution]))
+            # (what the comparison resolved to, which the CSV's rows don't decide alone: the error field setting, which
+            # adds u − u_ref to the fields, and the subplots shown; read by publication figures, ignored by a load)
+            add_row!(rows, "Metadata", "General", "error_field", _ERROR_FIELD[])
+            ctarget, _, _, cvals = manager.compare_state
+            shown = get(merge(copy(manager.layout_cache), extract_layout_options()), :compare_target, :none)
+            ctarget !== :none && Symbol(lstrip(string(shown), ':')) === ctarget && !isempty(cvals) &&
+                add_row!(rows, "Metadata", "General", "compare_resolved", _compare_identities(cvals))
             outside = _code_outside_sources(config)
             isempty(outside) || add_row!(rows, "Metadata", "General", "code_outside_sources", outside)
             # (and the data it shows: the run files and where they are, so a load elsewhere says what to copy)

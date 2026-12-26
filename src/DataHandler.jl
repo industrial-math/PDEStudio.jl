@@ -17,6 +17,7 @@ function _template_data(sim_config::SimulationConfig)
                 # Load via :raw to bypass any resolution requirements
                 return load_sim_data(params, Val(:raw))
             catch e
+                _is_interrupt(e) && rethrow()
                 @warn "Failed to load template domain for $m_name." exception = (e, catch_backtrace())
                 break
             end
@@ -165,6 +166,13 @@ function _param_display_value(i::Int, sel)
     return vals[_param_index(vals, sel)]
 end
 
+# Whether an error is (or wraps) an interrupt: a loader catching it must rethrow it (also one raised in a task of
+# `Threads.@threads`, which arrives wrapped)
+_is_interrupt(e) = e isa InterruptException ||
+                   (e isa TaskFailedException && _is_interrupt(e.task.exception)) ||
+                   (e isa CompositeException && any(_is_interrupt, e.exceptions)) ||
+                   (e isa LoadError && _is_interrupt(e.error))
+
 # ==============================================================================
 # --- MAIN TENSOR CREATION ROUTINE (Unified) ---
 # ==============================================================================
@@ -185,6 +193,7 @@ function _load_for_display(params::ParamDict, domain, mode::Val)
         isnothing(time_dim) && return load_sim_data(params, mode, res)
         return _load_snapshots(params, res, findfirst(==(time_dim), dim_keys))
     catch e
+        _is_interrupt(e) && rethrow()
         # A missing file is normal (the simulation has not run yet); anything else is worth a warning.
         if !(e isa SimFileNotFoundError)
             @warn "Could not load the data of $(params)" exception = (e, catch_backtrace())
@@ -343,7 +352,11 @@ function _make_reference(ref_factory, params::ParamDict, domain, mode::Val, t_ax
         end
         return generate_reference_simdata(ref_func, params, domain, res, mode)
     catch e
+        _is_interrupt(e) && rethrow()
         @warn "Could not evaluate the reference solution for $(params)" exception = (e, catch_backtrace())
+        # (the studio leaves the reference out; a publication panel fails on it, see `_render_panel!`)
+        msg = "the reference for $(_short(string(params), 80)): " * _short(first(split(sprint(showerror, e isa LoadError ? e.error : e), '\n')), 160)
+        msg in manager.reference_failures || push!(manager.reference_failures, msg)
         return nothing
     end
 end
@@ -415,7 +428,9 @@ function _add_reference_error!(d::AbstractSimData{D, DS, M, T}, ref_factory, par
             add_stat!(d, :reference_error, err, :all)
         end
     catch e
-        e isa InterruptException && rethrow()
+        _is_interrupt(e) && rethrow()
+        msg = "u − u_ref (set_error_field!): " * _short(first(split(sprint(showerror, e), '\n')), 160)
+        msg in manager.reference_failures || push!(manager.reference_failures, msg)
         if !(:reference_error in _REFERENCE_POST_WARNED)
             push!(_REFERENCE_POST_WARNED, :reference_error)
             @warn "The difference to the reference (set_error_field!) could not be evaluated: $(_short(sprint(showerror, e), 200)) (said once per session)."
@@ -769,7 +784,7 @@ function update_plot_data_collection!(plot_data_dict, sim_config, active_methods
     force_reload && empty!(plot_data_dict)
     missing_methods = filter(m -> !haskey(plot_data_dict, m), active_methods)
     # (what couldn't be loaded is reported until the data is loaded again)
-    (force_reload || !isempty(missing_methods)) && empty!(manager.load_failures)
+    (force_reload || !isempty(missing_methods)) && (empty!(manager.load_failures); empty!(manager.reference_failures))
     if !isempty(missing_methods)
         domain = _get_template_domain(sim_config)  # loaded once for all methods
         # The numerical methods first: the references are laid out on their domains and times (per sweep point).

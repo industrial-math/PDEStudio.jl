@@ -272,7 +272,10 @@ function fresh_studio!(; headless::Bool = true)
     set_compute!(true)                           # (after reset_manager!: no stored runs are open then)
     set_error_field!(false)
     PDEStudio.FILE_DIALOG[] = DEFAULT_FILE_DIALOG
-    PDEStudio._FIGURE_PANEL_HOOK[] = nothing      # (the figure renderer's test seam: off)
+    PDEStudio._FIGURE_PANEL_HOOK[] = nothing      # (the figure renderer's test seams: off)
+    PDEStudio._FIGURE_PAGE_HOOK[] = nothing
+    PDEStudio._FIGURE_PUBLISH_HOOK[] = nothing
+    PDEStudio._FIT_STEPS[] = 1000
     return nothing
 end
 
@@ -7800,15 +7803,18 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
 
     # 6. A file changing while the render draws fails it (the test seam runs after each panel is drawn)
     # (a deliberately distinct time stamp, 100 s back, not `touch`: a coarse file system may keep the old one)
+    # (`touch -d @seconds` is GNU touch: the time stamp case is left out where it isn't there, e.g. BSD or Windows)
+    gnu_touch = !isnothing(Sys.which("touch")) && success(pipeline(ignorestatus(`touch --version`); stdout = devnull, stderr = devnull))
     function retime(f)
         t = mtime(f)
         run(`touch -m -d @$(floor(Int, t) - 100) $f`)
         @test mtime(f) <= t - 99                                 # (the precondition: the time stamp did change)
     end
     # (the CSV of b after b was drawn; a run file of a after a read it; a run file of b only touched before b reads it)
+    gnu_touch || @test_skip "a run file's time stamp changed during the render (needs GNU touch)"
     for (file, when, change) in ((joinpath(paper, "heat.csv"), "b", f -> write(f, [read(f); 0x20])),
                                  (data(first(by_id(rep1, "a")["run_files"])["name"]), "a", f -> write(f, [read(f); 0x20])),
-                                 (run_b, "a", retime))
+                                 (gnu_touch ? [(run_b, "a", retime)] : [])...)
         old = read(file)
         P._FIGURE_PANEL_HOOK[] = id -> id == when && change(file)
         err = try
@@ -8090,7 +8096,10 @@ ingroup("agent") && @testset "Figure hardening 1: publish safety and verificatio
          "2 manifest entries"),
         ("no panels", r -> delete!(r, "panel"), "no [[panel]]"),
         ("outputs of the wrong form", r -> (r["render"]["outputs"] = ["two.png"]), "render.outputs"),
-        ("a panel renamed", r -> (r["panel"][1]["id"] = "z"), "not those of the manifest"),
+        # (renamed consistently, its digest entries too: else the entries' panels already disagree)
+        ("a panel renamed", r -> (old = r["panel"][1]["id"]; r["panel"][1]["id"] = "z";
+                                  foreach(e -> (e["panels"] = replace(e["panels"], old => "z")), r["digests"]["file"])),
+         "not those of the manifest"),
     ]
     @testset "report refused: $name" for (name, change, fragment) in cases
         bad = edited(change)
@@ -8104,17 +8113,21 @@ ingroup("agent") && @testset "Figure hardening 1: publish safety and verificatio
     # 8. Run files: one replaced by an identical copy (another inode, same size and time stamp) during the render is
     #    found; the same file left alone passes
     run_b = data(first(only(filter(p -> p["id"] == "b", good["panel"]))["run_files"])["name"])
-    P._FIGURE_PANEL_HOOK[] = id -> if id == "a"
-        tmp = run_b * ".copy"; cp(run_b, tmp)
-        run(`touch -r $run_b $tmp`)
-        mv(tmp, run_b; force = true)
+    if Sys.isunix() && !isnothing(Sys.which("touch"))   # (`touch -r`: POSIX, not on Windows)
+        P._FIGURE_PANEL_HOOK[] = id -> if id == "a"
+            tmp = run_b * ".copy"; cp(run_b, tmp)
+            run(`touch -r $run_b $tmp`)
+            mv(tmp, run_b; force = true)
+        end
+        err = try
+            errtext(() -> render_figure(two; formats = [:png], digests = true))
+        finally
+            P._FIGURE_PANEL_HOOK[] = nothing
+        end
+        @test occursin("changed after the render started", err) && occursin(run_b, err)
+    else
+        @test_skip "a run file replaced by an identical copy (needs POSIX touch)"
     end
-    err = try
-        errtext(() -> render_figure(two; formats = [:png], digests = true))
-    finally
-        P._FIGURE_PANEL_HOOK[] = nothing
-    end
-    @test occursin("changed after the render started", err) && occursin(run_b, err)
     @test render_figure(two; formats = [:png], digests = true) isa Vector{String}
 
     # 9. Font files the panels name are fingerprinted (role "font", absolute path) and read again for each render
@@ -8532,6 +8545,319 @@ ingroup("agent") && @testset "Figure hardening 3: layout of shared legends and t
     v = verify_figure(m3; save_path = store2)
     @test !v.ok && only(v.drift).file == f
     @test verify_figure(m3; save_path = store).ok              # (the original store is untouched)
+    fresh_studio!()
+end
+
+ingroup("agent") && @testset "Figure hardening 4: comparisons, references, rollback, fonts, report checks (headless)" begin
+    # Fixes of the re-check of the figure hardening (plans/2026-12-26-recheck.md, R1–R8; task T45): a comparison shows
+    # the fields its CSV chose (also u − u_ref and all fields) or the panel fails; an interrupt while a reference is
+    # evaluated stops the render, and a reference that fails fails the panel; a failed rollback keeps the previous files;
+    # a reference slope is no data; a font file that is gone isn't drawn from the cache; a CSV path through `..`
+    # verifies; reports with inconsistent records are refused; a batch with an unreadable folder goes on; the statistic
+    # registry is restored with its values. Expected values are written out here or come from the fixtures (the files
+    # the simulations wrote, the CSV text, the fields offered at export), not from the code under test.
+    P = PDEStudio
+    here = @__MODULE__
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+    sha(f) = bytes2hex(open(P.SHA.sha256, f))
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    function manifest(name, csv; figure = "width = 17", dir = paper, extra = "")
+        file = joinpath(dir, "f_" * name * ".figure.toml")   # (f_: not the stem of an exported panel's PNG)
+        write(file, "[figure]\nversion = 1\n$figure\n\n[[panel]]\nid = \"a\"\ncsv = \"$csv\"\nrow = 1\ncol = 1\n" * extra)
+        return file
+    end
+    edit_csv(from, to, f) = (write(joinpath(paper, to), f(read(joinpath(paper, from), String))); to)
+    written(name; dir = paper) = filter(isfile, [joinpath(dir, "f_" * name * x) for x in (".png", ".pdf", ".render.toml")])
+    stages(dir = paper) = filter(startswith(".render_figure_"), readdir(dir))
+    # (permissions are enforced for this user: not as root, not on Windows)
+    perms = Sys.isunix() && ccall(:geteuid, Cuint, ()) != 0
+
+    # the heat fixture's reference with a switch: an interrupt, an error or an Error-level log record while the
+    # studio evaluates the reference for display (only there: the solver and the export are left alone)
+    Core.eval(here, quote
+        const T45_REF_MODE = Ref(:ok)
+        function t45_ref(params)
+            mode = T45_REF_MODE[]
+            if mode !== :ok && any(f -> f.func === :_make_reference, stacktrace())
+                mode === :interrupt && throw(InterruptException())
+                mode === :error && error("t45 reference broken")
+                mode === :log && @error "t45 reference logged an error"
+            end
+            return PDEStudioCore.Examples.exact_heat_1d(params)
+        end
+    end)
+
+    # --- fixtures: panels exported by the studio ---
+    cfg = test_heat_1d(); cfg.reference = :t45_ref
+    set_error_field!(true)
+    launch_plotter(cfg; style = :lines); studio_press!(:run)
+    runs = Set(readdir(joinpath(store, "data")))
+    @test length(runs) == 12                                     # (test_heat_1d: 4 methods × 3 values of r)
+    studio_export(joinpath(paper, "lines"); formats = [:png])
+    # (compared fields, chosen by name: the solution and u − u_ref; and all fields the export offered)
+    studio_set!(:compare_target => :fields, :compare_values => [:Solution, :reference_error])
+    studio_export(joinpath(paper, "cmp"); formats = [:png])
+    studio_set!(:compare_values => :all)
+    studio_export(joinpath(paper, "all"); formats = [:png])
+    studio_set!(:compare_target => :none)
+    set_error_field!(false); studio_press!(:run)
+    # (a reference slope over curves that are all NaN: u / u₀ − 1 of curves starting at 0)
+    studio_option!(:y_axis_1d, :transform, :relative_change)
+    studio_option!(:plot_style, :reference, [1])
+    studio_export(joinpath(paper, "slope"); formats = [:png])
+    studio_option!(:plot_style, :reference, Any[])
+    studio_option!(:y_axis_1d, :transform, :none)
+    fonts = joinpath(root, "fonts"); mkpath(fonts)
+    font = joinpath(fonts, "t45-font.ttf")
+    cp(P.Makie.assetpath("fonts", "DejaVuSans.ttf"), font)
+    studio_option!(:axis_general, :font, font)
+    studio_export(joinpath(paper, "fonted"); formats = [:png])
+    studio_option!(:axis_general, :font, "default")
+    long_labels = ["very long legend label $i" for i in 1:8]
+    for (i, l) in enumerate(long_labels)                         # (a legend far wider than one panel when in a row)
+        studio_add_series!(l, [0.0, 0.5, 1.0], [0.1i, 0.2, 0.1])
+    end
+    studio_export(joinpath(paper, "long"); formats = [:png])
+    studio_clear_series!()
+    reset_plotter!(); reset_manager!(); set_compute!(true)
+    @test Set(readdir(joinpath(store, "data"))) == runs          # (the exports added no run)
+    cmp_rows = readlines(joinpath(paper, "cmp.csv"))
+    @test "Scene,Layout,compare_values,\"Solution, reference_error\"" in cmp_rows
+    @test "Metadata,General,error_field,true" in readlines(joinpath(paper, "all.csv"))
+
+    # 1. Compared fields (R1). Named: u − u_ref is compared although the caller's error field is off (the panel turns
+    # it on for its load), two subplots, no warning; the caller's setting stays off
+    @test !P._ERROR_FIELD[]
+    rep = report(render_figure(manifest("cmp", "cmp.csv"); formats = [:png], digests = true))
+    p = only(rep["panel"])
+    @test p["axes"] == 2 && p["compare_target"] == "fields" && p["compare"] == ["Solution", "reference_error"]
+    @test isempty(p["warnings"]) && !P._ERROR_FIELD[]
+    # all fields: those the export offered (the statistic :pointwise_diff of the test setup, the solution, u − u_ref)
+    rep = report(render_figure(manifest("all", "all.csv"); formats = [:png]))
+    @test only(rep["panel"])["compare"] == ["pointwise_diff", "Solution", "reference_error"]
+    @test only(rep["panel"])["axes"] == 3 && !P._ERROR_FIELD[]
+    # a name the data doesn't offer fails (the studio leaves it out with a warning)
+    nm = edit_csv("cmp.csv", "nomatch.csv", t -> replace(t, "Solution, reference_error" => "Solution, t45missing"))
+    err = errtext(() -> render_figure(manifest("nomatch", nm); formats = [:png]))
+    @test occursin("no match for \"t45missing\"", err) && isempty(written("nomatch"))
+    # fewer fields than the export showed (here: the error field recorded as off, as in a CSV edited by hand) are refused
+    off = edit_csv("all.csv", "alloff.csv", t -> replace(t, "Metadata,General,error_field,true" => "Metadata,General,error_field,false"))
+    err = errtext(() -> render_figure(manifest("alloff", off); formats = [:png]))
+    @test occursin("the comparison shows pointwise_diff, Solution, its export showed pointwise_diff, Solution, reference_error", err)
+    @test isempty(written("alloff"))
+    # a CSV written before the export recorded its comparison: all fields without u − u_ref (whatever the caller's
+    # setting), and a verified render shows the comparison its report recorded
+    old = edit_csv("all.csv", "old.csv", t -> join(filter(l -> !occursin(r"^Metadata,General,(compare_resolved|error_field),", l),
+                                                           split(t, '\n')), '\n'))
+    set_error_field!(true)
+    files = render_figure(manifest("old", old); formats = [:png], digests = true)
+    set_error_field!(false)
+    @test only(report(files)["panel"])["compare"] == ["pointwise_diff", "Solution"]
+    @test render_figure(manifest("old", old); formats = [:png], verify = true) == files
+    png_before = read(files[1])
+    rec = P.TOML.parsefile(files[end]); rec["panel"][1]["compare"] = ["pointwise_diff", "Solution", "reference_error"]
+    open(io -> P.TOML.print(io, rec; sorted = true), files[end], "w"); rep_before = read(files[end])
+    err = errtext(() -> render_figure(manifest("old", old); formats = [:png], verify = true))
+    @test occursin("it shows a comparison of :fields over pointwise_diff, Solution, its report", err)
+    @test occursin("recorded a comparison of :fields over pointwise_diff, Solution, reference_error", err)
+    @test read(files[1]) == png_before && read(files[end]) == rep_before
+
+    # 2. References (R1a): an interrupt while the reference is evaluated for display stops the render (nothing
+    # written, the studio closed, the caller's settings back); a reference that fails, or logs an error, fails the panel
+    lfig = manifest("lines", "lines.csv")
+    files = render_figure(lfig; formats = [:png], digests = true)
+    png_before, rep_before = read(files[1]), read(files[end])
+    for (mode, check) in ((:interrupt, e -> e isa InterruptException),
+                          (:error, e -> occursin("the reference solution could not be evaluated", sprint(showerror, e)) &&
+                                        occursin("t45 reference broken", sprint(showerror, e))),
+                          (:log, e -> occursin("errors were logged while it was drawn", sprint(showerror, e)) &&
+                                      occursin("t45 reference logged an error", sprint(showerror, e))))
+        here.T45_REF_MODE[] = mode
+        e = try
+            render_figure(lfig; formats = [:png], verify = true); nothing
+        catch x
+            x
+        finally
+            here.T45_REF_MODE[] = :ok
+        end
+        @test !isnothing(e) && check(e)
+        @test read(files[1]) == png_before && read(files[end]) == rep_before
+        @test isempty(stages()) && !P.manager.is_open && !P._ERROR_FIELD[]
+    end
+    @test render_figure(lfig; formats = [:png], verify = true) == files   # (the reference works again)
+
+    # 3. Publishing (R2). A failed move after a newly installed file: that file is removed again, the old one put back
+    pub = joinpath(root, "pub"); mkpath(pub)
+    write(joinpath(pub, "t.png"), "old png")
+    P._FIGURE_PUBLISH_HOOK[] = t -> endswith(t, ".toml") && error("disk full")
+    err = try
+        errtext(() -> render_figure(lfig; out = joinpath(pub, "t"), formats = [:png, :pdf]))
+    finally
+        P._FIGURE_PUBLISH_HOOK[] = nothing
+    end
+    @test occursin("disk full", err) && occursin("previous files were put back", err)
+    @test read(joinpath(pub, "t.png"), String) == "old png" && readdir(pub) == ["t.png"]
+    # a file another writer puts at a new name while the render moves its own there is not removed
+    P._FIGURE_PUBLISH_HOOK[] = t -> endswith(t, ".pdf") && (write(t, "another writer"); error("raced"))
+    err = try
+        errtext(() -> render_figure(lfig; out = joinpath(pub, "t"), formats = [:png, :pdf]))
+    finally
+        P._FIGURE_PUBLISH_HOOK[] = nothing
+    end
+    @test occursin("raced", err) && read(joinpath(pub, "t.png"), String) == "old png"
+    @test read(joinpath(pub, "t.pdf"), String) == "another writer" && isempty(stages(pub))
+    rm(joinpath(pub, "t.pdf"); force = true)
+    # putting back fails (the folder became read-only after the PNG was moved): the previous PNG is kept in the
+    # temporary folder, which is left, and the error names it and both errors
+    if perms
+        P._FIGURE_PUBLISH_HOOK[] = t -> endswith(t, ".toml") && chmod(pub, 0o555)
+        err = try
+            errtext(() -> render_figure(lfig; out = joinpath(pub, "t"), formats = [:png]))
+        finally
+            chmod(pub, 0o755)
+            P._FIGURE_PUBLISH_HOOK[] = nothing
+        end
+        kept = stages(pub)
+        @test length(kept) == 1
+        backup = joinpath(pub, only(kept), ".previous_1")
+        @test isfile(backup) && read(backup, String) == "old png"
+        @test occursin("putting back the previous files failed too", err) && occursin(backup, err)
+        @test count("permission denied", lowercase(err)) >= 2 && !occursin("were put back", err)
+        @test read(joinpath(pub, "t.png"), String) != "old png"   # (the new PNG stayed: it is named, not hidden)
+        rm(joinpath(pub, only(kept)); recursive = true)
+    else
+        @test_skip "rollback failure (needs file permissions that apply to this user)"
+    end
+
+    # 4. A reference slope is decoration: over curves that are all NaN the panel shows nothing and fails (R3)
+    err = errtext(() -> render_figure(manifest("slope", "slope.csv"); formats = [:png], digests = true))
+    @test occursin("nothing is plotted in plot 1 of 1", err) && isempty(written("slope"))
+
+    # 5. A font file that is gone since it was drawn is neither drawn from the cache nor left out of the report (R4)
+    ffig = manifest("fonted", "fonted.csv")
+    rep = report(render_figure(ffig; formats = [:png], digests = true))
+    @test only(rep["panel"])["font_files"] == [font]
+    mv(font, font * ".aside")
+    try
+        err = errtext(() -> render_figure(ffig; formats = [:png], digests = true))
+        @test occursin("font file $(repr(font))", err) && occursin("is not there", err)
+        @test !haskey(P._FONT_CACHE, font)                      # (evicted although the file is gone)
+    finally
+        mv(font * ".aside", font)
+    end
+    @test only(report(render_figure(ffig; formats = [:png], digests = true))["panel"])["font_files"] == [font]
+
+    # 6. A CSV named through `..` (beside the manifest) verifies, and a batch skips it as up to date (R5)
+    rfig = manifest("rel", "../paper/lines.csv")
+    files = render_figure(rfig; formats = [:png], digests = true)
+    @test verify_figure(rfig; save_path = store).ok
+    r = render_figures([rfig]; save_path = store, formats = [:png], digests = true, only_stale = true, io = devnull)
+    @test only(r.rows).status === :skipped
+
+    # 7. Reports with inconsistent records are refused before any file they name is read (R6)
+    good = P.TOML.parsefile(files[end])
+    function edited(change)
+        r = deepcopy(good); change(r)
+        file = joinpath(mktempdir(), "edited.render.toml")
+        open(io -> P.TOML.print(io, r; sorted = true), file, "w")
+        return file
+    end
+    entries(r, role) = filter(e -> e["role"] == role, r["digests"]["file"])
+    cases = [
+        ("no run files", r -> (r["panel"][1]["run_files"] = Any[]; filter!(e -> e["role"] != "run", r["digests"]["file"])),
+         "lists no run files"),
+        ("a CSV given another role", r -> (only(entries(r, "csv"))["role"] = "blueprint"), "has role \"blueprint\""),
+        ("another csv_sha256", r -> (r["panel"][1]["csv_sha256"] = repeat("0", 64)), "csv_sha256"),
+        ("a run file's sha256", r -> (r["panel"][1]["run_files"][1]["sha256"] = repeat("0", 64)), "sha256 of its run file"),
+        ("a run of no panel", r -> (first(entries(r, "run"))["panels"] = ["zz"]), "lists the panels"),
+        ("render.digests = false", r -> (r["render"]["digests"] = false), "render.digests = false"),
+        ("version 1 with digests", r -> (r["render"]["report_version"] = 1), "report_version = 1 has no digests"),
+        ("no outputs", r -> (r["render"]["outputs"] = Any[]), "render.outputs"),
+        ("no manifest folder", r -> delete!(r["digests"], "manifest_folder"), "manifest_folder")]
+    @testset "report refused: $name" for (name, change, fragment) in cases
+        e = try verify_figure(rfig; report = edited(change), save_path = store); nothing catch x; x end
+        @test e isa ArgumentError && occursin(fragment, sprint(showerror, e))
+    end
+    # (version 2 reports, without outputs, still verify)
+    @test verify_figure(rfig; report = edited(r -> (r["render"]["report_version"] = 2; delete!(r["render"], "outputs"))),
+                        save_path = store).ok
+    # the manifest's entry is checked first: a report of other panels (here: another panel id, its manifest entry
+    # listed last) is refused before any run file is read
+    other = edited(function (r)
+        r["panel"][1]["id"] = "b"
+        foreach(e -> (e["panels"] = replace(e["panels"], "a" => "b")), r["digests"]["file"])
+        sort!(r["digests"]["file"]; by = e -> e["role"] == "manifest")
+    end)
+    opened = String[]
+    e = try
+        P._verify(rfig, P._load_report(other), store, f -> (push!(opened, f); P._fingerprint(f)), read(rfig)); nothing
+    catch x
+        x
+    end
+    @test e isa ArgumentError && occursin("are not those of the manifest", sprint(showerror, e)) && isempty(opened)
+
+    # 8. A batch whose manifest lies in a folder that can't be read: that one fails, the other is rendered (R7)
+    if perms
+        locked = joinpath(root, "locked"); mkpath(joinpath(locked, "sub"))
+        bad = manifest("locked", "../../paper/lines.csv"; dir = joinpath(locked, "sub"))
+        okfig = manifest("batchok", "lines.csv")
+        chmod(locked, 0o000)
+        r = try
+            render_figures([bad, okfig]; save_path = store, formats = [:png], io = devnull)
+        finally
+            chmod(locked, 0o755)
+        end
+        @test [x.status for x in r.rows] == [:failed, :rendered] && r.failed == 1
+        @test occursin(r"permission denied"i, r.rows[1].error) && isfile(joinpath(paper, "f_batchok.png"))
+    else
+        @test_skip "batch with an unreadable folder (needs file permissions that apply to this user)"
+    end
+
+    # 9. The statistic registry comes back with its values: a list changed in place during a panel (R8)
+    register_stat!(:t45reg, [:x])
+    want = copy(PDEStudioCore.get_stat_registry()[:t45reg])
+    P._FIGURE_PANEL_HOOK[] = id -> push!(PDEStudioCore.get_stat_registry()[:t45reg], :t)
+    try
+        render_figure(lfig; formats = [:png])
+    finally
+        P._FIGURE_PANEL_HOOK[] = nothing
+    end
+    @test PDEStudioCore.get_stat_registry()[:t45reg] == want == [:x]
+    PDEStudioCore.set_stat_registry!(BASE_STAT_REGISTRY)
+
+    # 10. A shared legend wrapped into rows: exactly the entries of the panels (8 series and the 4 methods), each one
+    # inside the page; one that still doesn't fit when the fitting stops fails instead of being written
+    lgfig = manifest("leg", "long.csv"; figure = "unit = \"pt\"\nwidth = 534",
+                     extra = "\n[[panel]]\nid = \"b\"\ncsv = \"long.csv\"\nrow = 2\ncol = 1\n" *
+                             "\n[[guide]]\nid = \"leg\"\nkind = \"legend\"\nmembers = [\"a\", \"b\"]\nedge = \"bottom\"\n")
+    shown = Ref{Any}(nothing)
+    P._FIGURE_PAGE_HOOK[] = fig -> begin
+        leg = only(b for b in fig.content if b isa P.Makie.Legend && b.blockscene.visible[])
+        labels = [string(P.Makie.to_value(e.label)) for (_, es) in leg.entrygroups[] for e in es]
+        shown[] = (labels = labels, boxes = P._text_boxes([leg]), width = Float64(size(fig.scene)[1]),
+                   banks = Int(leg.nbanks[]))
+    end
+    try
+        render_figure(lgfig; formats = [:png])
+    finally
+        P._FIGURE_PAGE_HOOK[] = nothing
+    end
+    methods = ["crank_nicolson", "explicit", "implicit", "Exact"]   # (test_heat_1d's methods, as named in its legend)
+    @test sort(shown[].labels) == sort([long_labels; methods])
+    @test shown[].banks > 1 && all(b -> b[1] >= -0.5 && b[3] <= shown[].width + 0.5, shown[].boxes)
+    P._FIT_STEPS[] = 1
+    build = joinpath(root, "build"); mkpath(build)
+    try
+        err = errtext(() -> render_figure(lgfig; out = joinpath(build, "leg"), formats = [:png]))
+        @test occursin("shared legend \"leg\" doesn't fit", err) && occursin("in a cell of its own", err)
+        @test !occursin("`cols`", err) && isempty(readdir(build))
+    finally
+        P._FIT_STEPS[] = 1000
+    end
     fresh_studio!()
 end
 

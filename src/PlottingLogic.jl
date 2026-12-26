@@ -806,7 +806,7 @@ function _resolve_line_state!(T::Symbol, compare_target, pd, sim_data, times)
         (isnothing(t_dim) || isnothing(times)) && return
         idx = findfirst(==(t_dim), manager.plot_vars)
         t_vals = collect(times)
-        vals = t_vals[_compare_selection(chosen, t_vals, :numbers)]   # (typed times: the nearest stored one each)
+        vals = t_vals[_compare_selection(chosen, t_vals, :numbers; which = :line)]   # (typed times: the nearest stored one each)
         sci = _sci_set(vals)
         labels = ["$(frontend_key(t_dim)) = $(_fmt_compare(t; sci))" for t in vals]
     else
@@ -814,7 +814,7 @@ function _resolve_line_state!(T::Symbol, compare_target, pd, sim_data, times)
         (isnothing(idx) || idx > length(pd.active_param_values)) && return
         all_vals = pd.active_param_values[idx]
         numeric = _is_numeric_sweep(all_vals)
-        picks = _compare_selection(chosen, all_vals, numeric ? :numbers : :names)
+        picks = _compare_selection(chosen, all_vals, numeric ? :numbers : :names; which = :line)
         sci = _sci_set(all_vals[picks])
         labels = [_param_text(target, v, _fmt_compare; sci) for v in all_vals[picks]]
         vals = numeric ? collect(all_vals[picks]) : collect(picks)   # (non-numeric sweeps by index, like their sliders)

@@ -221,14 +221,22 @@ function _report_path_ok(role::AbstractString, base::AbstractString, path::Abstr
     return true
 end
 
+# The path of a panel's CSV relative to the manifest's folder `mdir` (as the report's digest entry has it), from the path
+# the manifest gives (`csv_in_manifest`, e.g. `../paper/heat.csv` for `heat.csv` beside a manifest in `paper/`):
+# resolved against the folder the report recorded, lexically (also after the tree was moved)
+_report_csv_path(mdir::AbstractString, given::AbstractString) = relpath(normpath(joinpath(mdir, given)), mdir)
+
 """
     _load_report(rfile) -> _RenderReport
 
 Reads a render report and checks it before anything it names is opened: a supported `report_version` (a whole
 number, not `true`), a `[digests]` table of SHA-256 entries with known roles, the base belonging to each role, valid
 path syntax, digests and sizes, no file twice, exactly one manifest, and complete coverage: every panel's CSV, run
-files, blueprint files (and font files) have an entry, and every entry belongs to a panel. A report without digests,
-of an unknown version, unreadable or malformed is an `ArgumentError` saying so.
+files (at least one), blueprint files (and font files) have an entry, every entry belongs to a panel with the role and
+the panels the render gives it, and a panel's `csv_sha256` and run file `sha256` are its entries'. Version and schema
+must go together (`render.digests = true`, no version 1 with digests, a version 3 report lists its outputs). A panel's
+`csv_in_manifest` is resolved against the recorded `manifest_folder`. A report without digests, of an unknown version,
+unreadable or malformed is an `ArgumentError` saying so.
 """
 function _load_report(rfile::AbstractString)
     rfile = normpath(abspath(rfile))
@@ -253,12 +261,20 @@ function _load_report(rfile::AbstractString)
     d isa AbstractDict ||
         throw(ArgumentError("render report $name has no digests (rendered without `digests = true`): " *
                             "there is nothing to verify against; render the figure with `digests = true` first"))
+    # (combinations no render writes: version 1 had no digests; from version 2 on `render.digests` says there are)
+    version >= 2 || bad("report_version = $version has no digests, but the report has a [digests] table")
+    get(r, "digests", nothing) === true ||
+        bad("render.digests = $(_short(repr(get(r, "digests", nothing)), 40)), but the report has a [digests] table")
+    mdir = get(d, "manifest_folder", nothing)
+    (mdir isa AbstractString && isabspath(mdir) && !occursin('\0', mdir)) ||
+        bad("digests.manifest_folder = $(_short(repr(mdir), 80)) (the absolute folder of the manifest expected)")
     get(d, "algorithm", nothing) == "sha256" || bad("digests.algorithm = $(_short(repr(get(d, "algorithm", nothing)), 40)) (\"sha256\" expected)")
     entries = get(d, "file", nothing)
     (entries isa AbstractVector && all(e -> e isa AbstractDict, entries)) ||
         bad("`digests.file` must be a list of tables ([[digests.file]])")
     roles = Dict(_DIGEST_ROLES)
     listed = Set{Tuple{String, String}}()
+    byname = Dict{Tuple{String, String}, Any}()   # ((base, path) => its entry)
     for (i, e) in enumerate(entries)
         role, base, path = get(e, "role", nothing), get(e, "base", nothing), get(e, "path", nothing)
         what = "digest entry $i"
@@ -275,45 +291,77 @@ function _load_report(rfile::AbstractString)
         _is_texts(get(e, "panels", String[])) || bad("$what ($path): `panels` must be a list of panel ids")
         (base, path) in listed && bad("$path (base \"$base\") is listed twice")
         push!(listed, (base, path))
+        byname[(base, path)] = e
     end
     nm = count(e -> e["role"] == "manifest", entries)
     nm == 1 || bad("it has $nm manifest entries (one expected)")
-    # coverage: what the panels used has entries, and every entry was used by a panel (or is the manifest)
+    # coverage: what the panels used has entries, and every entry was used by a panel (or is the manifest), with the
+    # role and the panels the render gives it (the first role met: the manifest, then each panel's CSV and blueprint
+    # files in order, then its run and font files), and the fingerprints a panel repeats are those of the entries
     panels = get(rep, "panel", nothing)
     (panels isa AbstractVector && !isempty(panels) && all(p -> p isa AbstractDict, panels)) ||
         bad("it has no [[panel]] entries")
-    used = Set{Tuple{String, String}}((e["base"], e["path"]) for e in entries if e["role"] == "manifest")
+    mentry = only(e for e in entries if e["role"] == "manifest")
+    want = Dict{Tuple{String, String}, Tuple{String, Vector{String}}}((mentry["base"], mentry["path"]) => ("manifest", String[]))
     ids = String[]
+    function use!(role, k, id)
+        k in listed || bad("panel \"$id\" used $(_short(k[2], 120)), which has no digest entry")
+        known_role, users = get!(() -> (role, String[]), want, k)   # (names of the closure's own: not `r` of the report)
+        known_role == "manifest" || id in users || push!(users, id)
+        return nothing
+    end
+    parsed = Any[]
     for (i, p) in enumerate(panels)
         id, given, rfs = get(p, "id", nothing), get(p, "csv_in_manifest", nothing), get(p, "run_files", nothing)
         (id isa AbstractString && given isa AbstractString && !isabspath(given)) ||
             bad("panel $i has no `id` or no relative `csv_in_manifest`")
         (rfs isa AbstractVector && all(f -> f isa AbstractDict && get(f, "name", nothing) isa AbstractString, rfs)) ||
             bad("panel \"$id\": `run_files` must be a list of tables with a `name`")
+        # (every panel draws stored data: a reference needs the domain of a stored run)
+        isempty(rfs) && bad("panel \"$id\" lists no run files")
         push!(ids, id)
-        need = Tuple{String, String}[("manifest", normpath(given))]
-        append!(need, [("store", f["name"]) for f in rfs])
+        bpf = String[]
         bp = get(p, "blueprint", nothing)
         if bp isa AbstractDict && haskey(bp, "files")
             _is_texts(bp["files"]) || bad("panel \"$id\": `blueprint.files` must be a list of paths")
-            append!(need, [("manifest", f) for f in bp["files"]])
+            bpf = String.(bp["files"])
         end
         fonts = get(p, "font_files", String[])
         _is_texts(fonts) || bad("panel \"$id\": `font_files` must be a list of paths")
-        append!(need, [("file", f) for f in fonts])
-        for k in need
-            k in listed || bad("panel \"$id\" used $(_short(k[2], 120)), which has no digest entry")
-            push!(used, k)
-        end
+        push!(parsed, (id, _report_csv_path(mdir, given), rfs, bpf, String.(fonts), p))
     end
     allunique(ids) || bad("a panel id is listed twice")
+    for (id, csv, _, bpf, _, _) in parsed   # (the CSVs and blueprints of all panels are met before any run file)
+        use!("csv", ("manifest", csv), id)
+        foreach(f -> use!("blueprint", ("manifest", f), id), bpf)
+    end
+    for (id, _, rfs, _, fonts, _) in parsed
+        foreach(f -> use!("run", ("store", f["name"]), id), rfs)
+        foreach(f -> use!("font", ("file", f), id), fonts)
+    end
     for e in entries
-        (e["base"], e["path"]) in used ||
-            bad("the digest entry of $(_short(e["path"], 120)) belongs to no panel of the report")
+        k = (e["base"], e["path"])
+        haskey(want, k) || bad("the digest entry of $(_short(e["path"], 120)) belongs to no panel of the report")
+        role, ps = want[k]
+        e["role"] == role || bad("the digest entry of $(_short(e["path"], 120)) has role \"$(e["role"])\"; the " *
+                                 "report's panels use it as a $role file")
+        Set(String.(get(e, "panels", String[]))) == Set(ps) ||
+            bad("the digest entry of $(_short(e["path"], 120)) lists the panels $(_short(repr(get(e, "panels", String[])), 80)); " *
+                "the report's panels using it are $(_short(repr(ps), 80))")
+    end
+    for (id, csv, rfs, _, _, p) in parsed   # (the fingerprints a panel repeats)
+        sha = get(p, "csv_sha256", nothing)
+        isnothing(sha) || sha == byname[("manifest", csv)]["sha256"] ||
+            bad("panel \"$id\": csv_sha256 is not the sha256 of its CSV's digest entry")
+        for f in rfs
+            fsha = get(f, "sha256", nothing)
+            isnothing(fsha) || fsha == byname[("store", f["name"])]["sha256"] ||
+                bad("panel \"$id\": the sha256 of its run file $(_short(f["name"], 80)) is not that of its digest entry")
+        end
     end
     if version >= 3   # (the outputs: format, file name, size and SHA-256)
         outs = get(r, "outputs", nothing)
-        (outs isa AbstractVector && all(o -> o isa AbstractDict && get(o, "format", nothing) in string.(_FIGURE_FORMATS) &&
+        (outs isa AbstractVector && !isempty(outs) && all(o -> o isa AbstractDict && get(o, "format", nothing) in string.(_FIGURE_FORMATS) &&
                                              get(o, "path", nothing) isa AbstractString &&
                                              _report_path_ok("output", "store", o["path"]) &&
                                              get(o, "sha256", nothing) isa AbstractString &&
@@ -333,7 +381,9 @@ function _verify(manifest::AbstractString, rep::_RenderReport, store::AbstractSt
     drift = NamedTuple{(:role, :path, :file, :expected, :observed), NTuple{5, String}}[]
     notes = String[]
     mfp = _fingerprint_bytes(mbytes)
-    for f in rep.entries
+    # (the manifest first: when it is the one rendered, its panels must be the report's before any other file the report
+    # names is opened)
+    for f in sort(rep.entries; by = f -> f["role"] != "manifest")
         role, base, path = f["role"], f["base"], f["path"]
         # (the manifest is the one verified, whatever it was called)
         file = role == "manifest" ? manifest : base == "file" ? path :
@@ -493,10 +543,19 @@ function _batch_collisions(files, fmts)
             e isa InterruptException && rethrow()
             continue   # (its render fails with that error)
         end
-        for t in [[base * ".$f" for f in fmts]; base * ".render.toml"]
-            other = get!(owner, key(t), file)
+        # (an output folder that can't be read: that manifest fails, the others are still checked)
+        resolved = try
+            [key(t) for t in [[base * ".$f" for f in fmts]; base * ".render.toml"]]
+        catch e
+            e isa InterruptException && rethrow()
+            out[file] = "its outputs can't be checked against the other manifests of the batch (it wasn't " *
+                        "rendered): " * _short(sprint(showerror, e), 200)
+            continue
+        end
+        for k in resolved
+            other = get!(owner, k, file)
             other == file && continue
-            why(a, b) = "its output $(key(t)) is also an output of $b in this batch (neither was rendered): rename " *
+            why(a, b) = "its output $k is also an output of $b in this batch (neither was rendered): rename " *
                         "one of the manifests, or render them in separate batches"
             haskey(out, file) || (out[file] = why(file, other))
             haskey(out, other) || (out[other] = why(other, file))
