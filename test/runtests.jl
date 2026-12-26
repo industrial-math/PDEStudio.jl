@@ -255,6 +255,10 @@ end
 # settings), and the order of the testsets doesn't matter. `reset_manager!` resets everything held by the manager; the
 # rest is global state of PDEStudio and PDEStudioCore, listed here.
 const BASE_STAT_REGISTRY = deepcopy(PDEStudioCore.get_stat_registry())   # (:pointwise_diff, registered above)
+# The format of new state files: the testsets written before TOML expect CSV files and keep testing that path; the
+# TOML testsets set :toml themselves. PDESTUDIO_TEST_STATE_FORMAT=toml runs them all with the TOML default.
+const TEST_STATE_FORMAT = Symbol(get(ENV, "PDESTUDIO_TEST_STATE_FORMAT", "csv"))
+PDEStudio.DEFAULT_STATE_FORMAT[] = TEST_STATE_FORMAT   # (also for the helpers, which don't start with fresh_studio!)
 const DEFAULT_FILE_DIALOG = PDEStudio.FILE_DIALOG[]
 function fresh_studio!(; headless::Bool = true)
     headless && studio_headless!()               # CairoMakie, figures never shown
@@ -272,9 +276,7 @@ function fresh_studio!(; headless::Bool = true)
     set_compute!(true)                           # (after reset_manager!: no stored runs are open then)
     set_error_field!(false)
     PDEStudio.FILE_DIALOG[] = DEFAULT_FILE_DIALOG
-    # (the format of new state files: the testsets written before TOML expect CSV files and keep testing that path;
-    # the TOML testsets set :toml themselves. PDESTUDIO_TEST_STATE_FORMAT=toml runs them all with the TOML default.)
-    PDEStudio.DEFAULT_STATE_FORMAT[] = Symbol(get(ENV, "PDESTUDIO_TEST_STATE_FORMAT", "csv"))
+    PDEStudio.DEFAULT_STATE_FORMAT[] = TEST_STATE_FORMAT   # (see above)
     return nothing
 end
 
@@ -5518,7 +5520,7 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
             @test ["UI", "export", "animation_FPS", "12"] in manager.preset_file_rows
             click_button!(:editor_back)
         finally
-            PDEStudio.DEFAULT_STATE_FORMAT[] = Symbol(get(ENV, "PDESTUDIO_TEST_STATE_FORMAT", "csv"))
+            PDEStudio.DEFAULT_STATE_FORMAT[] = TEST_STATE_FORMAT
             PDEStudio.FILE_DIALOG[] = DEFAULT_FILE_DIALOG
             reset_plotter!(); reset_manager!()
         end
