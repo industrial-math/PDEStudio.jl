@@ -27,6 +27,7 @@ const _MAX_ERRORS = 20                                    # (problems listed by 
 const _PAGE_PT_LIMITS = (1.0, 14400.0)                    # (a page side in pt: at least 1 pt, at most 200 inch (PDF))
 const _PNG_PX_MAX = 32767                                 # (a PNG side in pixels (Cairo's image surfaces))
 const _DPI_LIMITS = (10.0, 10000.0)
+const _MIN_PAGE_SCALE = 1e-3                              # (a page scale below this leaves no room for the panels)
 
 struct _FigurePanel
     id::String
@@ -384,13 +385,16 @@ end
 struct _WarnCollector <: Base.CoreLogging.AbstractLogger
     inner::Base.CoreLogging.AbstractLogger
     warnings::Vector{String}
+    errors::Vector{String}                 # (the records of level Error: a panel during which one is logged fails)
 end
+_WarnCollector(inner) = _WarnCollector(inner, String[], String[])
 Base.CoreLogging.min_enabled_level(l::_WarnCollector) =
     min(Base.CoreLogging.Warn, Base.CoreLogging.min_enabled_level(l.inner))
 Base.CoreLogging.shouldlog(l::_WarnCollector, args...) = true
 Base.CoreLogging.catch_exceptions(l::_WarnCollector) = Base.CoreLogging.catch_exceptions(l.inner)
 function Base.CoreLogging.handle_message(l::_WarnCollector, level, message, _module, group, id, file, line; kwargs...)
     level >= Base.CoreLogging.Warn && push!(l.warnings, _short(string(message), 300))
+    level >= Base.CoreLogging.Error && push!(l.errors, _short(string(message), 300))
     if level >= Base.CoreLogging.min_enabled_level(l.inner) && Base.CoreLogging.shouldlog(l.inner, level, _module, group, id)
         Base.CoreLogging.handle_message(l.inner, level, message, _module, group, id, file, line; kwargs...)
     end
@@ -409,6 +413,12 @@ function _panel_repair_hint(msg::AbstractString, store::AbstractString)
                "and export it again"
     occursin("nothing is plotted", msg) &&
         return "open the CSV in the studio, check that it shows plots and export it again"
+    occursin("not offered by the data", msg) &&
+        return "render in a session in which the data offers the choice (the statistic registered, the reference " *
+               "resolvable), or open the CSV in the studio, choose what the data offers and export it again"
+    occursin("errors were logged", msg) &&
+        return "open the CSV in the studio to see the error (legend, colourbar, statistic or run), fix it there and " *
+               "export it again"
     return "open the CSV in the studio (Load) to see the problem, fix it there and export it again"
 end
 
@@ -427,13 +437,71 @@ function _panel_blueprint(csv::AbstractString)
     return out
 end
 
-# The run files the bound configuration resolved in the store (names and sizes)
+# The run files the bound configuration resolved in the store (names and sizes): the stored runs it opened, or the
+# files of its last run (its summary; another dry run only with a PDEStudioCore whose summary lists no files). Fails
+# closed: a file that is gone now, or a list that can't be made, is an error (never a run left out of the report).
 function _panel_run_files(store::AbstractString)
-    names = isempty(manager.opened_files) ? first(_run_files(manager.active_config)) :
-            String[basename(f) for f in manager.opened_files]
+    names = if !isempty(manager.opened_files)
+        String[basename(f) for f in manager.opened_files]
+    elseif !isnothing(manager.run_file_list)
+        String[basename(f) for f in manager.run_file_list]
+    else
+        found, why = _run_files(manager.active_config)
+        isnothing(why) || error("panel not drawn: its run files can't be listed ($why)")
+        found
+    end
     data = joinpath(store, "data")
-    return [Dict{String, Any}("name" => n, "bytes" => (isfile(joinpath(data, n)) ? filesize(joinpath(data, n)) : -1))
-            for n in names]
+    gone = filter(n -> !isfile(joinpath(data, n)), names)
+    isempty(gone) ||
+        error("panel not drawn: $(length(gone)) of its run files are gone from $data after it was drawn: " *
+              _short(join(gone, ", "), 200))
+    return [Dict{String, Any}("name" => n, "bytes" => filesize(joinpath(data, n))) for n in names]
+end
+
+# The session settings a render may change (a panel's CSV, its blueprint or the studio's own load of it), taken at
+# its start: the window's mode, dimensions and parameter sliders (kept by `reset_manager!`, set by a CSV), and
+# PDEStudioCore's and PDEStudio's process settings (target module, statistic registry, conversion cache, the error
+# field, computing, the blueprints confirmed in this session)
+function _session_settings()
+    reg = PDEStudioCore.get_stat_registry()
+    return (mode = manager.mode[], dims = manager.allowed_dims, max_params = manager.max_params,
+            target = get_target_module(), registry = reg, registry_entries = copy(reg),
+            cache = _conversion_cache_on(), error_field = _ERROR_FIELD[], compute = _compute_setting(),
+            confirmed = copy(_CONFIRMED_CODE))
+end
+
+# The window's settings back (mode, dimensions, parameter sliders): with the studio closed, before a panel's studio
+# is opened (each panel starts from the caller's settings) and at the end
+function _restore_window_settings!(st)
+    manager.is_open && reset_plotter!()
+    manager.mode[] === st.mode || set_mode!(st.mode)
+    manager.allowed_dims = st.dims
+    manager.max_params = st.max_params
+    return nothing
+end
+
+# The process settings back, each one also when restoring another fails (the first error is thrown afterwards)
+function _restore_process_settings!(st)
+    err = nothing
+    steps = (() -> get_target_module() === st.target || set_target_module!(st.target),
+             () -> begin
+                 isdefined(PDEStudioCore, :_ACTIVE_STAT_REGISTRY) && PDEStudioCore._ACTIVE_STAT_REGISTRY[] !== st.registry &&
+                     (PDEStudioCore._ACTIVE_STAT_REGISTRY[] = st.registry)
+                 reg = PDEStudioCore.get_stat_registry()
+                 reg == st.registry_entries || (empty!(reg); merge!(reg, st.registry_entries))
+             end,
+             () -> _conversion_cache_on() == st.cache || enable_cache!(st.cache),
+             () -> (_ERROR_FIELD[] = st.error_field),
+             () -> _CONFIRMED_CODE == st.confirmed || (empty!(_CONFIRMED_CODE); union!(_CONFIRMED_CODE, st.confirmed)))
+    for step in steps
+        try
+            step()
+        catch e
+            isnothing(err) && (err = e)
+        end
+    end
+    isnothing(err) || throw(err)
+    return nothing
 end
 
 # The versions of the loaded modules (what drew the figure; not the environment's manifest)
@@ -478,10 +546,18 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   process). The active Makie backend is restored.
 - Read-only: computing and PDEStudioCore's conversion cache are off, nothing is written into the store
   `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path).
+- A panel shows what its CSV chose, or fails: a field or other menu choice the data doesn't offer, a run that is
+  missing or can't be read (also one of the stored runs it opened), a plot with only axes, or an error logged while
+  it is drawn is an error (the studio would fall back or leave it out). A CSV showing `:reference_error` gets
+  `set_error_field!` for its own load.
+- Settings: each panel starts from the caller's window settings (mode, dimensions, parameter sliders); the target
+  module, statistic registry, conversion cache, error field, computing and confirmed blueprints are put back after
+  every panel and at the end, also after an error or an interrupt (which is rethrown).
 - Page width exact: one uniform scale for the whole page (Makie's unit is 1/96 inch); each panel keeps its own
   axis size and fonts. The PNG is the page width at the manifest's `dpi` rounded to whole pixels, the PDF page is
   rounded to whole points (both are in the report). Below the manifest's `min_scale` the render fails ("page scale X
-  is below min_scale Y"); without that key a scale below 0.5 is warned about.
+  is below min_scale Y"); without that key a scale below 0.5 is warned about. Margins, gaps or tags that leave no
+  room for the panels are an error.
 - Tags are drawn at the outer top-left corner of their cell, over the y labels and beside the title, never on them.
 - Shared guides (`[[guide]]`, optional): one legend or colourbar for several panels, a copy of the first member's,
   at an edge of the page or in a cell; the members' own are hidden, their space kept (each panel laid out as
@@ -499,7 +575,8 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   and after drawing; a file that changed during the render fails it.
 - `verify = report` (a report's path, or `true` for `<out>.render.toml`; implies `digests = true`): first checks the
   inputs against that earlier report as [`verify_figure`](@ref) does, and fails before drawing if anything differs,
-  listing the files with their expected and observed digests (and again after drawing). Accept intended edits by
+  listing the files with their expected and observed digests (and again after drawing, when the input files used
+  must also be exactly those the report lists). Accept intended edits by
   rendering with `digests = true` and without `verify`: the new report replaces the old one only once the render
   succeeded.
 
@@ -551,6 +628,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
 
     backend = Makie.current_backend()
     old_store = get_save_path()
+    session = _session_settings()
     report_panels = Dict{String, Any}[]
     fig = nothing
     local s, W
@@ -581,23 +659,35 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                               color = spec.tag_color)
                 push!(tags, label)
             end
-            collector = _WarnCollector(Base.CoreLogging.current_logger(), String[])
+            collector = _WarnCollector(Base.CoreLogging.current_logger())
             _forget_font_files!()   # (a font file is read again for each panel: the one drawn is the one fingerprinted)
-            axes = try
-                Base.CoreLogging.with_logger(collector) do
-                    reset_manager!()
-                    launch_plotter()
-                    _render_panel_csv!(fig, target, p.csv)
+            # each panel starts from the caller's settings and gives back what its CSV or code changed (also after an
+            # error or an interrupt): the next panel, and the caller, never see them
+            axes, run_files, style = try
+                try
+                    _restore_window_settings!(session)
+                    _use_store!(store)
+                    Base.CoreLogging.with_logger(collector) do
+                        reset_manager!()
+                        launch_plotter()
+                        drawn_axes = _render_panel_csv!(fig, target, p.csv)
+                        (drawn_axes, _panel_run_files(store), string(manager.widgets[:plot_style].selection[]))
+                    end
+                finally
+                    _restore_process_settings!(session)
                 end
             catch e
                 e isa InterruptException && rethrow()
                 throw(_panel_error(spec, p, _short(sprint(showerror, e), 400), store))
             end
+            isempty(collector.errors) ||
+                throw(_panel_error(spec, p, "errors were logged while it was drawn: " *
+                                            _short(join(unique(collector.errors), "; "), 400), store))
             any(g -> p.id in g.members, spec.guides) && (guide_info[p.id] = _panel_guides(target))
             entry = Dict{String, Any}("id" => p.id, "csv" => p.csv, "csv_in_manifest" => p.given,
                                       "row" => p.row, "col" => p.col, "rowspan" => p.rowspan, "colspan" => p.colspan,
-                                      "tag" => p.tag, "style" => string(manager.widgets[:plot_style].selection[]),
-                                      "axes" => length(axes), "run_files" => _panel_run_files(store),
+                                      "tag" => p.tag, "style" => style,
+                                      "axes" => length(axes), "run_files" => run_files,
                                       "font_files" => _panel_font_files(), "warnings" => unique(collector.warnings))
             push!(drawn, (axes, label))
             bp = _panel_blueprint(p.csv)
@@ -613,18 +703,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         # one uniform scale s (panel units per page unit) so that the page is `width` wide: the gaps, margins and
         # tags are page lengths, so the layout's width depends on s; a fixed point, reached in a few steps
         Wp = spec.width * _LENGTH_UNITS[spec.unit]          # (the page width in units of 1/96 inch)
-        s = 1.0
-        W = _layout_page!(fig, spec, tags, s)
-        for _ in 1:50
-            s_new = Wp / W
-            abs(s_new - s) <= 1e-12 * s && break
-            s = s_new
-            W = _layout_page!(fig, spec, tags, s)
-        end
-        s = Wp / W
-        (W > 0 && isfinite(s) && s > 0) ||
-            error("figure $(basename(spec.path)): the page width $(spec.width) $(spec.unit) leaves no room for " *
-                  "the panels after the gaps and margins")
+        s, W = _page_scale!(fig, spec, tags, Wp)
         H = Float64(size(fig.scene)[2])
         _check_page_size(spec, fmts, W * s * 0.75, H * s * 0.75)
         # where each panel landed: the plot area of its first axis, in units of the page figure (from the bottom left)
@@ -713,16 +792,84 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         _publish!(files, targets, stage)
         return targets
     finally
-        rm(stage; recursive = true, force = true)
+        # the caller's settings first (each step also when one before it fails), the temporary folder last: the
+        # store before `reset_manager!`, which reads the presets of the store it finds
         try
-            manager.is_open && reset_plotter!()
-            reset_manager!()
-        catch e
-            @debug "render_figure: could not close its studio" exception = e
+            try
+                manager.is_open && reset_plotter!()
+            finally
+                try
+                    _use_store!(old_store)
+                    _restore_window_settings!(session)
+                finally
+                    try
+                        _restore_process_settings!(session)
+                    finally
+                        try
+                            reset_manager!()
+                            _set_compute_setting!(session.compute)
+                        finally
+                            backend === nothing || backend === CairoMakie || backend.activate!()
+                        end
+                    end
+                end
+            end
+        finally
+            try
+                rm(stage; recursive = true, force = true)
+            catch e
+                e isa InterruptException && rethrow()
+                @warn "render_figure: could not remove its temporary folder $stage" exception = e
+            end
         end
-        _use_store!(old_store)
-        backend === nothing || backend === CairoMakie || backend.activate!()
     end
+end
+
+# The uniform page scale s (panel units per page unit) for which the page is `Wp` units wide, and the layout's width
+# in units: the gaps, margins and tags are page lengths, so the layout's width depends on s; a fixed point, reached in
+# a few steps. A page on which they leave no room for the panels (s would go to 0) is an error, as is one whose layout
+# doesn't settle; nothing is written then.
+function _page_scale!(fig, spec, tags, Wp)
+    name = basename(spec.path)
+    u = _LENGTH_UNITS[spec.unit]
+    ncols = size(fig.layout)[2]
+    fixed = (spec.margin[1] + spec.margin[2] + spec.colgap * (ncols - 1)) * u   # (page lengths across the page)
+    fixed < Wp ||
+        error("figure $name: the page width $(spec.width) $(spec.unit) leaves no room for the panels: the left and " *
+              "right margins ($(spec.margin[1]) + $(spec.margin[2])) and the gaps between the $ncols columns " *
+              "($(spec.colgap) each) take $(round(fixed / u; sigdigits = 4)) $(spec.unit)\n  repair: raise `width`, or " *
+              "lower `margin` or `colgap` in the manifest")
+    noroom() = error("figure $name: the page width $(spec.width) $(spec.unit) leaves no room for the panels after " *
+                     "the gaps, margins and tags (the page scale would go to 0)\n  repair: raise `width`, or lower " *
+                     "`margin`, `colgap`, `tag_fontsize` or shorten the tags")
+    s = 1.0
+    W = _layout_page!(fig, spec, tags, s)
+    converged = false
+    for _ in 1:100
+        s_new = Wp / W
+        (isfinite(s_new) && s_new >= _MIN_PAGE_SCALE) || noroom()
+        if abs(s_new - s) <= 1e-9 * s
+            converged = true
+            break
+        end
+        s = s_new
+        W = try
+            _layout_page!(fig, spec, tags, s)
+        catch e
+            e isa InterruptException && rethrow()
+            e isa InexactError || e isa OverflowError || rethrow()
+            noroom()
+        end
+    end
+    # (a layout of Float32 lengths may stop a hair short of 1e-9: accepted when the page is the requested width to a
+    # millionth)
+    converged || abs(Wp / W - s) <= 1e-6 * s ||
+        error("figure $name: the page layout doesn't settle on the width $(spec.width) $(spec.unit) (page scale " *
+              "$(round(s; sigdigits = 4)) → $(round(Wp / W; sigdigits = 4)))\n  repair: raise `width`, or lower " *
+              "`margin`, `colgap`, `tag_fontsize` or shorten the tags")
+    s = Wp / W
+    (W > 0 && isfinite(s) && s >= _MIN_PAGE_SCALE) || noroom()
+    return s, W
 end
 
 # Points the save path at `store` without creating folders in it (PDEStudioCore's `set_save_path!` creates `data/`

@@ -136,6 +136,21 @@ function _check_unchanged(spec, track::_FileTrack, cache, changed_while, baselin
               join(lines, "\n  - ") * "\n  repair: render again when nothing writes into the figure's folder or the " *
               "store (a solver, a sync, an export), or render a copy of them")
     if !isnothing(baseline)   # (the same report, read once before drawing)
+        # the files this render used are the report's (a run file the report lists and the render didn't resolve, or
+        # one it resolved and the report doesn't list, is a different figure even if every listed file is unchanged)
+        key(role, path) = role == "manifest" ? ("manifest", "") : (role, role == "font" ? path : normpath(path))
+        was = Set(key(f["role"], f["path"]) for f in baseline.entries)
+        now = Set(key(x.role, x.path) for x in track.order)
+        if was != now
+            fmt(set) = join(sort!(["$(k[1]) $(k[2])" for k in set]), ", ")
+            msg = String[]
+            isempty(setdiff(now, was)) || push!(msg, "used now, not in the report: " * _short(fmt(setdiff(now, was)), 300))
+            isempty(setdiff(was, now)) || push!(msg, "in the report, not used now: " * _short(fmt(setdiff(was, now)), 300))
+            error("figure $(basename(spec.path)): the render's input files are not those of the report " *
+                  "$(basename(baseline.file)) (nothing was written):\n  - " * join(msg, "\n  - ") * "\n  repair: " *
+                  "check the store and the panels' runs; to accept the new inputs render with `digests = true` " *
+                  "without `verify`")
+        end
         v = _verify(spec.path, baseline, store, f -> haskey(after, f) ? after[f] : _fingerprint(f), spec.bytes)
         v.ok || error(_verification_text(v; rendering = true))
     end

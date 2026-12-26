@@ -880,6 +880,7 @@ function setup_plot_window!(master_fig::Figure, plot_layout::GridLayout)
             try
                 _handle_layout_trigger!(rebuild_plot_layout!)
             catch e
+                e isa InterruptException && rethrow()   # (an interrupt is no drawing failure: it stops the caller)
                 # (like the plot step: e.g. a configuration PDEStudioCore refuses; the studio stays usable)
                 @error "Rebuilding the layout failed." exception = (e, catch_backtrace())
                 manager.render_failures += 1
@@ -948,6 +949,7 @@ function setup_render_lift!(master_fig::Figure, plot_layout::GridLayout, ::Val{T
             try
                 success = _handle_plot_trigger!(Val(T), plot_layout, axes, num_plots, compare_labels, x_sel, y_sel, z_sel, u_sel, c_sel, selector_obs, _build_param_indices, _mutate_compare_vals)
             catch e
+                e isa InterruptException && rethrow()   # (an interrupt is no drawing failure: it stops the caller)
                 # Keep the studio usable: the user can change the style or option that failed and update again.
                 @error "Updating the plot failed; the current plot style or options could not be drawn for this data. " *
                        "Change them (e.g. the plot style, colours or levels) and click 'Update Plot' again." exception = (e, catch_backtrace())
@@ -1008,6 +1010,7 @@ function setup_render_lift!(master_fig::Figure, plot_layout::GridLayout, ::Val{T
             try
                 success = _handle_data_trigger!(Val(T), axes, num_plots, compare_labels, x_sel, y_sel, z_sel, u_sel, c_sel, selector_obs, _build_param_indices, _mutate_compare_vals)
             catch e
+                e isa InterruptException && rethrow()   # (an interrupt is no drawing failure: it stops the caller)
                 @error "Updating the plot data failed." exception = (e, catch_backtrace())
                 manager.render_failures += 1
                 _status!("Updating the data failed: $(_short(rstrip(first(split(sprint(showerror, e), '\n')), '.'), 90))", :error)
@@ -1024,6 +1027,7 @@ function setup_render_lift!(master_fig::Figure, plot_layout::GridLayout, ::Val{T
             try
                 _handle_ui_trigger!(Val(T), master_fig, plot_layout, axes, has_colorbar, u_sel)
             catch e
+                e isa InterruptException && rethrow()   # (an interrupt is no drawing failure: it stops the caller)
                 # (like the plot step: an exception must not escape into the click handler or the renderloop)
                 @error "Updating the plot style failed; change the options that can't be drawn (e.g. colours, colour " *
                        "range, levels) and click 'Update Plot' again." exception = (e, catch_backtrace())

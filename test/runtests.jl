@@ -8125,6 +8125,250 @@ ingroup("agent") && @testset "Figure hardening 1: publish safety and verificatio
     fresh_studio!()
 end
 
+ingroup("agent") && @testset "Figure hardening 2: correctness gates and state isolation (headless)" begin
+    # Fixes of the figure bug hunt (plans/2026-12-26-bughunt-A.md, -B.md; task T42): a panel shows the field its CSV
+    # chose or fails, stored runs and run files are all there or the panel fails, a verified render uses the report's
+    # inputs, a panel showing only axes (or logging an error) fails, a page without room for its panels fails, and a
+    # render gives the caller's settings back (also after a failing or interrupted panel). Expected values are written
+    # out here or come from the fixtures (the CSV text, the files in the store), not from the code under test.
+    P = PDEStudio
+    here = @__MODULE__
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+    function manifest(name, csv; figure = "width = 17")
+        file = joinpath(paper, "f_" * name * ".figure.toml")   # (f_: not the stem of an exported panel's PNG)
+        write(file, "[figure]\nversion = 1\n$figure\n\n[[panel]]\nid = \"a\"\ncsv = \"$csv\"\nrow = 1\ncol = 1\n")
+        return file
+    end
+    edit_csv(from, to, pair) = (write(joinpath(paper, to), replace(read(joinpath(paper, from), String), pair)); to)
+    datafiles() = Set(readdir(joinpath(store, "data")))
+    written(name) = filter(isfile, [joinpath(paper, "f_" * name * x) for x in (".png", ".pdf", ".render.toml")])
+    stages() = filter(startswith(".render_figure_"), readdir(paper))
+
+    # --- fixtures: panels exported by the studio ---
+    before = datafiles()
+    launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+    heat_runs = sort!(collect(setdiff(datafiles(), before)))
+    @test length(heat_runs) == 12   # (test_heat_1d: 12 runs)
+    studio_export(joinpath(paper, "lines"); formats = [:png])
+    studio_option!(:y_axis_1d, :transform, :relative_change)   # (the heat curves start at 0: u / u₀ − 1 is all NaN)
+    studio_export(joinpath(paper, "nan"); formats = [:png])
+    studio_option!(:y_axis_1d, :transform, :none)
+    set_error_field!(true)
+    adv = test_advection_1d(); adv.shared[:N] = 24
+    launch_plotter(adv; style = :lines); studio_press!(:run)
+    studio_set!(:u_axis => :reference_error)
+    studio_export(joinpath(paper, "err"); formats = [:png])
+    set_error_field!(false)
+    stored_runs = String[]
+    if P._HAS_CONFIG_FROM_FILES
+        s = run_all_simulations(adv)
+        stored_runs = String[f for f in s.files if f !== nothing][1:2]
+        launch_plotter(stored_runs; labels = ["a", "b"], style = :lines)
+        studio_export(joinpath(paper, "stored"); formats = [:png])
+    end
+    reset_plotter!(); reset_manager!(); set_compute!(true)
+    @test "Scene,Plot,u_axis,:reference_error" in readlines(joinpath(paper, "err.csv"))
+
+    # 1. The field the CSV chose: u − u_ref is drawn although the session's error field is off (the renderer turns it
+    #    on for the panel and off again); a choice the data doesn't offer fails instead of drawing another field
+    shown = Ref{Any}(nothing)
+    P._FIGURE_PANEL_HOOK[] = id -> (shown[] = P.manager.widgets[:u_axis].selection[])
+    try
+        @test !P._ERROR_FIELD[]
+        render_figure(manifest("err", "err.csv"); formats = [:png])
+        @test shown[] === :reference_error && !P._ERROR_FIELD[]
+        render_figure(manifest("sol", edit_csv("err.csv", "sol.csv", "u_axis,:reference_error" => "u_axis,:Solution"));
+                      formats = [:png])
+        @test shown[] === :Solution
+    finally
+        P._FIGURE_PANEL_HOOK[] = nothing
+    end
+    @test read(joinpath(paper, "f_err.png")) != read(joinpath(paper, "f_sol.png"))   # (the error is not the solution)
+    err = errtext(() -> render_figure(manifest("miss", edit_csv("lines.csv", "miss.csv",
+                                                                "u_axis,:Solution" => "u_axis,:t42missing")); formats = [:png]))
+    @test occursin("u_axis = :t42missing is not offered by the data", err) && occursin("panel \"a\"", err)
+    @test isempty(written("miss")) && isempty(stages())
+
+    # 2. Runs: a stored run that is gone, or a run file that can't be read, fails the panel (nothing written); with all
+    #    of them back the report lists exactly the runs of the fixture
+    if P._HAS_CONFIG_FROM_FILES
+        sfig = manifest("stored", "stored.csv")
+        mv(stored_runs[2], stored_runs[2] * ".aside")
+        err = errtext(() -> render_figure(sfig; formats = [:png], digests = true))
+        mv(stored_runs[2] * ".aside", stored_runs[2])
+        @test occursin("1 of the 2 stored runs it shows are not in the store", err) && occursin(basename(stored_runs[2]), err)
+        @test isempty(written("stored"))
+        render_figure(sfig; formats = [:png], digests = true)
+        rep = P.TOML.parsefile(joinpath(paper, "f_stored.render.toml"))
+        @test sort!([f["name"] for f in only(rep["panel"])["run_files"]]) == sort!(basename.(stored_runs))
+    else
+        @test_skip "stored runs in a figure (needs PDEStudioCore with config_from_files)"
+    end
+    lfig = manifest("lines", "lines.csv")
+    for victim in (first(heat_runs), last(heat_runs))
+        file = joinpath(store, "data", victim)
+        bytes = read(file)
+        write(file, "broken")
+        err = try
+            errtext(() -> render_figure(lfig; formats = [:png], digests = true))
+        finally
+            write(file, bytes)
+        end
+        @test occursin("1 run(s) of the configuration can't be shown", err) && isempty(written("lines"))
+    end
+    render_figure(lfig; formats = [:png], digests = true)
+    rep = P.TOML.parsefile(joinpath(paper, "f_lines.render.toml"))
+    @test sort!([f["name"] for f in only(rep["panel"])["run_files"]]) == heat_runs
+    @test sort!([f["path"] for f in rep["digests"]["file"] if f["role"] == "run"]) == heat_runs
+
+    # 3. A verified render compares the inputs it used with the report's: a report that lists one more (unchanged) run
+    #    file verifies, but the render doesn't use it and fails before writing
+    rfile = joinpath(paper, "f_lines.render.toml")
+    extra = first(sort!(collect(setdiff(datafiles(), Set(heat_runs)))))   # (a run of the advection configuration)
+    sha = bytes2hex(open(P.SHA.sha256, joinpath(store, "data", extra)))
+    push!(only(rep["panel"])["run_files"], Dict{String, Any}("name" => extra, "sha256" => sha,
+                                                              "bytes" => filesize(joinpath(store, "data", extra))))
+    push!(rep["digests"]["file"], Dict{String, Any}("role" => "run", "base" => "store", "path" => extra, "panels" => ["a"],
+                                                    "sha256" => sha, "bytes" => filesize(joinpath(store, "data", extra))))
+    open(io -> P.TOML.print(io, rep; sorted = true), rfile, "w")
+    @test verify_figure(lfig).ok
+    png_before = read(joinpath(paper, "f_lines.png"))
+    err = errtext(() -> render_figure(lfig; formats = [:png], verify = true))
+    @test occursin("input files are not those of the report", err) && occursin("in the report, not used now: run $extra", err)
+    @test read(joinpath(paper, "f_lines.png")) == png_before && occursin(extra, read(rfile, String))
+
+    # 4. A panel showing only axes (all values NaN after its transform) fails, naming the studio's reason
+    err = errtext(() -> render_figure(manifest("nan", "nan.csv"); formats = [:png, :pdf]))
+    @test occursin("nothing is plotted in plot 1 of 1", err) && occursin("relative change is not defined", err)
+    @test isempty(written("nan"))
+    # (the check per axis: a value that can be drawn in a data plot; reference lines and text don't count)
+    @test P._axis_shows_values(begin
+        f = P.CairoMakie.Figure(); ax = P.CairoMakie.Axis(f[1, 1]); P.CairoMakie.lines!(ax, [1.0, 2.0], [NaN, 1.0]); ax
+    end)
+    @test !P._axis_shows_values(begin
+        f = P.CairoMakie.Figure(); ax = P.CairoMakie.Axis(f[1, 1]); P.CairoMakie.lines!(ax, [1.0, 2.0], [NaN, NaN])
+        P.CairoMakie.hlines!(ax, [0.5]); P.CairoMakie.text!(ax, 1, 1; text = "note"); ax
+    end)
+    @test !P._axis_shows_values(begin
+        f = P.CairoMakie.Figure(); ax = P.CairoMakie.Axis(f[1, 1]); P.CairoMakie.heatmap!(ax, 1:2, 1:2, fill(NaN, 2, 2)); ax
+    end)
+
+    # (an error logged while a panel is drawn, e.g. a legend or colourbar that can't be built, fails the panel: the
+    # collector keeps the records of level Error apart from the warnings)
+    collector = P._WarnCollector(Base.CoreLogging.NullLogger())
+    Base.CoreLogging.with_logger(collector) do
+        @warn "t42 warning"
+        @error "Failed to create legend"
+    end
+    @test collector.errors == ["Failed to create legend"] && collector.warnings == ["t42 warning", "Failed to create legend"]
+    @test occursin("open the CSV in the studio to see the error", P._panel_repair_hint("errors were logged while it was drawn: x", store))
+
+    # 5. A page whose margins (or gaps, or tags) leave no room for the panels fails with a repair hint (no output)
+    for (name, fig, fragment) in (
+            ("margins", "width = 300\nunit = \"pt\"\nmargin = [151, 151, 0, 0]", "margins (151.0 + 151.0)"),
+            ("huge margins", "width = 300\nunit = \"pt\"\nmargin = [1000, 1000, 0, 0]", "take 2000.0 pt"))
+        err = errtext(() -> render_figure(manifest("room", "lines.csv"; figure = fig); formats = [:png]))
+        @test occursin("leaves no room for the panels", err) && occursin(fragment, err) && occursin("repair:", err)
+        @test isempty(written("room"))
+    end
+    tagged = joinpath(paper, "f_tagged.figure.toml")
+    write(tagged, "[figure]\nversion = 1\nwidth = 40\nunit = \"pt\"\ntag_fontsize = 30\n\n[[panel]]\nid = \"a\"\n" *
+                  "csv = \"lines.csv\"\nrow = 1\ncol = 1\ntag = \"$(repeat("W", 40))\"\n")
+    err = errtext(() -> render_figure(tagged; formats = [:png]))
+    @test occursin("leaves no room for the panels", err) && isempty(written("tagged"))
+    # (a page with room is still exactly its width)
+    render_figure(manifest("room", "lines.csv"; figure = "width = 300\nunit = \"pt\"\nmargin = [20, 20, 0, 0]"); formats = [:pdf])
+    @test P.TOML.parsefile(joinpath(paper, "f_room.render.toml"))["page"]["width_pt"] ≈ 300 rtol = 1e-6
+
+    # 6. The caller's settings come back: the window's dimensions, the presets of the caller's store, the target
+    #    module, the statistic registry, the conversion cache, the confirmed blueprints, the error field, computing;
+    #    also after a panel whose code fails or is interrupted (the interrupt reaches the caller)
+    bpdir = mktempdir()
+    write(joinpath(bpdir, "leaky_cfg.jl"), """
+        PDEStudioCore.register_stat!(:t42leak, :all)
+        PDEStudioCore.enable_cache!(true)
+        PDEStudioCore.set_target_module!(PDEStudio)
+        set_error_field!(true)
+        get(ENV, "T42_PANEL", "") == "fail" && error("t42 panel code failed")
+        get(ENV, "T42_PANEL", "") == "interrupt" && throw(InterruptException())
+        c = test_advection_1d(); c.shared[:N] = 20; c
+        """)
+    launch_plotter(test_heat_1d(); style = :lines)
+    set_sim_config!(joinpath(bpdir, "leaky_cfg.jl")); studio_press!(:run)
+    studio_export(joinpath(paper, "leaky"); formats = [:png])
+    reset_plotter!(); fresh_studio!()
+    # (the caller: another store with a look preset of its own, two dimensions, the defaults of the fresh studio)
+    caller = mktempdir(); set_save_path!(caller); save_plot_preset("t42_caller_look"); reset_manager!()
+    mkpath(joinpath(store, "Presets")); cp(joinpath(caller, "Presets"), joinpath(store, "Presets"); force = true)
+    mv(joinpath(store, "Presets", only(filter(contains("t42_caller_look"), readdir(joinpath(store, "Presets"))))),
+       joinpath(store, "Presets", "t42_store_look.csv"))
+    set_allowed_dims!((:x, :t)); reset_manager!()
+    @test haskey(P.manager.presets, :t42_caller_look) && !haskey(P.manager.presets, :t42_store_look)
+    snapshot() = (dims = P.manager.allowed_dims, mode = P.manager.mode[], max_params = P.manager.max_params,
+                  target = PDEStudioCore.get_target_module(), stats = sort!(collect(keys(PDEStudioCore.get_stat_registry()))),
+                  cache = P._conversion_cache_on(), confirmed = copy(P._CONFIRMED_CODE), error_field = P._ERROR_FIELD[],
+                  compute = P._compute_setting(), save_path = get_save_path(),
+                  presets = sort!(collect(keys(P.manager.presets))), open = P.manager.is_open)
+    expected = (dims = (:x, :t), mode = :eulerian, max_params = 2, target = here,
+                stats = sort!(collect(keys(BASE_STAT_REGISTRY))), cache = false, confirmed = Set{String}(),
+                error_field = false, compute = true, save_path = caller, open = false)
+    check(st) = all(getfield(st, k) == getfield(expected, k) for k in keys(expected)) &&
+                :t42_caller_look in st.presets && !(:t42_store_look in st.presets)
+    empty!(P._CONFIRMED_CODE)
+    @test check(snapshot())
+    both = joinpath(paper, "both.figure.toml")   # (the leaky panel, then a plain one: it must not see the leak)
+    write(both, "[figure]\nversion = 1\nwidth = 17\n\n[[panel]]\nid = \"leaky\"\ncsv = \"leaky.csv\"\nrow = 1\ncol = 1\n" *
+                "\n[[panel]]\nid = \"plain\"\ncsv = \"lines.csv\"\nrow = 1\ncol = 2\n")
+    seen = Dict{String, Any}()
+    P._FIGURE_PANEL_HOOK[] = id -> (seen[id] = (target = PDEStudioCore.get_target_module(),
+                                              leak = haskey(PDEStudioCore.get_stat_registry(), :t42leak),
+                                              cache = P._conversion_cache_on(), error_field = P._ERROR_FIELD[],
+                                              dims = P.manager.allowed_dims))
+    try
+        render_figure(both; save_path = store, formats = [:png])
+    finally
+        P._FIGURE_PANEL_HOOK[] = nothing
+    end
+    @test check(snapshot())
+    @test seen["plain"].target === here && !seen["plain"].leak && !seen["plain"].cache && !seen["plain"].error_field
+    @test !seen["leaky"].leak && seen["leaky"].target === here   # (given back right after the panel)
+    for (mode, fragment) in (("fail", "t42 panel code failed"), ("interrupt", nothing))
+        ENV["T42_PANEL"] = mode
+        thrown = try
+            render_figure(both; save_path = store, formats = [:png]); nothing
+        catch e
+            e
+        finally
+            delete!(ENV, "T42_PANEL")
+        end
+        if isnothing(fragment)
+            @test thrown isa InterruptException
+        else
+            @test thrown isa ErrorException && occursin(fragment, sprint(showerror, thrown))
+        end
+        @test check(snapshot()) && isempty(stages())
+    end
+    # (an interrupt inside a drawing step of the studio is no drawing failure: it reaches the caller)
+    launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+    failures = P.manager.render_failures
+    # (the layout step notifies the data inside its error handler: a listener there is interrupted)
+    stop = on(_ -> throw(InterruptException()), P.manager.plot_data)
+    thrown = try
+        studio_press!(:apply_layout); nothing
+    catch e
+        e
+    finally
+        off(stop)
+    end
+    @test thrown isa InterruptException && P.manager.render_failures == failures
+    reset_plotter!()
+    fresh_studio!()
+end
+
 ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin
     fresh_studio!()
     # an export of a configuration with its own sources: loading it binds its blueprint

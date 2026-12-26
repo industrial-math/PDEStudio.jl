@@ -3057,8 +3057,9 @@ and data, and later changes of the studio (another configuration, another panel)
 
 Afterwards (also after an error) the window's listeners, plots and camera are back as they were; after an error,
 `target` is emptied. Refused (an error, nothing drawn): a plot style not in `_PANEL_STYLES`, stored runs that can't be
-shown, runs missing from the store (computing off), a pending Run Simulation, Apply Layout or Update Plot, nothing
-plotted, an invalid `axis_size` (as the export setting, `[]` for the window's size).
+shown, runs missing from the store (computing off), runs whose files can't be read (failed tasks of the last run), a
+pending Run Simulation, Apply Layout, Update Plot, window rebuild or dimension change, nothing plotted, a plot that
+shows no finite value (only axes), an invalid `axis_size` (as the export setting, `[]` for the window's size).
 """
 function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager.ui[:export], :axis_size, Any[]))
     master_fig = _studio_window()
@@ -3072,7 +3073,13 @@ function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager
     isempty(manager.missing_runs) ||
         throw(ErrorException("panel not drawn: $(length(manager.missing_runs)) run(s) of the configuration are not " *
                              "in the store ($(get_save_path())); computing is off for panels"))
+    isempty(manager.failed_runs) ||
+        throw(ErrorException("panel not drawn: $(length(manager.failed_runs)) run(s) of the configuration can't be " *
+                             "shown (their files in the store can't be read): " *
+                             _short(join(("$(_run_label(first(f))): $(last(f))" for f in manager.failed_runs), "; "), 300)))
     pending = [k for k in (:Simulation, :Layout, :Plot) if manager.flags[k][]]
+    isnothing(manager.csv_cache) || push!(pending, :Rebuild)       # (a loaded CSV waiting for the window it needs)
+    isnothing(manager.pending_domain) || push!(pending, :Dimensions)   # (data with axes the window doesn't have)
     isempty(pending) ||
         throw(ErrorException("panel not drawn: changes are pending ($(join(pending, ", "))); apply them first"))
     (isempty(manager.plot_data[]) || isempty(_plot_axes_of(plot_layout))) &&
@@ -3081,15 +3088,22 @@ function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager
     isnothing(reason) || throw(ArgumentError("axis_size = $(repr(axis_size)) is not a valid $reason"))
 
     _stop_animation!()
-    was_locked = _hold_camera!(plot_layout)
+    was_locked = manager.camera_locked[]   # (held inside the `try`: an interrupt while holding it still gives it back)
     obs = nothing
     failures = manager.render_failures
     try
+        _hold_camera!(plot_layout)
         _shut_down_window_plots!()
         manager.export_axis_px = _export_axis_px(axis_size)
         obs, axes = _draw_static_panel!(fig, target, plot_layout)
         manager.render_failures == failures ||
             error("the plots could not be drawn for the panel (" * _short(_status_text(), 120) * ")")
+        # (every plot of the panel shows values: not only axes, e.g. a transform whose values are all NaN, a missing
+        # axis selection or a comparison subplot without a method that can be drawn)
+        empty_axes = findall(ax -> !_axis_shows_values(ax), axes)
+        isempty(empty_axes) ||
+            error("panel not drawn: nothing is plotted in plot $(join(empty_axes, ", ")) of $(length(axes)) (only axes: " *
+                  "no value that can be drawn; the studio says: " * _short(_status_text(), 200) * ")")
         # (the next plot step deletes the legends of categories it finds here: these belong to the panel now)
         empty!(manager.category_legends)
         return axes
@@ -3103,6 +3117,34 @@ function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager
         _release_static_panel!(obs)
         _restore_window_plots!(master_fig, was_locked)
     end
+end
+
+# The plot types that show data (a panel's axis must have one with a finite value; text, reference lines and markers
+# of the look don't count)
+const _DATA_PLOT_TYPES = (:lines, :scatter, :scatterlines, :heatmap, :surface, :image, :contour, :contourf, :contour3d,
+                          :mesh, :meshscatter, :band, :stairs, :barplot, :volume)
+
+# Whether a drawn axis shows at least one value that can be drawn (a finite point or cell of a data plot)
+function _axis_shows_values(ax)
+    plots = Any[]
+    stack = Any[ax.scene.plots...]
+    while !isempty(stack)
+        p = pop!(stack)
+        Makie.plotkey(p) in _DATA_PLOT_TYPES ? push!(plots, p) : append!(stack, p.plots)
+    end
+    return any(_plot_shows_values, plots)
+end
+function _plot_shows_values(p)
+    v = try
+        last(p.converted[])   # (the values: the points of a line, the matrix of a heatmap or surface)
+    catch e
+        e isa InterruptException && rethrow()
+        return true   # (a plot whose values can't be read here: not counted as empty)
+    end
+    v isa AbstractArray || return true
+    isempty(v) && return false
+    eltype(v) <: Real && return any(isfinite, v)
+    return any(x -> x isa Union{Real, Makie.VecTypes} ? all(isfinite, x) : true, v)
 end
 
 # The setting of computing the user has: while stored runs are shown, what the next configuration gets
@@ -3131,6 +3173,10 @@ Loads the state CSV `csv` into the open studio as *Load* and *Run Simulation* do
 computing is off (missing runs are an error, nothing is computed or written) and PDEStudioCore's conversion cache is
 off (no conversion is appended to a run file); then draws it with `_render_panel!`. Both settings are back as
 they were afterwards, also after an error. The studio then shows the CSV's configuration. Private (phase 1).
+
+Fails instead of drawing something else than the CSV: a stored run the CSV opened that isn't in the store, or a
+choice of the CSV in the data menus (`_PANEL_SELECTIONS`) the data doesn't offer (`_check_panel_selections`). A CSV
+showing `:reference_error` gets the session's error field (`set_error_field!`) for its load, which is put back.
 """
 function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString; kwargs...)
     _studio_window()
@@ -3142,17 +3188,74 @@ function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString
     (haskey(parsed, "Simulation") || !isnothing(_csv_opened_runs(parsed))) ||
         throw(ArgumentError("$(basename(file)) holds no configuration (no `Simulation` rows, no stored runs): " *
                             "a panel is a state CSV the studio exported"))
-    compute, conv = _compute_setting(), _conversion_cache_on()
+    requested = _panel_selections(parsed)
+    opened = _csv_opened_runs(parsed)
+    compute, conv, errfield = _compute_setting(), _conversion_cache_on(), _ERROR_FIELD[]
     try
         _set_compute_setting!(false)
         conv && enable_cache!(false)
+        # (the field u − u_ref exists only with the session setting `set_error_field!`, which the state doesn't hold:
+        # a CSV that shows it gets it for this panel)
+        any(==("reference_error"), values(requested)) && (_ERROR_FIELD[] = true)
         set_sim_config!(file)
         studio_press!(:run)
+        # (a CSV that needs another window, or data with axes the window doesn't have: Run Simulation once more, as in
+        # the studio)
+        (isnothing(manager.csv_cache) && isnothing(manager.pending_domain)) || studio_press!(:run)
+        if !isnothing(opened)   # (stored runs: all of them, none left out)
+            gone = setdiff(opened.files, String[basename(f) for f in manager.opened_files])
+            isempty(gone) ||
+                throw(ErrorException("panel not drawn: $(length(gone)) of the $(length(opened.files)) stored runs it " *
+                                     "shows are not in the store ($(joinpath(get_save_path(), "data"))) and can't be " *
+                                     "shown: " * _short(join(gone, ", "), 200)))
+        end
+        _check_panel_selections(requested)
         return _render_panel!(fig, target; kwargs...)
     finally
-        conv && enable_cache!(true)
+        _ERROR_FIELD[] = errfield
+        _conversion_cache_on() == conv || enable_cache!(conv)   # (also when the panel's code switched it)
         _set_compute_setting!(compute)
     end
+end
+
+# The menus whose choice decides what a panel shows (the data menus without the animation target), with the scope of
+# their rows in a state CSV
+const _PANEL_SELECTIONS = (:x_axis => "Plot", :y_axis => "Plot", :z_axis => "Plot", :u_axis => "Plot",
+                           :component => "Plot", :compare_target => "Layout", :line_target => "Layout")
+
+# The choices a state CSV makes in those menus (key => the value as text, without a leading `:`)
+function _panel_selections(parsed::Dict)
+    scene = get(parsed, "Scene", Dict())
+    out = Dict{Symbol, String}()
+    for (k, scope) in _PANEL_SELECTIONS
+        v = get(get(scene, scope, Dict()), string(k), nothing)
+        isnothing(v) && k === :component && (v = get(get(scene, "Exploration", Dict()), "component", nothing))
+        isnothing(v) || (out[k] = lstrip(string(v), ':'))
+    end
+    return out
+end
+
+# The panel shows what its CSV chose: a choice the data doesn't offer (a statistic that isn't registered, the field
+# u − u_ref of a configuration without a reference, a comparison field that is gone) would be replaced by another
+# entry of the menu, and the panel would show something else under the CSV's name. An error naming the choices.
+function _check_panel_selections(requested::Dict{Symbol, String})
+    bad = String[]
+    for (k, _) in _PANEL_SELECTIONS
+        haskey(requested, k) && haskey(manager.widgets, k) || continue
+        w = manager.widgets[k]
+        hasproperty(w, :options) && hasproperty(w, :selection) || continue
+        opts = w.options[]
+        sel = lstrip(string(w.selection[]), ':')
+        want = requested[k]
+        sel == want && continue
+        offered = [lstrip(string(o isa Tuple ? o[2] : o), ':') for o in opts]
+        push!(bad, "$k = :$want is not offered by the data (it offers $(_short(join(offered, ", "), 120)); the studio " *
+                   "would show :$sel)")
+    end
+    isempty(bad) && return nothing
+    throw(ErrorException("panel not drawn: its CSV chooses what the data doesn't offer: " * join(bad, "; ") *
+                         ". A statistic must be registered (`register_stat!`, e.g. by the CSV's blueprint) and the " *
+                         "field :reference_error needs the configuration's reference"))
 end
 
 """
