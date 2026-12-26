@@ -9326,4 +9326,272 @@ ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence,
     fresh_studio!()
 end
 
+# The TOML codec value by value (plan 2026-12-26 §4/§5 W1): every type the studio writes reads back with its type, as
+# from the CSV of the same rows. `@test_broken` marks what the codec rewrite (W2) changes: native values with a
+# `[types]` table instead of the tagged forms, typed literals and Float32 literals; the cases it fixes.
+ingroup("agent") && @testset "TOML values: every type, typed table (headless)" begin
+    fresh_studio!()
+    P = PDEStudio
+    tmp = mktempdir()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    # the same value and type (`isequal(1, 1.0)` is true; the literal names the types, also of the elements)
+    same(a, b) = typeof(a) === typeof(b) && param_literal(a) == param_literal(b)
+    function same_parsed(a, b)
+        keys(a) == keys(b) || return false
+        for (c, scopes) in a, (s, ps) in scopes
+            keys(ps) == keys(b[c][s]) || return false
+            all(p -> same(ps[p], b[c][s][p]), keys(ps)) || return false
+        end
+        return true
+    end
+    diff_parsed(a, b) = [(c, s, p, ps[p], get(get(get(b, c, Dict()), s, Dict()), p, :absent))
+                         for (c, scopes) in a for (s, ps) in scopes for p in keys(ps)
+                         if !same(ps[p], get(get(get(b, c, Dict()), s, Dict()), p, :absent))]
+    # a table the codec wrote for a value TOML can't hold
+    isliteral(x) = x isa AbstractDict && length(x) == 1 && only(keys(x)) == "julia"
+    istag(x) = x isa AbstractDict && length(x) == 1 && only(keys(x)) in ("symbol", "tuple")
+    anytag(x) = istag(x) || (x isa AbstractDict && any(anytag, values(x))) || (x isa AbstractVector && any(anytag, x))
+    typetable(toml, cat, scope) = get(get(get(toml, "types", Dict()), cat, Dict()), scope, Dict{String, Any}())
+    meta = "[meta]\nformat = \"pdestudio-state\"\nversion = 1\n"
+    # the rows of parameter values as the studio writes them (objects as `Object` rows) in a TOML and a CSV
+    category(v) = P._csv_object(v) ? "Object" : "Simulation"
+    function write_both(name, rows_of)
+        rows = P._CSVRows()
+        rows_of(rows)
+        t, c = joinpath(tmp, name * ".toml"), joinpath(tmp, name * ".csv")
+        P._write_rows(c, rows)
+        P._write_rows(t, rows)
+        return t, c
+    end
+    # Forms in a file: native values, [types] entries, literals and tags (for the inventory lines)
+    function inventory(file)
+        toml = P.TOML.parsefile(file)
+        n = Dict(:native => 0, :types => 0, :julia => 0, :tags => 0)
+        walk(x) = isliteral(x) ? (n[:julia] += 1) : istag(x) ? (n[:tags] += 1) : (n[:native] += 1)
+        for (top, t) in toml, (k, sub) in t
+            top == "meta" && continue
+            top == "types" && (n[:types] += sum(s -> s isa AbstractDict ? length(s) : 1, values(sub); init = 0); continue)
+            top == "provenance" ? foreach(s -> foreach(walk, values(s)), values(sub)) :
+                                  sub isa AbstractDict && foreach(walk, values(sub))
+        end
+        return n
+    end
+
+    # §1.2: one parameter value of every kind (the list of plans/2026-12-26-t47-probes/probe.jl)
+    vals = Any[1, 1.5, -0.0, NaN, Inf, -Inf, 1f0, 1.5f0, Float16(0.5), 1//2, big"1.5", big(2)^70, Int32(3), UInt8(3),
+               UInt64(2)^63, Int128(2)^70, 2^53 + 1, 1e22, 0.1, 1 + 2im, true, :abs, "text", "1e3", "", " pad ",
+               "Float64", "nothing", "true", ":sym", "[1, 2]", nothing, missing, (1, 2.5), (:a, 1), (1,), (), [1, 2],
+               [1.0, 2.0], Float32[1, 2], Any[1, 2.0], Any[], Float64[], Symbol[], String[], Int[], [:a, :b], ["a", "b"],
+               [(1, 2), (3, 4)], [[1, 2], [3]], [1 2; 3 4], 1:10, 0:0.1:1, Dict("a" => 1), Dict(:a => 1), Dict(1 => "x"),
+               Dict{Any, String}(24 => "coarse"), Dict{String, Any}("a" => Any[1, :dot]), (a = 1, b = 2.0), 'c', Float64,
+               Val(:x), :a => 1, [nothing, 1], (nothing, 1.0), π, 1.0e-12, 3.0f-5, UInt(7)]
+    # (typemax(Int64) is below: today the whole export fails on it)
+    scopes = ("Shared", "upwind", "Sweep")
+    key(i) = "p" * lpad(i, 2, '0')
+
+    @testset "every UI option: a non-default value reads back with its type, as from the CSV" begin
+        reset_manager!()
+        other(v::Bool, k) = !v
+        other(v::Int64, k) = v + 2
+        other(v::Float64, k) = v == 0 ? 1e-12 : -2.5 * v
+        other(v::String, k) = isempty(v) ? "1e3" : v * " (edited, \"quoted\")\n2nd line"
+        other(v::Symbol, k) = Symbol(v, :_alt)
+        other(v::Vector{Symbol}, k) = [reverse(v); :star5]
+        other(v::Vector{String}, k) = [v; "pdf"]
+        numeric(k) = occursin("lims", string(k)) || occursin("range", string(k))
+        other(v::Vector{Any}, k) = isempty(v) ? (numeric(k) ? Any[0.5, 2.0] : Any[(:red, 0.25), "x y", 1]) :
+                                                Any[reverse(v); (:red, 0.25)]
+        other(v::Dict{String, Any}, k) = Dict{String, Any}("series 1" => Dict{String, Any}("x" => [1.0, 2.0], "label" => "s"),
+                                                           "b" => Any[1, :dot])
+        mutated = Dict{Tuple{Symbol, Symbol}, Any}()
+        for (scope, opts) in P.MASTER_UI_DICT, (k, v) in opts
+            @test hasmethod(other, Tuple{typeof(v), Symbol}) || (scope, k, typeof(v))   # (a new option type needs a value)
+            hasmethod(other, Tuple{typeof(v), Symbol}) || continue
+            mutated[(scope, k)] = other(v, k)
+            P.set_ui_opt!(scope, k, mutated[(scope, k)])
+        end
+        @test length(mutated) == sum(length, values(P.MASTER_UI_DICT))
+        @test P.save_params_to_csv("ui_all", tmp, Dict("Save Type" => "test"); format = :toml)
+        @test P.save_params_to_csv("ui_all", tmp, Dict("Save Type" => "test"); format = :csv)
+        t, c = joinpath(tmp, "ui_all.toml"), joinpath(tmp, "ui_all.csv")
+        pt, pc = first(P._read_state(t)), first(P._read_state(c))
+        @test same_parsed(pt, pc) || diff_parsed(pt, pc)
+        # every option: the value read from the TOML is the value set, with its type (as val2str writes it)
+        for ((scope, k), v) in mutated
+            got = pt["UI"][string(scope)][string(k)]
+            @test same(got, P._parse_csv_value(val2str(v))) || (scope, k, got, v)
+        end
+        toml = P.TOML.parsefile(t)
+        # Vector{Any} of numbers (the axis limits, colour ranges): a native array, the type from the default
+        lims = [(s, k) for ((s, k), v) in mutated if v == Any[0.5, 2.0]]
+        @test !isempty(lims)
+        @test_broken all(((s, k),) -> toml["ui"][string(s)][string(k)] == [0.5, 2.0], lims)
+        @test !haskey(toml, "types")                 # (the defaults give every UI option's type)
+        # Symbols nested under Any (§3): one literal for the whole value, no nested tags
+        @test_broken !anytag(toml["ui"])
+        lit = sort!([string(s, ".", k) for (s, d) in toml["ui"] for (k, x) in d if isliteral(x)])
+        tagged = sort!([string(s, ".", k) for (s, d) in toml["ui"] for (k, x) in d if anytag(x)])
+        @info "TOML inventory, every UI option set to a non-default value: $(inventory(t)); literals: " *
+              "$(join(lit, ", ")); nested tags: $(join(tagged, ", "))"
+    end
+
+    @testset "text rows are strings: labels, text options, metadata" begin
+        reset_manager!()
+        set_label!(:x, "24"); set_label!(:y, "true"); set_label!(:t, "1e3")
+        P.set_ui_opt!(:labels, :title, "24")
+        @test P.save_params_to_csv("texts", tmp, Dict("Save Type" => "test", "note" => "1.5"); format = :toml)
+        toml = P.TOML.parsefile(joinpath(tmp, "texts.toml"))
+        @test toml["scene"]["Labels"]["t"] == "1e3"
+        @test_broken toml["scene"]["Labels"]["x"] == "24"
+        @test_broken toml["scene"]["Labels"]["y"] == "true"
+        @test_broken toml["ui"]["labels"]["title"] == "24"
+        @test_broken toml["metadata"]["General"]["note"] == "1.5"
+        reset_manager!(); quiet(() -> P.load_and_apply_csv!(joinpath(tmp, "texts.toml")))
+        @test P.manager.labels[:x] == "24" && P.manager.labels[:y] == "true" && P.manager.ui[:labels][:title] == "24"
+    end
+
+    @testset "every kind of parameter value in Shared, a method and Sweep: value and type as from the CSV" begin
+        t, c = write_both("params", rows -> for s in scopes, (i, v) in enumerate(vals)
+                                               P._add_param_row!(rows, category(v), s, key(i), v)
+                                           end)
+        pt, pc = first(P._read_state(t)), first(P._read_state(c))
+        @test same_parsed(pt, pc) || diff_parsed(pt, pc)
+        for s in scopes, (i, v) in enumerate(vals)
+            cat = category(v)
+            @test same(pt[cat][s][key(i)], pc[cat][s][key(i)]) || (s, v, pt[cat][s][key(i)])
+        end
+        # and as given, where the CSV keeps the type (not: narrower integers, BigFloat, ranges, Object texts)
+        lossy(v) = v isa Union{Int8, Int16, Int32, UInt8, UInt16, UInt32, UInt64, BigInt, BigFloat, AbstractRange,
+                               NamedTuple}
+        for (i, v) in enumerate(vals)
+            (lossy(v) || category(v) == "Object") && continue
+            @test same(pt["Simulation"]["Shared"][key(i)], v) || (v, pt["Simulation"]["Shared"][key(i)])
+        end
+        toml = P.TOML.parsefile(t)
+        # §1.2/§4, column "Proposed": native values; the type in [types.simulation.<scope>] where TOML's own isn't it
+        expect = Any[:abs => ("abs", "Symbol"), (1, 2.5) => ([1, 2.5], "Tuple{Int64, Float64}"),
+                     [:a, :b] => (["a", "b"], "Vector{Symbol}"), Float64[] => ([], "Vector{Float64}"),
+                     1.5f0 => (1.5, "Float32"), Float16(0.5) => (0.5, "Float16"), 3.0f-5 => (Float64(3.0f-5), "Float32"),
+                     Float32[1, 2] => ([1.0, 2.0], "Vector{Float32}"), Symbol[] => ([], "Vector{Symbol}"),
+                     Dict{Any, String}(24 => "coarse") => ([[24, "coarse"]], "Dict{Any, String}"),
+                     Dict(1 => "x") => ([[1, "x"]], "Dict{Int64, String}"),
+                     Dict(:a => 1) => (Dict("a" => 1), "Dict{Symbol, Int64}")]
+        for s in scopes, (v, (x, ty)) in expect
+            k = key(findfirst(w -> isequal(w, v) && typeof(w) === typeof(v), vals))
+            entry = get(typetable(toml, "simulation", s), k, nothing)
+            @test_broken isequal(toml["simulation"][s][k], x) && entry == ty
+        end
+        # what TOML holds as it is: no entry
+        for v in Any[1, 1.5, -0.0, true, "text", "1e3", "", [1, 2], [1.0, 2.0], ["a", "b"], [[1, 2], [3]], 1:10]
+            k = key(findfirst(w -> isequal(w, v) && typeof(w) === typeof(v), vals))
+            @test !haskey(typetable(toml, "simulation", "Shared"), k)
+            @test !isliteral(toml["simulation"]["Shared"][k])
+        end
+        # no native form: one literal, which carries its own type
+        for v in Any[1//2, 1 + 2im, π, 'c', Float64, Val(:x), :a => 1, [1 2; 3 4], nothing, missing, big(2)^70,
+                     Int128(2)^70, UInt64(2)^63]
+            k = key(findfirst(w -> isequal(w, v) && typeof(w) === typeof(v), vals))
+            @test isliteral(toml[category(v) == "Object" ? "object" : "simulation"]["Shared"][k]) || (v, k)
+        end
+        @test_broken !anytag(toml["simulation"])     # (no { symbol = … } and { tuple = … } any more)
+        @info "TOML inventory, the parameter table ($(length(vals)) values × $(length(scopes)) scopes): $(inventory(t))"
+    end
+
+    @testset "integers at the edges of Int64, by hand in hex; NaN, ±Inf, -0.0" begin
+        for (name, v) in ("max" => typemax(Int64), "min" => typemin(Int64), "above53" => 2^53 + 1)
+            ok = try
+                t, c = write_both("int_" * name, rows -> P._add_param_row!(rows, "Simulation", "Shared", "n", v))
+                got = first(P._read_state(t))["Simulation"]["Shared"]["n"]
+                same(got, v) && P.TOML.parsefile(t)["simulation"]["Shared"]["n"] == v
+            catch
+                false
+            end
+            name == "above53" ? (@test ok) : (@test_broken ok)   # (today the export fails: TOML reads an Int128)
+        end
+        # Julia's TOML reads typemax(Int64) as an Int128 and hex integers as UInt64: TOML integers, Int64 values
+        f = joinpath(tmp, "hand_ints.toml")
+        write(f, meta * "[simulation.Shared]\nmask = 0xff\nbig = 9223372036854775807\nsmall = -9223372036854775808\n")
+        got = try first(P._read_state(f))["Simulation"]["Shared"] catch e; e end
+        @test_broken got isa AbstractDict && got["mask"] === 255 && got["big"] === typemax(Int64) &&
+                     got["small"] === typemin(Int64)
+        # an integer TOML can't take as Int64 names its type
+        write(f, meta * "[simulation.Shared]\nhuge = 9223372036854775808\n")
+        e = try P._read_state(f); nothing catch e; e end
+        @test e isa ArgumentError && occursin("huge", e.msg)
+        @test_broken e isa ArgumentError && occursin("Int128", e.msg) && !occursin("dates", e.msg)
+        # floats TOML has (nan, inf, -0.0) are written natively and read back identically
+        specials = (NaN, Inf, -Inf, -0.0, 0.0, 5e-324, floatmax(Float64), 1.0e-12)
+        t, c = write_both("specials", rows -> for (i, v) in enumerate(specials)
+                                                P._add_param_row!(rows, "Simulation", "Shared", key(i), v)
+                                            end)
+        toml, pt = P.TOML.parsefile(t), first(P._read_state(t))
+        for (i, v) in enumerate(specials)
+            @test toml["simulation"]["Shared"][key(i)] === v && pt["Simulation"]["Shared"][key(i)] === v
+        end
+        @test occursin("p01 = nan", read(t, String)) && occursin("p03 = -inf", read(t, String))
+    end
+
+    @testset "10^4 random Float32 and every Float16: the shortest decimal in the file, the value back ===" begin
+        # (deterministic bit patterns, every exponent and sign; no Random in the test environment)
+        f32 = filter(isfinite, [reinterpret(Float32, UInt32(hash(i, UInt(49)) & 0xffffffff)) for i in 1:11_000])[1:10^4]
+        f16 = filter(isfinite, reinterpret.(Float16, 0x0000:0xffff))
+        for (name, xs) in ("f32" => f32, "f16" => f16)
+            t, _ = write_both(name, rows -> for (i, x) in enumerate(xs)
+                                              P._add_param_row!(rows, "Simulation", "Shared", "x$i", x)
+                                          end)
+            sh = first(P._read_state(t))["Simulation"]["Shared"]
+            @test all(i -> sh["x$i"] === xs[i], eachindex(xs))
+            file = P.TOML.parsefile(t)["simulation"]["Shared"]
+            # (the shortest decimal of the Float32/Float16, read as Float64: narrowed, the same number)
+            @test_broken all(i -> file["x$i"] === parse(Float64, string(xs[i])), eachindex(xs))
+            types = typetable(P.TOML.parsefile(t), "simulation", "Shared")
+            @test_broken length(types) == length(xs) && all(==(string(eltype(xs))), values(types))
+        end
+    end
+
+    @testset "an export of the advection example: native values; [types] only for what TOML can't say" begin
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        set_figure_path!(mktempdir())
+        cfg(extra...) = SimulationConfig(create_param_dict(:N => 24, :cfl => 0.5, :sim_func_name => :advection_solver_1d, extra...),
+                                         create_method_dict(:upwind => create_param_dict(:scheme => "upwind"),
+                                                            :lf => create_param_dict(:scheme => "lax_friedrichs")),
+                                         [:upwind, :lf]; reference = :exact_advection_factory)
+        launch_plotter(cfg()); studio_press!(:run)
+        t = studio_export("adv"; formats = [:png])[2]
+        text, toml = read(t, String), P.TOML.parsefile(t)
+        @test !occursin("{ julia", text) && !haskey(toml, "types")
+        @info "TOML inventory, an export of the advection example: $(inventory(t))"
+        reset_plotter!()
+        launch_plotter(cfg(:cfl => 0.5f0, :limiter => :minmod)); studio_press!(:run)
+        t = studio_export("adv32"; formats = [:png])[2]
+        text, toml = read(t, String), P.TOML.parsefile(t)
+        @test_broken !occursin("{ julia = \"0.5f0\" }", text)
+        @test_broken toml["simulation"]["Shared"]["cfl"] === 0.5 && toml["simulation"]["Shared"]["limiter"] == "minmod"
+        @test_broken get(toml, "types", nothing) == Dict("simulation" => Dict("Shared" => Dict("cfl" => "Float32", "limiter" => "Symbol")))
+        sh = first(P._read_state(t))["Simulation"]["Shared"]
+        @test sh["cfl"] === 0.5f0 && sh["limiter"] === :minmod
+        @info "TOML inventory, the same with cfl = 0.5f0, limiter = :minmod: $(inventory(t))"
+        reset_plotter!()
+    end
+
+    @testset "CSV <-> TOML: every file of the testset, values and types both ways, converted twice = once" begin
+        # (not the hand-written integers, nor typemax/typemin: the export of these fails today, see above)
+        files = filter(f -> P._is_state_path(f) && !any(n -> occursin(n, f), ("hand_ints", "int_max", "int_min")),
+                       readdir(tmp; join = true))
+        @test length(files) >= 10
+        for f in files
+            other = P._is_toml_path(f) ? ".csv" : ".toml"
+            d = mktempdir()
+            once = quiet(() -> convert_state_file(f; dest = joinpath(d, "once" * other)))
+            back = quiet(() -> convert_state_file(once; dest = joinpath(d, "back" * (other == ".csv" ? ".toml" : ".csv"))))
+            twice = quiet(() -> convert_state_file(back; dest = joinpath(d, "twice" * other)))
+            pf, po, pb = first(P._read_state(f)), first(P._read_state(once)), first(P._read_state(back))
+            @test same_parsed(po, pf) || (basename(f), diff_parsed(po, pf))
+            @test same_parsed(pb, pf) || (basename(f), diff_parsed(pb, pf))
+            @test read(twice) == read(once) || basename(f)
+        end
+    end
+    fresh_studio!()
+end
+
 ingroup("browser") && include("browser/browser_tests.jl")
