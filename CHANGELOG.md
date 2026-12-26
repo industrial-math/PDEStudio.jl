@@ -4,6 +4,13 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **The `:publication` preset no longer moves the labels of 3D axes onto their tick labels.** It set the label offset
+  5 for every axis scope, `:z_axis_3d` and the 3D offsets `label_offset_3d` included, so in 3D plots the axis labels
+  overlapped the tick labels. It sets the 2D axes only now (offset 5, padding 0, as before); 3D axes keep their
+  default offsets. `:compact3d` still pulls the 3D labels in.
+
 ## 0.9.6 - 2026-12-26
 
 ### Added

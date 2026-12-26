@@ -4692,9 +4692,11 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         yield()
         @test manager.ui[:labels][:title] == ""
         @test manager.ui[:plot_style][:line_width] == 2.5
-        # publication sets every axis variant, compact3d those of the 3D styles (whatever style is shown)
-        @test all(s -> manager.ui[s][:label_offset] == 5.0, PDEStudio.UI_AXIS_SCOPES)
-        @test manager.ui[:x_axis_nd][:label_offset_3d] == 5.0 && manager.ui[:y_axis_nd][:label_offset_3d] == 5.0
+        # publication sets every 2D axis variant (3D label offsets keep their defaults), compact3d those of the 3D
+        # styles (whatever style is shown)
+        @test all(s -> manager.ui[s][:label_offset] == 5.0, filter(!=(:z_axis_3d), PDEStudio.UI_AXIS_SCOPES))
+        @test manager.ui[:z_axis_3d][:label_offset] == PDEStudio.MASTER_UI_DICT[:z_axis_3d][:label_offset]
+        @test manager.ui[:x_axis_nd][:label_offset_3d] == PDEStudio.MASTER_UI_DICT[:x_axis_nd][:label_offset_3d]
         @test manager.ui[:x_axis_1d][:padding] == 0.0 && manager.ui[:x_axis_nd][:padding] == 0.0
         set_plot_preset!()
         yield()
@@ -6143,6 +6145,41 @@ ingroup("rendering") && @testset "3D axis labels and colourbar gap (headless)" b
     @test only(PDEStudio._plot_axes()).protrusions[] == (30.0, 30.0, 30.0, 30.0)
     reset_plotter!()
     reset_manager!()   # (the preset and the colourbar gap are UI options: later testsets start fresh)
+end
+
+ingroup("rendering") && @testset "Publication preset keeps the 3D label offsets (B11, headless)" begin
+    # `:publication` set the label offset 5 for every axis scope, `:z_axis_3d` and `label_offset_3d` included: in 3D
+    # plots the axis labels then sat on the tick labels. It sets the 2D axes only now; `:compact3d` is unchanged.
+    fresh_studio!()
+    D = PDEStudio.MASTER_UI_DICT
+    @eval Main function cube_particles_3d(p)
+        n = p[:n]
+        pts = vec([SVector(0.15 * i / n, 0.2 * j / n, 0.6 * k / n) for i in 1:n, j in 1:n, k in 1:n])
+        return create_sim_data([pts, pts], [[SVector(1000.0 + 50 * q[3]) for q in pts] for _ in 1:2], [0.0, 1.0], p)
+    end
+    cube = SimulationConfig(create_param_dict(:n => 4, :sim_func_name => :cube_particles_3d),
+                            create_method_dict(:a => create_param_dict()), [:a])
+    launch_plotter(cube; style = :particles_3d)
+    set_plot_preset!(:publication)
+    # 1. the 3D offsets are the defaults, the 3D axis draws with them
+    @test manager.ui[:x_axis_nd][:label_offset_3d] == D[:x_axis_nd][:label_offset_3d] == 60.0
+    @test manager.ui[:y_axis_nd][:label_offset_3d] == D[:y_axis_nd][:label_offset_3d] == 60.0
+    @test manager.ui[:z_axis_3d][:label_offset] == D[:z_axis_3d][:label_offset] == 65.0
+    ax = only(PDEStudio._plot_axes())
+    @test ax isa Makie.Axis3 && (ax.xlabeloffset[], ax.ylabeloffset[], ax.zlabeloffset[]) == (60.0, 60.0, 65.0)
+    # 2. the 2D values as before: offset 5 on the 2D axes, no padding, the sizes and line styles of the preset
+    @test all(s -> manager.ui[s][:label_offset] == 5.0, (:x_axis_1d, :y_axis_1d, :x_axis_nd, :y_axis_nd))
+    @test manager.ui[:x_axis_1d][:padding] == 0.0 && manager.ui[:x_axis_nd][:padding] == 0.0
+    @test manager.ui[:axis_general][:label_size] == 18 && manager.ui[:plot_style][:line_width] == 2.5
+    launch_plotter(test_heat_2d(); style = :heatmap_flat)
+    studio_set!(:x_axis => :x, :y_axis => :y)
+    ax2 = only(PDEStudio._plot_axes())
+    @test ax2 isa Makie.Axis && ax2.xlabelpadding[] == 5.0 && ax2.ylabelpadding[] == 5.0
+    # 3. `:compact3d` still pulls the 3D labels in
+    set_plot_preset!(:compact3d)
+    @test manager.ui[:x_axis_nd][:label_offset_3d] == 5.0 && manager.ui[:z_axis_3d][:label_offset] == 15.0
+    reset_plotter!()
+    reset_manager!()   # (look options: later testsets start fresh)
 end
 
 ingroup("rendering") && @testset "Log axes with zeros: floor and symlog scale (R4, headless)" begin

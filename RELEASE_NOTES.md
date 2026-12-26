@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed pictures: after `set_plot_preset!(:publication)` the labels of 3D axes keep their default distance (they sat
+  on the tick labels); `:compact3d` pulls them in when wanted.
+
 ## 0.9.6 - 2026-12-26
 
 - New: `render_figure("fig.figure.toml")` composes a page of exported panel CSVs (a small TOML manifest gives the
