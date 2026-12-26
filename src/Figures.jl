@@ -6,13 +6,18 @@
 # and the panels' tags. Plot settings stay in the panel CSVs. `render_figure` draws each panel through the private
 # panel renderer (`_render_panel_csv!`, UILogic.jl) into a cell of one CairoMakie figure, scales the page uniformly to
 # its width, and writes the images and a render report. The glued figure never exists in the interactive studio.
-# Plan: plans/2026-12-25-review-publication-plan.md (phase 2) in the PDEStudioDev project folder.
+# Opt-in page operations: `[[guide]]` shares a legend or a colourbar of several panels (one drawn copy on the page),
+# only after checking that the members' guides agree; it never changes a panel's scales, ranges or styles.
+# Plan: plans/2026-12-25-review-publication-plan.md (phases 2 and 3) in the PDEStudioDev project folder.
 
 const _FIGURE_SUFFIX = ".figure.toml"
 const _FIGURE_VERSIONS = (1,)
 const _FIGURE_KEYS = ("version", "unit", "width", "colgap", "rowgap", "margin", "dpi", "background",
                       "tag_fontsize", "tag_font", "tag_color", "min_scale")
 const _PANEL_KEYS = ("id", "csv", "row", "col", "rowspan", "colspan", "tag")
+const _GUIDE_KEYS = ("id", "kind", "members", "edge", "row", "col", "rowspan", "colspan")
+const _GUIDE_KINDS = ("legend", "colorbar")
+const _GUIDE_EDGES = ("right", "left", "top", "bottom")
 const _PAGE_UNITS = (:cm, :mm, :in, :pt)                  # (lengths of the page; `_LENGTH_UNITS` converts them)
 const _TAG_FONTS = ("regular", "bold", "italic", "bold_italic")
 const _FIGURE_FORMATS = (:png, :pdf, :svg)
@@ -27,6 +32,17 @@ struct _FigurePanel
     rowspan::Int
     colspan::Int
     tag::String
+end
+
+# A shared guide (`[[guide]]`): one legend or colourbar drawn for its member panels, at an edge of the page (spanning
+# the members' rows or columns) or in a cell of its own
+struct _FigureGuide
+    id::String
+    kind::Symbol                 # (:legend or :colorbar)
+    members::Vector{String}      # (panel ids; the first one is the source of the drawn guide)
+    edge::Symbol                 # (:right, :left, :top, :bottom, or :cell)
+    rows::UnitRange{Int}         # (the panel grid's rows (an edge: those the members span; :top/:bottom: 0:0))
+    cols::UnitRange{Int}
 end
 
 struct _FigureSpec
@@ -44,6 +60,7 @@ struct _FigureSpec
     tag_color::Any
     min_scale::Union{Nothing, Float64}  # (`nothing`: no limit, a warning below `_SCALE_WARNING`)
     panels::Vector{_FigurePanel}
+    guides::Vector{_FigureGuide}
 end
 
 _is_real(x) = x isa Real && !(x isa Bool) && isfinite(x)
@@ -87,7 +104,8 @@ function _read_figure(path::AbstractString)
     bad!(msg) = (push!(errs, msg); nothing)
 
     for k in keys(toml)
-        k in ("figure", "panel") || bad!("unknown top-level key or table `$k` (a manifest has [figure] and [[panel]])")
+        k in ("figure", "panel", "guide") ||
+            bad!("unknown top-level key or table `$k` (a manifest has [figure], [[panel]] and optionally [[guide]])")
     end
     fig = get(toml, "figure", nothing)
     fig isa AbstractDict || (bad!("no [figure] table"); fig = Dict{String, Any}())
@@ -210,13 +228,16 @@ function _read_figure(path::AbstractString)
     for id in unique(ids)
         count(==(id), ids) > 1 && bad!("panel id \"$id\" is used $(count(==(id), ids)) times")
     end
-    # cells: no overlaps, no empty row or column
+    guides = _read_guides!(bad!, get(toml, "guide", nothing), panels)
+    # cells: no overlaps, no empty row or column (a guide in a cell takes one as a panel does)
     owner = Dict{Tuple{Int, Int}, String}()
-    for p in panels, r in p.row:(p.row + p.rowspan - 1), c in p.col:(p.col + p.colspan - 1)
+    cells = [[("panel \"$(p.id)\"", p.row:(p.row + p.rowspan - 1), p.col:(p.col + p.colspan - 1)) for p in panels];
+             [("guide \"$(g.id)\"", g.rows, g.cols) for g in guides if g.edge === :cell]]
+    for (name, rows, cols) in cells, r in rows, c in cols
         if haskey(owner, (r, c))
-            bad!("panels \"$(owner[(r, c)])\" and \"$(p.id)\" overlap in the cell row $r, col $c")
+            bad!("$(owner[(r, c)]) and $name overlap in the cell row $r, col $c")
         else
-            owner[(r, c)] = p.id
+            owner[(r, c)] = name
         end
     end
     if !isempty(owner)
@@ -231,7 +252,101 @@ function _read_figure(path::AbstractString)
     isempty(errs) ||
         throw(ArgumentError("invalid figure manifest $(basename(file)):\n  - " * join(unique(errs), "\n  - ")))
     return _FigureSpec(file, version, unit, width, colgap, rowgap, margin, dpi, background, tag_fontsize,
-                       Symbol(tf), tag_color, min_scale, panels)
+                       Symbol(tf), tag_color, min_scale, panels, guides)
+end
+
+# Reads the `[[guide]]` tables (`entries`; `nothing`: none) against the panels; problems go to `bad!`
+function _read_guides!(bad!, entries, panels::Vector{_FigurePanel})
+    guides = _FigureGuide[]
+    isnothing(entries) && return guides
+    if !(entries isa AbstractVector && all(e -> e isa AbstractDict, entries))
+        bad!("`guide` must be an array of tables ([[guide]])")
+        return guides
+    end
+    byid = Dict(p.id => p for p in panels)
+    for (i, e) in enumerate(entries)
+        id = get(e, "id", nothing)
+        ok_id = id isa AbstractString && !isempty(strip(id))
+        name = ok_id ? "guide \"$id\"" : "guide $i"
+        for k in keys(e)
+            k in _GUIDE_KEYS || bad!("$name: unknown key `$k` (known: $(join(_GUIDE_KEYS, ", ")); a shared guide " *
+                                     "is drawn as its panels draw it, restyle it in the panels' CSVs)")
+        end
+        ok_id || (bad!("$name: `id` must be a non-empty text"); id = "#$i")
+        kind = get(e, "kind", nothing)
+        kind isa AbstractString && kind in _GUIDE_KINDS ||
+            (bad!("$name: kind = $(repr(kind)) must be one of $(join(repr.(_GUIDE_KINDS), ", "))"); kind = "legend")
+        members = get(e, "members", nothing)
+        if !(members isa AbstractVector && all(m -> m isa AbstractString, members))
+            bad!("$name: `members` must be a list of panel ids (members = [\"a\", \"b\"])")
+            members = String[]
+        end
+        members = String.(members)
+        length(members) >= 2 || bad!("$name: a shared guide needs at least two member panels (members = " *
+                                     "$(repr(members))); a single panel keeps its own guide")
+        for m in unique(members)
+            count(==(m), members) > 1 && bad!("$name: panel \"$m\" is listed $(count(==(m), members)) times in members")
+            haskey(byid, m) || bad!("$name: member \"$m\" is no panel id (panels: $(join(repr.(keys(byid)), ", ")))")
+        end
+        known = [byid[m] for m in unique(members) if haskey(byid, m)]
+        edge_text = get(e, "edge", nothing)
+        has_cell = haskey(e, "row") || haskey(e, "col")
+        edge, rows, cols = :cell, 1:1, 1:1
+        if !isnothing(edge_text) && has_cell
+            bad!("$name: give either `edge` or a cell (`row`, `col`), not both")
+        elseif !isnothing(edge_text)
+            for k in ("rowspan", "colspan")
+                haskey(e, k) && bad!("$name: `$k` belongs to a cell (`row`, `col`), not to `edge`")
+            end
+            if edge_text isa AbstractString && edge_text in _GUIDE_EDGES
+                edge = Symbol(edge_text)
+            else
+                bad!("$name: edge = $(repr(edge_text)) must be one of $(join(repr.(_GUIDE_EDGES), ", "))")
+                edge = :right
+            end
+            # (the members' rows for a guide at the right or left, their columns at the top or bottom)
+            if isempty(known)
+                rows, cols = 1:1, 1:1
+            elseif edge in (:right, :left)
+                rows, cols = minimum(p -> p.row, known):maximum(p -> p.row + p.rowspan - 1, known), 0:0
+            else
+                rows, cols = 0:0, minimum(p -> p.col, known):maximum(p -> p.col + p.colspan - 1, known)
+            end
+        elseif has_cell
+            function position(key, default)
+                v = get(e, key, default)
+                isnothing(v) && (bad!("$name: `$key` is missing"); return 1)
+                (v isa Integer && !(v isa Bool) && v >= 1) ||
+                    (bad!("$name: $key = $(repr(v)) must be a whole number ≥ 1"); return 1)
+                return Int(v)
+            end
+            r, c = position("row", nothing), position("col", nothing)
+            rows, cols = r:(r + position("rowspan", 1) - 1), c:(c + position("colspan", 1) - 1)
+        else
+            bad!("$name: say where it is drawn: `edge` (\"right\", \"left\", \"top\" or \"bottom\" of the page) " *
+                 "or a cell of its own (`row`, `col`)")
+        end
+        push!(guides, _FigureGuide(String(id), Symbol(kind), members, edge, rows, cols))
+    end
+    ids = [g.id for g in guides]
+    for id in unique(ids)
+        count(==(id), ids) > 1 && bad!("guide id \"$id\" is used $(count(==(id), ids)) times")
+    end
+    # a panel shares at most one guide of a kind; guides at the same edge don't overlap
+    for kind in Symbol.(_GUIDE_KINDS), p in panels
+        gs = [g.id for g in guides if g.kind === kind && p.id in g.members]
+        length(gs) > 1 && bad!("panel \"$(p.id)\" is a member of $(length(gs)) $(kind)s ($(join(repr.(gs), ", "))): " *
+                               "a panel has one $kind, so it can be in one shared $kind only")
+    end
+    for (i, g) in enumerate(guides), h in guides[(i + 1):end]
+        g.edge === h.edge !== :cell || continue
+        span(x) = x.edge in (:right, :left) ? x.rows : x.cols
+        isempty(intersect(span(g), span(h))) ||
+            bad!("guides \"$(g.id)\" and \"$(h.id)\" overlap at the $(g.edge) edge (members in the same " *
+                 (g.edge in (:right, :left) ? "rows" : "columns") * "): put one into a cell (`row`, `col`) or at " *
+                 "another edge")
+    end
+    return guides
 end
 
 # --- the render -------------------------------------------------------------------------------------------------
@@ -307,8 +422,7 @@ end
 # are page lengths, so they are divided by `s` in the panels' units. Returns the figure's width in units.
 function _layout_page!(fig, spec, tags, s)
     u = _LENGTH_UNITS[spec.unit]
-    nrows = maximum(p -> p.row + p.rowspan - 1, spec.panels)
-    ncols = maximum(p -> p.col + p.colspan - 1, spec.panels)
+    nrows, ncols = size(fig.layout)   # (the panels' cells, and those of shared guides)
     ncols > 1 && colgap!(fig.layout, spec.colgap * u / s)
     nrows > 1 && rowgap!(fig.layout, spec.rowgap * u / s)
     fig.layout.alignmode[] = Outside((spec.margin .* (u / s))...)
@@ -340,6 +454,11 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   rounded to whole points (both are in the report). Below the manifest's `min_scale` the render fails ("page scale X
   is below min_scale Y"); without that key a scale below 0.5 is warned about.
 - Tags are drawn at the outer top-left corner of their cell, over the y labels and beside the title, never on them.
+- Shared guides (`[[guide]]`, optional): one legend or colourbar for several panels, a copy of the first member's,
+  at an edge of the page or in a cell; the members' own are hidden, their space kept (each panel laid out as
+  without sharing). Only if the members' guides agree as drawn (entries, labels, glyphs; colour range, map, norm,
+  clipping, label); otherwise the render fails before writing, naming the guide, panels and property. Nothing of a
+  panel's scales, ranges or styles changes.
 - All or nothing: the files are written into a temporary folder and moved into place only after every panel
   succeeded. A failure (missing store or runs, an unsupported plot style, pending changes, a blank image) throws an
   error naming the panel id, its CSV and a repair hint, and leaves earlier output untouched.
@@ -378,8 +497,13 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         fig = isnothing(spec.background) ? Figure() : Figure(; backgroundcolor = spec.background)
         tags = Label[]
         drawn = Tuple{Vector{Any}, Union{Nothing, Label}}[]   # (the axes and the tag of each panel)
+        # (a guide at the top or left edge takes the first row or column of the page: the panels move by one)
+        roff = any(g -> g.edge === :top, spec.guides) ? 1 : 0
+        coff = any(g -> g.edge === :left, spec.guides) ? 1 : 0
+        guide_info = Dict{String, Any}()                    # (the guides of each member panel, as drawn)
         for p in spec.panels
-            cell = fig.layout[p.row:(p.row + p.rowspan - 1), p.col:(p.col + p.colspan - 1)] = GridLayout()
+            cell = fig.layout[(p.row + roff):(p.row + p.rowspan - 1 + roff),
+                              (p.col + coff):(p.col + p.colspan - 1 + coff)] = GridLayout()
             target = cell
             label = nothing
             if !isempty(p.tag)
@@ -403,6 +527,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                 e isa InterruptException && rethrow()
                 throw(_panel_error(spec, p, _short(sprint(showerror, e), 400), store))
             end
+            any(g -> p.id in g.members, spec.guides) && (guide_info[p.id] = _panel_guides(target))
             entry = Dict{String, Any}("id" => p.id, "csv" => p.csv, "csv_in_manifest" => p.given,
                                       "row" => p.row, "col" => p.col, "rowspan" => p.rowspan, "colspan" => p.colspan,
                                       "tag" => p.tag, "style" => string(manager.widgets[:plot_style].selection[]),
@@ -413,6 +538,9 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             isempty(bp) || (entry["blueprint"] = bp)
             push!(report_panels, entry)
         end
+
+        # the shared guides: all checked before any is drawn (an error names the guide, panels and property)
+        guides_drawn = _share_guides!(fig, spec, guide_info, roff, coff)
 
         # one uniform scale s (panel units per page unit) so that the page is `width` wide: the gaps, margins and
         # tags are page lengths, so the layout's width depends on s; a fixed point, reached in a few steps
@@ -433,13 +561,21 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         # where each panel landed: the plot area of its first axis, in units of the page figure (from the bottom left)
         # and its tag (the box of the tag's text with its padding), both in units of the page figure
         for (entry, (axes, label)) in zip(report_panels, drawn)
-            box = first(axes).layoutobservables.computedbbox[]
+            ax = first(axes)
+            box = ax.layoutobservables.computedbbox[]
             entry["first_axis_box"] = Float64[box.origin..., box.widths...]
+            # (what a shared guide must leave alone: the first axis's limits and the colour range of its colour plot)
+            lims = ax.finallimits[]
+            entry["first_axis_limits"] = Float64[collect(lims.origin); collect(lims.origin .+ lims.widths)]
+            cp = _colour_plot(ax)
+            cr = isnothing(cp) ? nothing : _plot_value(cp, :colorrange)
+            cr isa Union{Tuple, AbstractVector} && (entry["color_range"] = Float64.(collect(cr)))
             if !isnothing(label)
                 tb = label.layoutobservables.computedbbox[]
                 entry["tag_box"] = Float64[tb.origin..., tb.widths...]
             end
         end
+        report_guides = [_guide_report(spec, g, block, guide_info) for (g, block) in guides_drawn]
         if !isnothing(spec.min_scale) && s < spec.min_scale
             error("figure $(basename(spec.path)): page scale $(round(s; digits = 3)) is below min_scale " *
                   "$(spec.min_scale): widen the page or shrink the panels' window size\n  repair: give the panels a " *
@@ -481,11 +617,13 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             "render" => Dict{String, Any}("manifest" => spec.path, "version" => spec.version,
                                           "time" => string(Dates.now()), "store" => store,
                                           "outputs" => [base * ".$f" for f in fmts],
-                                          "operations" => ["uniform page scale $(round(s; sigdigits = 6))",
-                                                           "page tags ($(count(p -> !isempty(p.tag), spec.panels)))"],
+                                          "operations" => vcat(["uniform page scale $(round(s; sigdigits = 6))",
+                                                                "page tags ($(count(p -> !isempty(p.tag), spec.panels)))"],
+                                                               [r["operation"] for r in report_guides]),
                                           "loaded" => _loaded_versions(),
                                           "project" => something(Base.active_project(), "")),
             "page" => page, "panel" => report_panels)
+        isempty(report_guides) || (report["guide"] = report_guides)
         report_file = joinpath(stage, basename(base) * ".render.toml")
         open(io -> TOML.print(io, report; sorted = true), report_file, "w")
         push!(files, report_file)
@@ -526,4 +664,241 @@ end
 function _blank_png(file::AbstractString)
     img = Makie.FileIO.load(file)
     return all(==(first(img)), img)
+end
+
+# --- shared guides (`[[guide]]`, phase 3) ------------------------------------------------------------------------
+# A shared guide is a page operation: the members' own legends (or colourbars) are hidden, their space in the panel's
+# layout kept (so every panel is laid out exactly as alone, and its plot areas keep their place and size), and one
+# copy of the first member's guide is drawn where the manifest says. Allowed only when the members' guides agree in
+# everything they show, read from the drawn panels; it never changes a range, colour map, scale or style.
+
+# Attributes of a legend or colourbar that only place it (not compared, set by the placement of the shared copy)
+const _GUIDE_LAYOUT_ATTRS = (:halign, :valign, :width, :height, :tellwidth, :tellheight, :alignmode, :margin,
+                             :orientation, :nbanks, :vertical, :flipaxis, :flip_vertical_label, :entrygroups)
+
+_attr_value(b, k) = (v = getproperty(b, k); v isa Observable ? v[] : v)
+
+# The guides of a panel just drawn into `target`, with what the studio knows about them (read before the next panel
+# resets the studio)
+function _panel_guides(target::GridLayout)
+    blocks = [c.content for c in target.content]
+    axes = _plot_axes_of(target)
+    return (legends = Any[b for b in blocks if b isa Legend], colorbars = Any[b for b in blocks if b isa Colorbar],
+            subplots = length(get(manager.layout_dict[], :Plots, ())), axis = isempty(axes) ? nothing : first(axes),
+            quantity = (string(manager.widgets[:u_axis].selection[]), _subplot_component(1)),
+            legend_ids = copy(manager.legend_ids), categorical = !isempty(manager.categories))
+end
+
+# Values compared as drawn: colours resolved (`:red` = RGBA(1, 0, 0, 1)), functions and immutable structs by their
+# type and fields (a formatter or scale built again for each panel)
+function _guide_value(k::Symbol, v)
+    name = string(k)
+    try
+        occursin("colormap", name) && v !== nothing && return Makie.to_colormap(v)
+        (occursin("color", name) && (v isa Union{Symbol, AbstractString})) && return Makie.to_color(v)
+    catch
+    end
+    return v
+end
+# A value compared as `value` and shown as `text` in messages (a colour map by its name, not its 256 colours)
+struct _Shown
+    value::Any
+    text::String
+end
+Base.show(io::IO, x::_Shown) = print(io, x.text)
+_shown_colormap(raw) = _Shown(_guide_value(:colormap, raw), raw isa AbstractVector && length(raw) > 4 ?
+                              "a colour map of $(length(raw)) colours" : repr(raw))
+_same_value(a::_Shown, b::_Shown) = _same_value(a.value, b.value)
+function _same_value(a, b)
+    isequal(a, b) && return true
+    typeof(a) === typeof(b) || return false
+    T = typeof(a)
+    (a isa Function || (isstructtype(T) && !ismutabletype(T))) && nfields(a) > 0 || return false
+    return all(i -> _same_value(getfield(a, i), getfield(b, i)), 1:nfields(a))
+end
+
+# The plot of an axis that carries the colour map (the heatmap or surface), or `nothing`
+function _colour_plot(ax)
+    isnothing(ax) && return nothing
+    plots = ax.scene.plots
+    i = findfirst(p -> p isa Union{Heatmap, Surface, Image}, plots)
+    return isnothing(i) ? nothing : plots[i]
+end
+_plot_value(p, k) = try
+    _guide_value(k, to_value(getproperty(p, k)))
+catch
+    missing
+end
+
+# What a guide shows, as an ordered list of property => value (two members agree if the lists are equal)
+function _guide_signature(kind::Symbol, info)
+    sig = Pair{String, Any}[]
+    if kind === :colorbar
+        cb = only(info.colorbars)
+        lims = _attr_value(cb, :limits)
+        lims isa Union{Nothing, Makie.Automatic} && (lims = _attr_value(cb, :colorrange))
+        push!(sig, "shown quantity (field, component)" => info.quantity,
+                   "colour range" => (lims isa Union{Tuple, AbstractVector} ? Float64.(collect(lims)) : lims),
+                   "colour map" => _shown_colormap(_attr_value(cb, :colormap)),
+                   "norm (colour scale)" => _attr_value(cb, :scale),
+                   "clipping below the range (lowclip)" => _guide_value(:lowclip, _attr_value(cb, :lowclip)),
+                   "clipping above the range (highclip)" => _guide_value(:highclip, _attr_value(cb, :highclip)),
+                   "label" => _attr_value(cb, :label))
+        p = _colour_plot(info.axis)
+        if !isnothing(p)
+            cr = _plot_value(p, :colorrange)
+            push!(sig, "colour range of the drawn plot" => (cr isa Union{Tuple, AbstractVector} ? Float64.(collect(cr)) : cr),
+                       "colour map of the drawn plot" => _Shown(_plot_value(p, :colormap), "(the plot's)"),
+                       "colour scale of the drawn plot" => _plot_value(p, :colorscale),
+                       "clipping of the drawn plot" => (_plot_value(p, :lowclip), _plot_value(p, :highclip)),
+                       "colour of missing values (nan_color)" => _plot_value(p, :nan_color))
+        end
+        block, T = cb, Colorbar
+    else
+        leg = only(info.legends)
+        groups = _attr_value(leg, :entrygroups)
+        labels(g) = [string(_attr_value(e, :label)) for e in g[2]]
+        push!(sig, "entries (the methods and series they stand for)" => info.legend_ids,
+                   "title" => [string(something(g[1], "")) for g in groups],
+                   "entry labels" => [labels(g) for g in groups])
+        for g in groups, (j, e) in enumerate(g[2])
+            glyph = [(nameof(typeof(el)), [k => _guide_value(k, to_value(el.attributes[k]))
+                                           for k in sort!(collect(keys(el.attributes)))]) for el in e.elements]
+            push!(sig, "glyph of entry $j ($(repr(string(_attr_value(e, :label)))))" => glyph)
+        end
+        block, T = leg, Legend
+    end
+    # (everything else it draws with: fonts, sizes, ticks, …)
+    for k in sort!(collect(Makie.attribute_names(T)))
+        k in _GUIDE_LAYOUT_ATTRS && continue
+        kind === :colorbar && k in (:limits, :colorrange, :colormap, :scale, :lowclip, :highclip, :label) && continue
+        raw = _attr_value(block, k)
+        push!(sig, "`$k`" => (occursin("colormap", string(k)) ? _shown_colormap(raw) : _guide_value(k, raw)))
+    end
+    return sig
+end
+
+# The first property in which two signatures differ: (property, value a, value b), or `nothing`
+function _first_difference(a, b)
+    for (k, v) in a
+        i = findfirst(x -> first(x) == k, b)
+        isnothing(i) && return (k, _short(repr(v), 100), "(none)")
+        _same_value(v, last(b[i])) || return (k, _short(repr(v), 100), _short(repr(last(b[i])), 100))
+    end
+    for (k, v) in b
+        any(x -> first(x) == k, a) || return (k, "(none)", _short(repr(v), 100))
+    end
+    return nothing
+end
+
+# Why the guide `g` can't be shared (empty: it can)
+function _guide_problems(g::_FigureGuide, info)
+    what = g.kind === :legend ? "legend" : "colourbar"
+    probs = String[]
+    for m in g.members
+        i = info[m]
+        n = length(g.kind === :legend ? i.legends : i.colorbars)
+        if i.subplots > 1
+            push!(probs, "guide \"$(g.id)\": panel \"$m\" is a comparison grid ($(i.subplots) subplots): its guides " *
+                         "belong to its subplots and are not shared (remove it from the members, or export the panel " *
+                         "without the comparison)")
+        elseif i.categorical
+            push!(probs, "guide \"$(g.id)\": panel \"$m\" shows categories: a categorical guide is not shared")
+        elseif n != 1
+            push!(probs, "guide \"$(g.id)\": panel \"$m\" has " * (n == 0 ? "no $what" : "$n $(what)s") * " (a member " *
+                         "draws exactly one; " * (g.kind === :legend ? "turn its legend on in the studio" :
+                         "use a plot style with a continuous colourbar") * " and export it again, or remove it from the members)")
+        end
+    end
+    isempty(probs) || return probs
+    ref = _guide_signature(g.kind, info[first(g.members)])
+    for m in g.members[2:end]
+        d = _first_difference(ref, _guide_signature(g.kind, info[m]))
+        isnothing(d) && continue
+        push!(probs, "guide \"$(g.id)\": the $(what)s of panels \"$(first(g.members))\" and \"$m\" disagree in " *
+                     "$(d[1]): $(d[2]) vs $(d[3])")
+    end
+    return probs
+end
+
+"""
+    _share_guides!(fig, spec, info, roff, coff) -> Vector{Tuple{_FigureGuide, Any}}
+
+Checks every `[[guide]]` of `spec` against the drawn member panels (`info`: their `_panel_guides`) and throws one
+error listing every problem before changing anything. Then, for each guide, hides the members' own guides (their
+space in the panel layouts stays) and draws a copy of the first member's guide at the guide's place in `fig`'s page
+grid (`roff`, `coff`: the row and column the panels moved by for a guide at the top or left). Returns the guides with
+their drawn copies.
+"""
+function _share_guides!(fig, spec::_FigureSpec, info, roff::Int, coff::Int)
+    out = Tuple{_FigureGuide, Any}[]
+    isempty(spec.guides) && return out
+    probs = reduce(vcat, [_guide_problems(g, info) for g in spec.guides])
+    isempty(probs) ||
+        error("figure $(basename(spec.path)): shared guides refused (nothing was written):\n  - " * join(probs, "\n  - ") *
+              "\n  repair: make the members' guides agree in the studio (the same colour map, colour range or " *
+              "color_range, labels, methods and styles) and export the panels again, or remove the [[guide]] (each " *
+              "panel then keeps its own guide)")
+    cells = [[(p.row + p.rowspan - 1, p.col + p.colspan - 1) for p in spec.panels];
+             [(last(g.rows), last(g.cols)) for g in spec.guides if g.edge === :cell]]
+    nrows, ncols = maximum(first, cells) + roff, maximum(last, cells) + coff
+    for g in spec.guides
+        rows, cols = (first(g.rows) + roff):(last(g.rows) + roff), (first(g.cols) + coff):(last(g.cols) + coff)
+        pos = g.edge === :cell ? fig.layout[rows, cols] :
+              g.edge === :right ? fig.layout[rows, ncols + 1] :
+              g.edge === :left ? fig.layout[rows, 1] :
+              g.edge === :top ? fig.layout[1, cols] : fig.layout[nrows + 1, cols]
+        source = only(g.kind === :legend ? info[first(g.members)].legends : info[first(g.members)].colorbars)
+        push!(out, (g, _clone_guide(pos, source, g.edge)))
+        for m in g.members
+            own = only(g.kind === :legend ? info[m].legends : info[m].colorbars)
+            own.blockscene.visible[] = false   # (not drawn; its place in the panel's layout stays)
+        end
+    end
+    return out
+end
+
+# A copy of a legend or colourbar at `pos`, with all its attributes but the placing ones: at the right or left edge
+# vertical, at the top or bottom horizontal, in a cell as the source
+function _clone_guide(pos, source, edge::Symbol)
+    T = source isa Legend ? Legend : Colorbar
+    attrs = Dict{Symbol, Any}(k => _attr_value(source, k) for k in Makie.attribute_names(T) if !(k in _GUIDE_LAYOUT_ATTRS))
+    side = edge in (:right, :left)
+    if T === Colorbar
+        attrs[:vertical] = edge === :cell ? _attr_value(source, :vertical) : side
+        attrs[:flipaxis] = edge === :cell ? _attr_value(source, :flipaxis) : edge in (:right, :top)
+        return Colorbar(pos; attrs...)
+    end
+    attrs[:orientation] = edge === :cell ? _attr_value(source, :orientation) : side ? :vertical : :horizontal
+    attrs[:tellwidth] = edge === :cell || side
+    attrs[:tellheight] = edge === :cell || !side
+    return Legend(pos; entrygroups = copy(_attr_value(source, :entrygroups)), attrs...)
+end
+
+# The report's entry of a drawn shared guide (after the page's layout: where it landed)
+# The box a legend or colourbar takes with its tick labels and label (its layout box and protrusions), in units of
+# the page figure from the bottom left: [x, y, width, height]
+function _guide_box(block)
+    b = block.layoutobservables.computedbbox[]
+    p = block.layoutobservables.protrusions[]
+    return Float64[b.origin[1] - p.left, b.origin[2] - p.bottom, b.widths[1] + p.left + p.right,
+                   b.widths[2] + p.bottom + p.top]
+end
+
+function _guide_report(spec::_FigureSpec, g::_FigureGuide, block, info)
+    what = g.kind === :legend ? "legend" : "colorbar"
+    box = _guide_box(block)
+    span = g.edge === :cell ? "cell row $(first(g.rows))…$(last(g.rows)), col $(first(g.cols))…$(last(g.cols))" :
+           g.edge in (:right, :left) ? "$(g.edge) edge, rows $(first(g.rows))…$(last(g.rows))" :
+           "$(g.edge) edge, columns $(first(g.cols))…$(last(g.cols))"
+    return Dict{String, Any}(
+        "id" => g.id, "kind" => what, "members" => g.members, "source" => first(g.members),
+        "placement" => g.edge === :cell ? "cell" : string(g.edge),
+        "rows" => (g.edge in (:top, :bottom) ? Int[] : [first(g.rows), last(g.rows)]),
+        "cols" => (g.edge in (:right, :left) ? Int[] : [first(g.cols), last(g.cols)]),
+        "removed" => ["$what of panel \"$m\" (hidden, its space in the panel kept)" for m in g.members],
+        "box" => box,
+        "removed_boxes" => [_guide_box(only(g.kind === :legend ? info[m].legends : info[m].colorbars)) for m in g.members],
+        "operation" => "shared $what \"$(g.id)\" of panels $(join(repr.(g.members), ", ")), drawn from " *
+                       "\"$(first(g.members))\" at the $span; the members' own $(what)s hidden (space kept)")
 end

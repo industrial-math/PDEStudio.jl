@@ -110,6 +110,11 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   (`reset_manager!` + `launch_plotter()` per panel; an open studio is refused), scales the page uniformly and stages
   its output. The manifest owns page-level things only (decision pdestudiodev-D11): don't add plot settings or
   per-panel look overrides to it; new keys need a new manifest version or an optional key with a test.
+- Shared guides (`[[guide]]`, phase 3, `_share_guides!` in `src/Figures.jl`) are a page operation: after all panels are
+  drawn, the members' guides are compared as drawn (`_panel_guides` right after each panel, while the studio still
+  holds it; `_guide_signature`), then hidden (`blockscene.visible`, their layout space stays) and a copy of the first
+  member's is drawn in the page grid. Never change a panel's ranges, colour maps or styles there, and never fall back
+  to unshared guides silently; the legend's entry identities come from `manager.legend_ids`.
 
 ## Conventions
 
