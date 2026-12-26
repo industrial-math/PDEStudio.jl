@@ -33,7 +33,7 @@ jobs:
       xvfb: true                                 # tests and docs need a display (GLMakie)
       # One job per test group (and Julia version): all groups of test/runtests.jl (TEST_GROUPS); a group missing here
       # doesn't run in CI. The first one saves the shared depot cache, so it is one that loads GLMakie.
-      test-groups: '["editors", "plots-1", "plots-2", "helpers", "agent", "browser"]'
+      test-groups: '["editors", "plots-1", "plots-2", "helpers", "agent", "rendering", "figures-1", "figures-2", "browser"]'
       test-group-env: PDESTUDIO_TEST_GROUP
     #   docs: false                                # no Documenter docs
     #   aisignoff-report: false                    # no AI signoff report in the docs

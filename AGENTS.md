@@ -12,7 +12,7 @@ Bonito (served from a compute node); CairoMakie is used for exports.
 julia --project -e 'using Pkg; Pkg.test()'                 # full suite (needs the X display; the container has Xvfb on :99)
 julia --project=test -e 'using Pkg; Pkg.instantiate()'      # once
 julia -t 8 --project=test test/runtests.jl                  # same suite, faster to iterate
-PDESTUDIO_TEST_GROUP=editors julia --project=test test/runtests.jl   # one test group (helpers, plots-1, plots-2, editors, agent, browser)
+PDESTUDIO_TEST_GROUP=editors julia --project=test test/runtests.jl   # one test group (helpers, plots-1, plots-2, editors, agent, rendering, figures-1, figures-2, browser)
 julia --project=docs docs/make.jl                           # docs (instantiate docs env first)
 pipx run aisignoff report --html docs/src/assets/aisignoff.html --with-source  # optional, before make.jl: the AI Signoff Report page (CI does it)
 (cd test/browser && npm ci)                                 # once: playwright-core for the browser tests
@@ -22,10 +22,12 @@ The suite is compile-bound (~30 s per process for the first window, simulation a
 as test groups in parallel child processes (`PDESTUDIO_TEST_JOBS`, default: CPU threads / free memory, at most the
 number of groups; `1` runs everything in one process). Every top-level `@testset`, and each new `@testset` in the
 UI testset, needs an `ingroup("<group>") &&` in front (keep the groups balanced); every UI group runs the shared
-setup first. The `agent` group runs without a display: it doesn't load GLMakie and removes `DISPLAY` and
-`WAYLAND_DISPLAY` itself, also when it is started on its own with a display.
+setup first. The headless groups (`HEADLESS_TEST_GROUPS`: `agent` for the agent API and the UI logic behind it,
+`rendering` for headless plot rendering and the state files, `figures-1` and `figures-2` for the figure layer) run
+without a display: they don't load GLMakie and remove `DISPLAY` and `WAYLAND_DISPLAY` themselves, also when started on
+their own with a display. A group should take at most about 5 minutes alone; split one that grows beyond that.
 
-Testsets don't depend on their order: every top-level testset of the `agent` group starts with `fresh_studio!()`
+Testsets don't depend on their order: every top-level testset of the headless groups starts with `fresh_studio!()`
 (defined above the helpers in `runtests.jl`), and so does the shared setup of the UI groups
 (`fresh_studio!(headless = false)`). It closes the window and resets the manager, the save path (a new temporary
 one), the figure path, the statistic registry (to `:pointwise_diff` only: load `"hyperbolic"` where needed), the
@@ -41,7 +43,9 @@ workflow files; a change of the list goes to the maintainer as a patch.)
 
 The **Syntax** workflow (`.github/workflows/syntax.yml`) fails within about a minute, before any precompilation, when a
 `.jl` file under `src/`, `test/` or `docs/` doesn't parse (a merge that dropped an `end`), when `test/runtests.jl` has two
-top-level testsets of the same name, or when a tracked md/jl/toml/yml file has merge conflict markers. Run it locally
+top-level testsets of the same name, when a top-level testset (or one in the shared UI testset) isn't in exactly one
+group of `TEST_GROUPS` (missing `ingroup`, unknown group), when a group has no testset or when the workflow's
+`test-groups` list differs from `TEST_GROUPS`, or when a tracked md/jl/toml/yml file has merge conflict markers. Run it locally
 (a few seconds, no environment needed) before committing a merge or rebase: `julia .github/scripts/syntax_check.jl`.
 
 The suite ends with browser tests (`test/browser/`): the studio served with WGLMakie, driven in headless

@@ -13,16 +13,21 @@ using StaticArrays
 #                             process, one testset after the other (as before the groups).
 #   PDESTUDIO_TEST_GROUP=name runs one group in this process (what the parallel runner starts).
 # Each UI group starts with the shared setup of the UI testset (window, sweep simulation, helper functions).
-# The `agent` group tests the scripting / agent API without a display (no DISPLAY: GLMakie can't even load there).
+# The headless groups (HEADLESS_TEST_GROUPS) run without a display (no DISPLAY: GLMakie can't even load there):
+#   agent      the scripting / agent API and the UI logic behind it (editors, loading and binding, exports)
+#   rendering  headless plot rendering (looks, transforms, axes, External Series) and the state files (TOML/CSV)
+#   figures-1  the figure layer: panel renderer seam, figure manifest, shared guides
+#   figures-2  the figure layer: digests and verification, hardening 1-4
 # CI runs one job per group (`test-groups` in .github/workflows/julia-ci.yml): a new group has to be added there too,
 # else it doesn't run in CI. Names match ^[a-z0-9][a-z0-9._-]*$ (the shared workflow's check).
-const TEST_GROUPS = ["helpers", "plots-1", "plots-2", "editors", "agent", "browser"]
+const TEST_GROUPS = ["helpers", "plots-1", "plots-2", "editors", "agent", "rendering", "figures-1", "figures-2", "browser"]
 const UI_TEST_GROUPS = ["plots-1", "plots-2", "editors"]
+const HEADLESS_TEST_GROUPS = ["agent", "rendering", "figures-1", "figures-2"]
 const TEST_GROUP = get(ENV, "PDESTUDIO_TEST_GROUP", "")
 TEST_GROUP == "" || TEST_GROUP in TEST_GROUPS ||
     error("PDESTUDIO_TEST_GROUP=$(TEST_GROUP) is not a test group ($(join(TEST_GROUPS, ", ")))")
 ingroup(group) = TEST_GROUP == "" || TEST_GROUP == group
-if TEST_GROUP == "agent"
+if TEST_GROUP in HEADLESS_TEST_GROUPS
     # The group runs without a display also when it is started on its own with one, as in CI (one job per group,
     # all of them under xvfb-run): nothing above reads DISPLAY, the file dialog checks it when it is called.
     delete!(ENV, "DISPLAY")
@@ -38,7 +43,7 @@ function run_groups_in_parallel(jobs)
     function cmd(name)
         env = Dict(ENV)
         env["PDESTUDIO_TEST_GROUP"] = name
-        name == "agent" && delete!(env, "DISPLAY")   # the agent API has to work without any display
+        name in HEADLESS_TEST_GROUPS && delete!(env, "DISPLAY")   # the agent API has to work without any display
         return setenv(`$(Base.julia_cmd()) --project=$(Base.active_project()) --threads=$threads $(@__FILE__)`, env)
     end
     logs = Dict(name => tempname() for name in TEST_GROUPS)
@@ -5532,7 +5537,7 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
     reset_plotter!()
 end
 
-ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" begin
+ingroup("rendering") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" begin
     fresh_studio!()
 
     # 1. Colour, marker and line style of a drawn method come from its style index (as in the legend), also when an
@@ -5590,7 +5595,7 @@ ingroup("agent") && @testset "Bug hunt 2026-12-08: plot rendering (headless)" be
     @test occursin("upwind", csv) && !occursin("Exact", csv)
 end
 
-ingroup("agent") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
+ingroup("rendering") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
     fresh_studio!()
     # A solution whose mass drifts by a known amount: M(t) = M(0)(1 + a t²); `:conserved` keeps it exactly
     src = mktempdir()
@@ -5769,7 +5774,7 @@ ingroup("agent") && @testset "Display transforms of 1D curves, hint for missing 
     reset_plotter!(); reset_manager!()   # (the loaded drift configuration would stay bound for the next testset)
 end
 
-ingroup("agent") && @testset "External Series with line width 0 (headless)" begin
+ingroup("rendering") && @testset "External Series with line width 0 (headless)" begin
     fresh_studio!()
     figs = mktempdir()
     set_figure_path!(figs)
@@ -5817,7 +5822,7 @@ ingroup("agent") && @testset "External Series with line width 0 (headless)" begi
     studio_clear_series!(); reset_plotter!(); reset_manager!()   # (the "paper" series and the line options would stay)
 end
 
-ingroup("agent") && @testset "Component names on the colourbar and the y label (R7, headless)" begin
+ingroup("rendering") && @testset "Component names on the colourbar and the y label (R7, headless)" begin
     fresh_studio!()
     vcfg() = SimulationConfig(create_param_dict(:N => 16, :sim_func_name => :vector_solver_1d), create_method_dict(), Symbol[];
                               varied = create_varied_dict(:N => [16, 32]))
@@ -5896,7 +5901,7 @@ end
 
 # Particle pictures (R6 a–c): marker size in particle spacings, one colour and a legend entry per value of a field,
 # and the clip of the 3D particles; all of it part of the look (CSV), a look written before loads as it was drawn
-ingroup("agent") && @testset "Particle pictures: markers in spacings, categories, clip (headless)" begin
+ingroup("rendering") && @testset "Particle pictures: markers in spacings, categories, clip (headless)" begin
     fresh_studio!()
     # K×K (K×K×K) lattices in the unit square (cube), tags 1 bottom, 2 top, 3 sides, 0 inside
     @eval Main function pp_lattice_2d(p)
@@ -6039,7 +6044,7 @@ ingroup("agent") && @testset "Particle pictures: markers in spacings, categories
     reset_manager!()   # (the look files above set UI options, e.g. the title `clipped`: later testsets start fresh)
 end
 
-ingroup("agent") && @testset "3D axis labels and colourbar gap (headless)" begin
+ingroup("rendering") && @testset "3D axis labels and colourbar gap (headless)" begin
     fresh_studio!()
 
     # a vessel of particles: tick labels like "−0.1" and "0.15" at the default sizes
@@ -6140,7 +6145,7 @@ ingroup("agent") && @testset "3D axis labels and colourbar gap (headless)" begin
     reset_manager!()   # (the preset and the colourbar gap are UI options: later testsets start fresh)
 end
 
-ingroup("agent") && @testset "Log axes with zeros: floor and symlog scale (R4, headless)" begin
+ingroup("rendering") && @testset "Log axes with zeros: floor and symlog scale (R4, headless)" begin
     fresh_studio!()
     # The mass drift of the R3 tests: M(t) = M(0)(1 + a t²); its relative change is 0 at t = 0, and 0 everywhere for
     # `:conserved`
@@ -6371,7 +6376,7 @@ ingroup("agent") && @testset "Log axes with zeros: floor and symlog scale (R4, h
     reset_plotter!(); reset_manager!()   # (the loaded lz_cfg configuration would stay bound for the next testset)
 end
 
-ingroup("agent") && @testset "External Series: style and error bars per series, CSV columns by name (headless)" begin
+ingroup("rendering") && @testset "External Series: style and error bars per series, CSV columns by name (headless)" begin
     fresh_studio!()
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     launch_plotter(test_advection_1d())
@@ -6486,7 +6491,7 @@ ingroup("agent") && @testset "External Series: style and error bars per series, 
     @test isempty(of_type(Makie.Errorbars)) && length(of_type(Makie.ScatterLines)) == 2   # (the default look: line and marker)
     studio_clear_series!()
 end
-ingroup("agent") && @testset "Publication layout: font, axis size in cm, math labels through the CSV (headless)" begin
+ingroup("rendering") && @testset "Publication layout: font, axis size in cm, math labels through the CSV (headless)" begin
     fresh_studio!()
     figs = mktempdir()
     set_figure_path!(figs)
@@ -6664,7 +6669,7 @@ ingroup("agent") && @testset "Publication layout: font, axis size in cm, math la
     end
     reset_plotter!()
 end
-ingroup("agent") && @testset "Open stored runs: run files as one configuration, computing off (headless)" begin
+ingroup("rendering") && @testset "Open stored runs: run files as one configuration, computing off (headless)" begin
     fresh_studio!()
     if !PDEStudio._HAS_CONFIG_FROM_FILES
         # (the PDEStudioCore installed has no `config_from_files`: the features say so instead of failing late)
@@ -6815,7 +6820,7 @@ ingroup("agent") && @testset "Open stored runs: run files as one configuration, 
     end
     reset_plotter!(); reset_manager!()
 end
-ingroup("agent") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin
+ingroup("figures-1") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin
     # Phase 1 of the publication figures (plans/2026-12-25-review-publication-plan.md §5): the private
     # `_render_panel!` / `_render_panel_csv!` draw what the export draws into a layout of another figure.
     P = PDEStudio
@@ -7083,7 +7088,7 @@ ingroup("agent") && @testset "Panel renderer seam: a state CSV drawn into a cell
     enable_cache!(false)
     fresh!()
 end
-ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel CSVs (headless)" begin
+ingroup("figures-1") && @testset "Figure manifest and render_figure: a page of panel CSVs (headless)" begin
     # Phase 2 of the publication figures (plans/2026-12-25-review-publication-plan.md §3, §5): a `.figure.toml` points
     # to panel state CSVs; `render_figure` draws them through the panel renderer onto one page of an exact width.
     P = PDEStudio
@@ -7474,7 +7479,7 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     fresh_studio!()
 end
 
-ingroup("agent") && @testset "Figure guides: shared legends and colourbars in render_figure (headless)" begin
+ingroup("figures-1") && @testset "Figure guides: shared legends and colourbars in render_figure (headless)" begin
     # Phase 3 of the publication figures (plans/2026-12-25-review-publication-plan.md §2, §5): `[[guide]]` shares a
     # legend or colourbar of panels whose guides agree as drawn; it hides the members' own (space kept) and draws one
     # copy of the first member's; nothing else of the page changes. Refused groups fail before anything is written.
@@ -7724,7 +7729,7 @@ ingroup("agent") && @testset "Figure guides: shared legends and colourbars in re
     fresh_studio!()
 end
 
-ingroup("agent") && @testset "Figure digests, verification and batches: verify_figure, render_figures (headless)" begin
+ingroup("figures-2") && @testset "Figure digests, verification and batches: verify_figure, render_figures (headless)" begin
     # Phase 4 of the publication figures (plans/2026-12-25-review-publication-plan.md §1, §3, §5): opt-in SHA-256
     # file-change fingerprints in the render report, explicit verification against a report without rendering, a
     # render that fails on drift (before drawing) or on a file changing while it draws, and a serial batch.
@@ -7984,7 +7989,7 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
     fresh_studio!()
 end
 
-ingroup("agent") && @testset "Figure hardening 1: publish safety and verification integrity (headless)" begin
+ingroup("figures-2") && @testset "Figure hardening 1: publish safety and verification integrity (headless)" begin
     # Fixes of the figure bug hunt (plans/2026-12-26-bughunt-A.md, -B.md; task T41): output destinations checked and
     # never removed recursively, a failed move put back, output names and batch collisions, outputs in the report for
     # only_stale, the manifest's bytes read once and the verification baseline read once, report schema and path
@@ -8259,7 +8264,7 @@ ingroup("agent") && @testset "Figure hardening 1: publish safety and verificatio
     fresh_studio!()
 end
 
-ingroup("agent") && @testset "Figure hardening 2: correctness gates and state isolation (headless)" begin
+ingroup("figures-2") && @testset "Figure hardening 2: correctness gates and state isolation (headless)" begin
     # Fixes of the figure bug hunt (plans/2026-12-26-bughunt-A.md, -B.md; task T42): a panel shows the field its CSV
     # chose or fails, stored runs and run files are all there or the panel fails, a verified render uses the report's
     # inputs, a panel showing only axes (or logging an error) fails, a page without room for its panels fails, and a
@@ -8503,7 +8508,7 @@ ingroup("agent") && @testset "Figure hardening 2: correctness gates and state is
     fresh_studio!()
 end
 
-ingroup("agent") && @testset "Figure hardening 3: layout of shared legends and tags, batches, moved stores (headless)" begin
+ingroup("figures-2") && @testset "Figure hardening 3: layout of shared legends and tags, batches, moved stores (headless)" begin
     # Fixes of the figure bug hunt (plans/2026-12-26-bughunt-A.md, -B.md; task T43): a shared legend at an edge of the
     # page fits the cells it spans (wrapped into more rows or columns of entries) or the render fails; a tag never
     # lies on a title that reaches into its corner; a batch goes on after a failing manifest; a verification against a
@@ -8636,7 +8641,7 @@ ingroup("agent") && @testset "Figure hardening 3: layout of shared legends and t
     fresh_studio!()
 end
 
-ingroup("agent") && @testset "Figure hardening 4: comparisons, references, rollback, fonts, report checks (headless)" begin
+ingroup("figures-2") && @testset "Figure hardening 4: comparisons, references, rollback, fonts, report checks (headless)" begin
     # Fixes of the re-check of the figure hardening (plans/2026-12-26-recheck.md, R1–R8; task T45): a comparison shows
     # the fields its CSV chose (also u − u_ref and all fields) or the panel fails; an interrupt while a reference is
     # evaluated stops the render, and a reference that fails fails the panel; a failed rollback keeps the previous files;
@@ -9019,7 +9024,7 @@ ingroup("agent") && @testset "Binding another configuration after a loaded bluep
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
-ingroup("agent") && @testset "State files as TOML: round trips, CSV equivalence, converter, presets, figures (headless)" begin
+ingroup("rendering") && @testset "State files as TOML: round trips, CSV equivalence, converter, presets, figures (headless)" begin
     fresh_studio!()
     P = PDEStudio
     P.DEFAULT_STATE_FORMAT[] = :toml
@@ -9340,7 +9345,7 @@ end
 # The TOML codec value by value (plan 2026-12-26 §4/§5): every type the studio writes reads back with its type, as
 # from the CSV of the same rows: native values, a `[types]` table where TOML's own type and the default don't say it,
 # literals only for values without a native form.
-ingroup("agent") && @testset "TOML values: every type, typed table (headless)" begin
+ingroup("rendering") && @testset "TOML values: every type, typed table (headless)" begin
     fresh_studio!()
     P = PDEStudio
     tmp = mktempdir()
@@ -9625,7 +9630,7 @@ end
 
 # Hand-edited state TOML files (plan 2026-12-26 §4 "Strictness", §5 W3): what a hand edit gets, with the exact message
 # where it is refused, and the converter's check of the file it writes.
-ingroup("agent") && @testset "TOML hand-edited files: exact messages, converter check (headless)" begin
+ingroup("rendering") && @testset "TOML hand-edited files: exact messages, converter check (headless)" begin
     fresh_studio!()
     P = PDEStudio
     tmp = mktempdir()
@@ -9815,7 +9820,7 @@ end
 # Fixes of the TOML codec review (pdestudiodev-T53, plans/2026-12-26-toml-review.md, findings 1-13 and the font
 # lookup): no state writer replaces a folder, link or unrelated TOML; types survive conversion, editing and export
 # recursively; ambiguous hand edits are refused. The expected values are checked independently of the codec.
-ingroup("agent") && @testset "TOML review fixes: safe writes, nested types, ambiguous input (headless)" begin
+ingroup("rendering") && @testset "TOML review fixes: safe writes, nested types, ambiguous input (headless)" begin
     fresh_studio!()
     P = PDEStudio
     P.DEFAULT_STATE_FORMAT[] = :toml
