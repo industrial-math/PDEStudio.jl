@@ -56,14 +56,16 @@ function _clean_description(desc::AbstractString, default::AbstractString)
     return isempty(d) ? String(default) : String(d)
 end
 
+# Registers the presets of `dir` with the description of the file that applying them reads (`_preset_file`: the default
+# format's where both exist, also after the default changed); a built-in look keeps its own.
 function _scan_presets!(registry::Dict{Symbol, String}, dir::AbstractString)
     isdir(dir) || return registry
-    for file in readdir(dir)
-        (_is_state_path(file) && !startswith(file, ".")) || continue
-        path = joinpath(dir, file)
-        isfile(path) || continue
-        sym = Symbol(splitext(file)[1])
-        haskey(registry, sym) && continue
+    stems = unique(first(splitext(f)) for f in readdir(dir) if _is_state_path(f) && !startswith(f, "."))
+    for stem in stems
+        sym = Symbol(stem)
+        (registry === manager.presets && haskey(PRESET_DESCRIPTIONS, sym)) && continue
+        path = _preset_file(dir, stem)
+        (isnothing(path) || first(splitext(basename(path))) != stem) && continue
         registry[sym] = try
             _preset_description(last(_read_state(path)), "Custom disk preset")
         catch
@@ -114,18 +116,37 @@ end
     _write_preset_rows!(kind, name, rows) -> Bool
 
 Writes the rows `[Category, Scope, Parameter, Value]` back to the file of a preset (atomically, in the format of the
-file) and refreshes its description in the preset list. Returns `false` if the preset has no file.
+file) and refreshes its description in the preset list. Returns `false` if the preset has no file. A row of a TOML
+preset whose text is the one `_preset_rows` gave keeps the value of the file with its type (`0.1f0`, not the `0.1` of
+its text); a value TOML can't keep is an error, and the preset stays as it was.
 """
 function _write_preset_rows!(kind::Symbol, name, rows::AbstractVector)
     path = _preset_file(_preset_kind_dir(kind), name)
     isnothing(path) && return false
+    problem = _state_write_problem(path)
+    isnothing(problem) || throw(ArgumentError(problem))
+    # (the values of the file, by row, where the text is unchanged)
+    source = Dict{NTuple{3, String}, Tuple{String, Any}}()
+    if _is_toml_path(path)
+        src = _state_rows(path)
+        for i in eachindex(src.cats)
+            source[(src.cats[i], src.scopes[i], src.params[i])] = (src.vals[i], src.values[i])
+        end
+    end
     out = _CSVRows()
     for r in rows
-        push!(out.cats, r[1]); push!(out.scopes, r[2]); push!(out.params, r[3]); push!(out.vals, r[4])
+        key = (String(r[1]), String(r[2]), String(r[3]))
+        known = get(source, key, nothing)
+        _push_row!(out, key..., String(r[4]), !isnothing(known) && known[1] == r[4] ? known[2] : _NO_VALUE)
     end
-    tmp = path * ".tmp"
-    _write_rows(tmp, out; format = _state_format_of(path))
-    mv(tmp, path; force = true)   # a failed write leaves the preset as it was
+    scratch = mktempdir(dirname(abspath(path)); prefix = ".preset_")   # (next to the preset: a rename)
+    try
+        tmp = joinpath(scratch, basename(path))
+        _write_rows(tmp, out; strict = true)
+        _publish_state_file!(tmp, path; force = true)   # a failed write leaves the preset as it was
+    finally
+        rm(scratch; recursive = true, force = true)
+    end
     _preset_kind_registry(kind)[Symbol(name)] = _preset_description(last(_read_state(path)), "Custom disk preset")
     return true
 end
@@ -169,6 +190,8 @@ function save_plot_preset(name; description::AbstractString = "")
     haskey(PRESET_DESCRIPTIONS, sym) && @warn "'$sym' is also the name of a built-in preset, which takes precedence when applying it."
     manager.presets[sym] = _clean_description(description, "User custom preset: $sym")
     saved = save_preset_to_csv(sym, preset_dir())
+    # (a preset that couldn't be saved, e.g. under a figure manifest's name, isn't listed)
+    (saved || haskey(PRESET_DESCRIPTIONS, sym) || !isnothing(_preset_file(preset_dir(), sym))) || delete!(manager.presets, sym)
     _render_editor!()
     return saved
 end

@@ -1182,10 +1182,11 @@ function _forget_font_files!()
     return nothing
 end
 # The font file a panel state file (CSV or TOML) names (`axis_general.font` naming an existing file), as an absolute
-# path, or none (read before the panel is drawn, so that its first fingerprint comes before the drawing reads it)
+# path, or none (read before the panel is drawn, so that its first fingerprint comes before the drawing reads it). The
+# raw text, as the loader takes a text option (a file named `1e3` is that file, not the number 1000.0).
 function _csv_font_files(csv::AbstractString)
     font = try
-        get(get(get(first(_read_state(csv)), "UI", Dict()), "axis_general", Dict()), "font", nothing)
+        _raw_value(last(_read_state(csv)), "UI", "axis_general", "font")
     catch e
         e isa InterruptException && rethrow()
         nothing

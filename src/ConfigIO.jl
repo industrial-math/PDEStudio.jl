@@ -16,35 +16,56 @@
 # Writing
 # ------------------------------------------------------------------------------
 
+# "No value known" (a row of `_CSVRows` that is its cell only)
+struct _NoValue end
+const _NO_VALUE = _NoValue()
+
+# Rows `Category, Scope, Parameter, Value`: the cell texts (`vals`, what a CSV holds) and, where the writer knows it, the
+# value itself (`values`, else `_NO_VALUE`): a TOML file writes the value where its cell would lose its type (`0.1f0`
+# as `0.1`), a CSV the cell. Code that pushes to the four columns only leaves the value unknown.
 struct _CSVRows
     cats::Vector{String}
     scopes::Vector{String}
     params::Vector{String}
     vals::Vector{String}
+    values::Vector{Any}
 end
-_CSVRows() = _CSVRows(String[], String[], String[], String[])
+_CSVRows() = _CSVRows(String[], String[], String[], String[], Any[])
+_CSVRows(cats, scopes, params, vals) = _CSVRows(cats, scopes, params, vals, Any[])
 
-function add_row!(rows::_CSVRows, cat, scope, param, value)
+# The value of row `i`, or `_NO_VALUE`
+_row_value(rows::_CSVRows, i::Integer) = i <= length(rows.values) ? rows.values[i] : _NO_VALUE
+
+function _push_row!(rows::_CSVRows, cat, scope, param, cell::AbstractString, value)
+    while length(rows.values) < length(rows.cats)   # (rows pushed to the four columns only)
+        push!(rows.values, _NO_VALUE)
+    end
     push!(rows.cats, string(cat))
     push!(rows.scopes, string(scope))
     push!(rows.params, string(param))
-    push!(rows.vals, val2str(to_value(value)))
+    push!(rows.vals, String(cell))
+    push!(rows.values, value)
     return rows
+end
+
+function add_row!(rows::_CSVRows, cat, scope, param, value)
+    v = to_value(value)
+    return _push_row!(rows, cat, scope, param, val2str(v), v)
 end
 
 # A row of a simulation parameter: its literal (`_csv_text`) as it is (the empty text as `<empty>`, like `add_row!`)
 function _add_param_row!(rows::_CSVRows, cat, scope, param, value)
     text = _csv_text(value)
-    push!(rows.cats, string(cat))
-    push!(rows.scopes, string(scope))
-    push!(rows.params, string(param))
-    push!(rows.vals, isempty(text) ? "<empty>" : text)
-    return rows
+    return _push_row!(rows, cat, scope, param, isempty(text) ? "<empty>" : text, value)
 end
 
-# Writes rows as a state file: TOML or CSV (`format`, by default by the extension of `path`; see StateFiles.jl)
-function _write_rows(path::AbstractString, rows::_CSVRows; format::Symbol = _state_format_of(path))
-    format === :toml && return _write_toml_rows(path, rows)
+# Writes rows as a state file: TOML or CSV (`format`, by default by the extension of `path`; see StateFiles.jl). A path
+# a state file can't take (a figure manifest's name, a folder, a link, a TOML file that isn't a state file) is refused
+# before anything is written (`_state_write_problem`). `strict` (TOML): refuse rows whose known value TOML can't keep.
+function _write_rows(path::AbstractString, rows::_CSVRows; format::Symbol = _state_format_of(path), strict::Bool = false)
+    problem = _state_write_problem(path)
+    isnothing(problem) || throw(ArgumentError(problem))
+    format === :toml && return _write_toml_rows(path, rows; strict)
     mkpath(dirname(abspath(path)))
     CSV.write(path, DataFrame(Category = rows.cats, Scope = rows.scopes, Parameter = rows.params, Value = rows.vals))
     return path
@@ -254,6 +275,7 @@ function _raw_value(raw, cat, scope, key)
     isnothing(raw) && return nothing
     r = get(get(get(raw, string(cat), Dict()), string(scope), Dict()), string(key), nothing)
     isnothing(r) && return nothing
+    r isa _DecodedText && return r.text   # (a TOML text row: its text as it is)
     return r == "<empty>" ? "" : _unquoted_text(String(r))
 end
 
@@ -1427,6 +1449,9 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
     csv_dir = dirname(abspath(csv_filename))
 
     try
+        # (before anything is written, also the blueprint folder: a path the state file can't take)
+        problem = _state_write_problem(csv_filename)
+        isnothing(problem) || throw(ArgumentError(problem))
         rows = _CSVRows()
 
         # --- 1. CATEGORY: Metadata ---

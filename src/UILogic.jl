@@ -3511,6 +3511,20 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             end
         end
 
+        # (the state file is checked before any file of the export is written: a figure manifest's name, a folder or a
+        # TOML file that isn't a state file is never replaced)
+        state_dir = is_anim ? joinpath(get_figure_path(), "animations") : joinpath(get_figure_path(), "figures")
+        state_name = base_name
+        if !is_anim && get(manager.ui[:export], :create_savefolder, false) === true
+            state_dir, state_name = joinpath(state_dir, base_name), basename(base_name)
+        end
+        problem = (is_anim || !isempty(formats)) ?
+                  _state_write_problem(joinpath(state_dir, state_name * _state_ext(_default_state_format()))) : nothing
+        if !isnothing(problem)
+            _report(:error, "Not exported: the state file can't be written: $problem.")
+            return
+        end
+
         # a playing animation would move the slider while the frames are recorded
         _stop_animation!()
         was_locked = _hold_camera!(plot_layout)
