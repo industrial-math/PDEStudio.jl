@@ -23,7 +23,7 @@ Two kinds of files can be loaded:
 *   **State files** (exports and presets), TOML (`.toml`) or CSV (`.csv`), see *State files: TOML and CSV* below: values only, parsed safely. A state file that names a *blueprint* (the code that builds its configuration, see below) runs that code when it loads; one without never runs code. (A figure manifest, `.figure.toml`, is no state file: the studio says so and loads nothing; draw it with `render_figure`.)
 *   **Julia files** (`.jl`) whose last expression is the `SimulationConfig`, or a function without arguments (no positional, optional or keyword arguments) that returns it; anything else is an error. The file runs in the target module (`set_target_module!`) and becomes the last of the configuration's `sources` (moved there if the configuration lists it elsewhere): runs include it after the helper files, so it may use and override what they define, and exports copy it into their blueprint.
 
-> **⚠️ Code execution:** loading a Julia file, or a CSV that names a blueprint (see below), **runs that code with your rights**. Only load files you trust. In the studio, such a file needs a second click on **Load**: the first one only shows the warning in the status line. The second click confirms that file as it was at the first one: the file itself and, for a CSV, its blueprint (the digest of its files, which is all the code it runs, or its function); another file under the same name (a new upload) or a change in between asks again. A blueprint that ran in this session doesn't ask again: other CSV files with the same blueprint load with one click. For a Julia file, the files its code includes (`include("helper.jl")`) are **not** covered: a change of those between the two clicks runs without a new warning.
+> **⚠️ Code execution:** loading a Julia file, or a state file (TOML or CSV) that names a blueprint (see below), **runs that code with your rights**. Only load files you trust. In the studio, such a file needs a second click on **Load**: the first one only shows the warning in the status line. The second click confirms that file as it was at the first one: the file itself and, for a state file, its blueprint (the digest of its files, which is all the code it runs, or its function); another file under the same name (a new upload) or a change in between asks again. A blueprint that ran in this session doesn't ask again: other state files with the same blueprint load with one click. For a Julia file, the files its code includes (`include("helper.jl")`) are **not** covered: a change of those between the two clicks runs without a new warning.
 
 The load button turns **green** when the file was read; press *Run Simulation* to compute and show it. A file of
 another configuration loaded into a window that shows data keeps its view (plotted axes, field, component, animation,
@@ -32,7 +32,7 @@ the file's choices.
 
 **File dialog:** *Browse…* uses the tools the operating system brings: AppleScript on macOS, PowerShell on Windows, `zenity` or `kdialog` on Linux (GNOME, KDE and most desktops install one of them; otherwise install `zenity`, or type the path or drop the file). `PDEStudio.FILE_DIALOG[]` can be replaced by any function returning a path.
 
-**In a browser (WGLMakie):** *Browse…* opens the browser's own file picker, and files can be dropped onto the studio; both **upload** the file to the computer running Julia, so a studio served from a remote compute node loads configurations from your own computer. The files are stored under `<save path>/Uploads/<name>/` and loaded like the *Load* button (files that run code ask for the second click). Choose (or drop) the files that belong together at once: a CSV **with the files of its blueprint folder** (the source files and its `blueprint.csv`, which tells the studio where each file belongs), or a Julia file with the helpers it includes relative to `@__DIR__`; they are stored where the loader finds them. A browser's file picker and a drop take files of one folder: a blueprint whose files lie in subfolders (`lib/solvers.jl`) can't be chosen together with its CSV. Copy such an export (the CSV and its blueprint folder) to the computer running Julia and load it there. Uploads are limited to 20 MB per file. If the browser doesn't open the picker right away (it only does so shortly after a click), a small panel asks for one more click on *Choose file…*.
+**In a browser (WGLMakie):** *Browse…* opens the browser's own file picker, and files can be dropped onto the studio; both **upload** the file to the computer running Julia, so a studio served from a remote compute node loads configurations from your own computer. The files are stored under `<save path>/Uploads/<name>/` and loaded like the *Load* button (files that run code ask for the second click). Choose (or drop) the files that belong together at once: a state file (TOML or CSV) **with the files of its blueprint folder** (the source files and its `blueprint.csv`, which tells the studio where each file belongs), or a Julia file with the helpers it includes relative to `@__DIR__`; they are stored where the loader finds them. A browser's file picker and a drop take files of one folder: a blueprint whose files lie in subfolders (`lib/solvers.jl`) can't be chosen together with its state file. Copy such an export (the state file and its blueprint folder) to the computer running Julia and load it there. Uploads are limited to 20 MB per file. If the browser doesn't open the picker right away (it only does so shortly after a click), a small panel asks for one more click on *Choose file…*.
 
 If the file needs more parameter sliders or other physical dimensions than the open window has, the buttons turn **orange**: the configuration is staged, and the next click on *Run Simulation* rebuilds the whole window with the new limits, applies the file and runs it. (Save your current look as a preset first if you want to keep it.) Without an open window, the limits are applied directly.
 
@@ -53,11 +53,11 @@ Opening stored runs needs a PDEStudioCore with `config_from_files` (the release 
 ### 🧩 Blueprints and Realizations
 
 A configuration has two parts. Its **blueprint** is the code that builds it: the configuration file with the files
-it includes, or a function of a package. A CSV file is a **realization** of a blueprint: it holds the concrete values
+it includes, or a function of a package. A state file (TOML or CSV) is a **realization** of a blueprint: it holds the concrete values
 (resolution, parameters, the sweep, which methods are active) and names the blueprint. Several CSV files can name
 the same blueprint: one general configuration, and a file per resolution, method or figure.
 
-**An export writes both.** Next to `<name>.csv`, the code is copied into a folder named after the configuration
+**An export writes both.** Next to its state file `<name>.toml` (or `<name>.csv`), the code is copied into a folder named after the configuration
 file and the content of the code, e.g. `dmr-3fa9c2e1/`:
 
 *   the files of `sources`, and **the files they include themselves** (helpers such as `include("lib/solvers.jl")`,
@@ -265,11 +265,16 @@ again by default, set the switch (e.g. in your `startup.jl`, after `using PDEStu
 PDEStudio.DEFAULT_STATE_FORMAT[] = :csv   # :toml is the default
 ```
 
-**Converting.** [`convert_state_file`](@ref) converts a state file both ways without loss (the same rows, the same
-values: it loads exactly like the original; the rows come out in a fixed order). It reads the new file back before it
-writes it: a value that would read back differently (another type, another text in a label) is an error naming the
-row, and nothing is written. A hand-written CSV cell that isn't the studio's own text, such as `1e3`, is converted as
-its value (`1000.0`); labels and other text rows keep their text.
+**Converting.** [`convert_state_file`](@ref) converts a state file both ways. What it guarantees is checked: it reads
+the new file back before it puts it in place, and the new file must hold the same rows (no row more or less) with the
+same values and types, also of the elements (`Any[0xff]` holds a `UInt8`), and the same text in the text rows; else it
+is an error naming the row (with both types where the texts agree), and nothing is written. So a file converts only
+where the other format can say it: TOML holds every value of a CSV, but a CSV cell can't hold everything a TOML
+value can (a `UInt64` the cell writes as an integer, a `Float32` look option the cell writes as `0.1`, a label of the
+text `"<empty>"` with its quotes): such a file stays TOML. The rows come out in a fixed order. A hand-written CSV cell
+that isn't the studio's own text, such as `1e3`, is converted as its value (`1000.0`); labels and other text rows keep
+their text. The new file never replaces a folder, a link or another file that isn't a regular file, an existing file
+only with `force = true`, and a TOML file that isn't a state file (a figure manifest, `Project.toml`) not at all.
 
 ```julia
 convert_state_file("figures/profile.csv")                      # -> figures/profile.toml
@@ -392,7 +397,9 @@ another `format` is an error that says so.
 3.  Text rows are strings: labels, text options (such as the title), metadata, objects. A label `"24"` stays the text
     `24`.
 4.  Anything else is its literal, `{ julia = "<literal>" }` (a `Rational`, a complex number, `nothing`, a matrix, an
-    integer beyond `Int64`). A literal names its own type and needs no `[types]` entry.
+    integer beyond `Int64`, a vector of `Any` with elements of other types than TOML's). A literal names its own type
+    and needs no `[types]` entry. A table of the one key `julia` is always a literal, so a dictionary of that one key
+    is written as its literal too.
 
 The studio writes a `[types]` entry only where rule 2's default and rule 1 don't already give the type, so an export
 usually has none; simulation parameters that are Symbols, `Float32` or tuples get one:
@@ -447,7 +454,14 @@ silently different value:
     it is whole;
 *   a type name the parser doesn't know (`"Float33"`, any code) is an error; an entry that disagrees with the
     option's default wins;
-*   a `[types]` entry for a text row or for a `{ julia = … }` literal is an error;
+*   a `[types]` entry for a text row or for a `{ julia = … }` literal is an error, and so is an entry that isn't a
+    type name under a key of a scope table (`missing = {}`, `[types.simulation] Shared = "Int64"`);
+*   an option whose default is `true` or `false` takes `true` or `false` only (`rasterization_enabled = 1` is an
+    error, also with a declared type); numeric options take TOML's numbers (`animation_FPS = 12.5`);
+*   the same row twice, in tables spelled differently (`[simulation.Shared]` and `[Simulation.Shared]`), and the same
+    key twice in `[key, value]` pairs (`[[1, 2], [1, 3]]`, also `1` and `1.0` of a `Dict{Any, …}`) are errors; a CSV
+    keeps its last row of a key, as before;
+*   `version` in `[meta]` is the integer 1 (not `true`);
 *   `types`, like `meta` and `provenance`, is a reserved table name.
 
 The types live apart from the values: **copy a `[simulation.*]` block together with its `[types]` entries.** Without
@@ -456,12 +470,25 @@ them the file still loads, but the values have TOML's own types (`limiter = "min
 `[types]` table is read the same way. Files of a development version of this format that used the tags
 `{ symbol = … }` or `{ tuple = … }` are refused with a message: export them again.
 
-The studio checks every file it writes: each value reads back with its type (and each text row as its text), else it
-is written as its literal. So exporting, loading and exporting again gives the same file (but for the time stamp),
-from TOML as from CSV.
+The studio checks every TOML file it writes: each row reads back with the value and type the writer was given,
+compared recursively (and each text row as its text), else it is written as its literal. An export writes the values
+of the studio and of the configuration themselves where their CSV cell would lose the type (a `Float32` option, a
+`UInt64` parameter); the preset editor keeps the values of the preset file in the rows it doesn't change, and refuses
+to save a value TOML can't keep (the preset stays as it was). So exporting, loading and exporting again gives the same
+file (but for the time stamp), and a preset saved unchanged holds the same values.
+
+Limits: TOML's numbers are `Int64` and `Float64`, and some types are read from them. A declared `BigFloat` starts
+from the `Float64` TOML reads (`0.1` under `BigFloat` is `BigFloat(0.1)`, not `big"0.1"`); write a `BigFloat` of more
+precision as a literal (`{ julia = "big\"0.1\"" }`); the studio writes a `BigFloat` as the `Float64` of its cell, as
+in a CSV. An integer beyond `Int64` (`Int128`, `UInt64`) is a literal; under a declared `Int128` or `UInt64` type a
+TOML integer is limited to `Int64`'s range. A float under `Float32` or `Float16` is rounded as `Float32(x)` would:
+`1e39` becomes `Inf32` and `1e-50` zero, without an error. A value whose literal doesn't say its element types (the
+studio's literal of `Any[Int32(1)]` is `Any[1]`) reads back as that literal says, in TOML as in a CSV.
 
 Data tables stay CSV: the plotted numbers (`table.csv` → `table_data.csv`), rates and External Series files are
-not state files. A figure manifest (`.figure.toml`) points to panel state files of either format with its `csv` key.
+not state files. A figure manifest (`.figure.toml`) points to panel state files of either format with its `csv` key; the name
+`<name>.figure.toml` is the manifest's: no state file is written under it (an export named `paper.figure.png` is
+refused before anything is written), and no state writer overwrites an existing TOML file that isn't a state file.
 
 ## Data buttons, number tables and data from outside
 

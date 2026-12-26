@@ -106,12 +106,19 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   the option's default gives it (`color_map = "viridis"` is a Symbol), else a `[types.<table>.<scope>]` table under the
   same key (`cfl = "Float32"`, `limiter = "Symbol"`, `stencil = "Tuple{Int64, Float64}"`; dictionaries with keys that
   aren't text as `[key, value]` pairs); labels and other text rows are always strings; values without a TOML form are
-  their literal (`{ julia = "1//2" }`). Hand edits are checked strictly: a `[types]` entry without its value, an
-  unknown type name or a value that doesn't fit its type is an error naming table and key. Both formats are read through the same entry points (`set_sim_config!`, *Load*, drag and
+  their literal (`{ julia = "1//2" }`, also a dictionary of the one key `julia`). Hand edits are checked strictly: a
+  `[types]` entry without its value or that isn't a type name, an unknown type name, a value that doesn't fit its type,
+  a non-Boolean value of an option whose default is a Bool, the same row in two tables spelled differently and a key
+  twice in `[key, value]` pairs are errors naming table and key. Both formats are read through the same entry points (`set_sim_config!`, *Load*, drag and
   drop, *Browse…*, browser uploads, `set_plot_preset!`, `set_sim_preset!`, the preset editor, figure-manifest panels),
-  and load exactly alike: the studio checks every value it writes. The preset lists show presets of both formats.
-  New `convert_state_file(src; dest, force)` converts a state file between CSV and TOML without loss; it reads the
-  new file back first and refuses (naming the row, writing nothing) a value that would read back differently. A figure
+  and load exactly alike: the studio checks every value it writes, with the types of its elements. Exports and the
+  preset editor write values with the types the CSV cell would lose (`Float32` options, `UInt64` parameters). The
+  preset lists show presets of both formats, described by the file that applying the preset reads.
+  New `convert_state_file(src; dest, force)` converts a state file between CSV and TOML; it reads the new file back
+  first and refuses (naming the row, writing nothing) a missing or extra row or a value that would read back
+  differently, also in the type of an element. No state writer replaces a folder, a link or a TOML file that isn't a
+  state file, or writes a file named `<name>.figure.toml` (an export of such a name is refused before it writes
+  anything); the converter replaces an existing file only with `force = true`. A figure
   manifest given to the studio (*Load*, a drop) is refused with a message that points to `render_figure`. Docs:
   *File Operations*, section *State files: TOML and CSV*.
 
