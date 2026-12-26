@@ -4,6 +4,8 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.9.6 - 2026-12-26
+
 ### Added
 
 - **Publication figures: `render_figure` and figure manifests.** A small TOML file (`<name>.figure.toml`, version 1)
