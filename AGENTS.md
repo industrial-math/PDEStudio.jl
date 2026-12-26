@@ -131,8 +131,9 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   report is the strict check.
 - Publishing (`_check_destinations`, `_publish!` in `src/Figures.jl`): destinations are checked before drawing and
   again before the move (no folder, link, special file or input is ever replaced), the files are renamed into place
-  (never `mv(...; force = true)`, whose fallback removes recursively), and a failing move puts the previous files back;
-  `_FIGURE_PUBLISH_HOOK` is its test seam. A batch refuses manifests whose outputs collide (`_batch_collisions`).
+  (never `mv(...; force = true)`, whose fallback removes recursively), and a failing move puts the previous files back
+  (only targets it installed, checked by inode; when putting back fails, the backups and the stage stay and are named);
+  `_FIGURE_PUBLISH_HOOK` (before each move) and `_FIGURE_PAGE_HOOK` (the fitted page) are test seams. A batch refuses manifests whose outputs collide (`_batch_collisions`).
 - Page fitting (`_fit_page!` in `src/Figures.jl`, after `_page_scale!`): a shared legend at an edge is laid out with
   `tellwidth`/`tellheight` off, so it gets `nbanks` raised until it fits the cells it spans (else an error), and a tag
   whose text overlaps any text of the page (`_text_boxes`, from the blocks' `blockscene` text plots) is lifted above its
@@ -140,10 +141,14 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   guide or tag that doesn't fit.
 - Correctness gates (`_render_panel_csv!`, `_render_panel!`): a panel fails rather than differ from its CSV. The
   CSV's choices in the data menus (`_PANEL_SELECTIONS`) must be the effective selections after the run
-  (`_check_panel_selections`; the ordinary studio still falls back), `:reference_error` switches `_ERROR_FIELD` on for
-  the panel's load only, stored runs must all be opened, `manager.failed_runs` must be empty, every axis must show a
-  finite value of a data plot (`_axis_shows_values`), and an Error-level log record during a panel fails it
-  (`_WarnCollector.errors`). Run files come from the panel's own run (`manager.run_file_list`, recorded by
+  (`_check_panel_selections`; the ordinary studio still falls back), the comparison must be the CSV's
+  (`_check_panel_comparison`: target laid out, no unmatched *Compare Values* entry, the identities the export recorded in
+  `Metadata, General, compare_resolved`), `_ERROR_FIELD` is set from the CSV for the panel's load only
+  (`_panel_error_field`), a reference that fails (`manager.reference_failures`) or a font file that is gone fails it,
+  stored runs must all be opened, `manager.failed_runs` must be empty, every axis must show a finite value of a data
+  plot (`_axis_shows_values` with `_panel_data_plots`: cache primitives and External Series, not decoration), and an
+  Error-level log record during a panel fails it (`_WarnCollector.errors`). Loaders that catch errors rethrow
+  interrupts, also wrapped ones (`_is_interrupt`). Run files come from the panel's own run (`manager.run_file_list`, recorded by
   `_run_simulations`), not from a second dry run; a file gone afterwards fails closed.
 - State isolation (`_session_settings`, `_restore_window_settings!`, `_restore_process_settings!` in `src/Figures.jl`):
   each panel starts from the caller's mode, dimensions and parameter sliders, and target module, statistic registry,

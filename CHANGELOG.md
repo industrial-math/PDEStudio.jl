@@ -83,6 +83,23 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   digests cover, the SVG's size in CSS pixels, the identity of External Series in shared legends (their label), and
   a release script that verifies the kept reports before rebuilding.
 
+- **Publication figures: comparisons, references and reports checked further.** A compared field list shows the
+  fields the CSV names (u − u_ref included: each panel gets `set_error_field!` from its CSV, on where it shows or
+  compares the field, off otherwise, whatever the session has) or the panel fails, also for an entry of *Compare
+  Values* that matches nothing. Exports record what a comparison resolved to (`Metadata, General, compare_resolved`,
+  and the setting `error_field`: new rows, ignored by a load), so `all` fields must be the same again; reports record
+  each panel's comparison (`compare_target`, `compare`) and a verified render must show it. A reference solution that
+  can't be evaluated fails the panel, and an interrupt while it is evaluated (or a legend or colourbar is built) stops
+  the render instead of being logged. A reference slope no longer counts as data of a panel whose curves are all NaN.
+  A font file a panel names that is gone fails the panel (it was drawn from the session's cache before), and font
+  files are fingerprinted before their panel is drawn. When putting back the previous files after a failed move fails
+  as well, they are kept in the temporary folder and named in the error (they were deleted and the error claimed
+  success); only files the render installed are removed. Reports are checked for consistent roles, panels and repeated
+  digests, at least one run file per panel, `render.digests = true`, no version 1 with digests and a version 3 report
+  with outputs, and the manifest's entry first; a panel CSV given through `..` in the manifest verifies. A batch with
+  an output folder that can't be read fails that manifest only. The statistic registry is restored with its values
+  (a list changed in place leaked before). A shared legend that still doesn't fit after the last fitting step fails.
+
 ### Fixed
 
 - `launch_plotter(config)` (also with a function or run files) no longer fails with "the sources of a loaded export
