@@ -8369,6 +8369,139 @@ ingroup("agent") && @testset "Figure hardening 2: correctness gates and state is
     fresh_studio!()
 end
 
+ingroup("agent") && @testset "Figure hardening 3: layout of shared legends and tags, batches, moved stores (headless)" begin
+    # Fixes of the figure bug hunt (plans/2026-12-26-bughunt-A.md, -B.md; task T43): a shared legend at an edge of the
+    # page fits the cells it spans (wrapped into more rows or columns of entries) or the render fails; a tag never
+    # lies on a title that reaches into its corner; a batch goes on after a failing manifest; a verification against a
+    # copied store compares the run files by content. Expected values come from the fixtures (the files the studio's
+    # simulations wrote, the PNG's pixels, the manifest's page width), not from the code under test.
+    P = PDEStudio
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    loadpng(f) = P.Makie.FileIO.load(f)
+    sha(f) = bytes2hex(open(P.SHA.sha256, f))
+    rgb(c) = (Float64(P.Makie.red(c)), Float64(P.Makie.green(c)), Float64(P.Makie.blue(c)))
+    white(c) = all(>=(0.98), rgb(c))
+    magenta(c) = (x = rgb(c); x[1] > 0.8 && x[2] < 0.3 && x[3] > 0.8)
+    dark(c) = all(<(0.3), rgb(c))
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+    function manifest(file, panels, extra = ""; figure = "unit = \"pt\"\nwidth = 534")
+        body = "[figure]\nversion = 1\n$figure\n"
+        for (id, csv, r, c, tag) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n" *
+                    (isempty(tag) ? "" : "tag = $(repr(tag))\n")
+        end
+        write(file, body * extra)
+        return file
+    end
+    guide(edge) = "\n[[guide]]\nid = \"leg\"\nkind = \"legend\"\nmembers = [\"a\", \"b\"]\nedge = \"$edge\"\n"
+
+    # --- fixtures: lines panels exported by the studio (the run files their simulations wrote recorded) ---
+    launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+    runs = Set(readdir(joinpath(store, "data")))
+    @test length(runs) == 12                                     # (test_heat_1d: 4 methods × 3 values of r)
+    studio_export(joinpath(paper, "lines"); formats = [:png])
+    for i in 1:8                                                 # (a legend far wider than one panel when in a row)
+        studio_add_series!("very long legend label $i", [0.0, 0.5, 1.0], [0.1i, 0.2, 0.1])
+    end
+    studio_export(joinpath(paper, "long"); formats = [:png])
+    for i in 9:24                                                # (and far taller than one panel when in a column)
+        studio_add_series!("label $i", [0.0, 1.0], [0.04i, 0.5])
+    end
+    studio_export(joinpath(paper, "many"); formats = [:png])
+    studio_clear_series!()
+    # (one entry wider than the page's column, the panel's own legend inside its axis: no room kept for it)
+    studio_add_series!(repeat("W", 120), [0.0, 1.0], [0.0, 1.0])
+    studio_set!(:legend_add => :top)
+    studio_export(joinpath(paper, "wide"); formats = [:png])
+    studio_set!(:legend_add => :detached)
+    studio_clear_series!()
+    studio_option!(:labels, :title, repeat("W", 45))             # (a title much wider than the plot area)
+    studio_export(joinpath(paper, "title"); formats = [:png])
+    reset_plotter!()
+    @test Set(readdir(joinpath(store, "data"))) == runs          # (the exports added no run)
+
+    # 1. A shared legend at the bottom edge, much wider than its column: wrapped into rows of entries, inside the
+    # page; nothing of it cut at the page's left or right edge (A, finding 2)
+    fig = manifest(joinpath(paper, "leg.figure.toml"), [("a", "long.csv", 1, 1, ""), ("b", "long.csv", 2, 1, "")],
+                   guide("bottom"))
+    files = render_figure(fig; formats = [:png])
+    rep = report(files)
+    g = only(rep["guide"])
+    W, H = rep["page"]["panel_units"]
+    @test g["box"][1] >= -0.5 && g["box"][1] + g["box"][3] <= W + 0.5         # (inside the page's width)
+    @test any(o -> occursin(r"shared legend \"leg\" wrapped into \d+ rows", o), rep["render"]["operations"])
+    @test abs(size(loadpng(files[1]), 2) - 534 / 72 * 300) <= 1              # (the page width contract holds)
+    img = loadpng(files[1]); h = size(img, 1); ppu = size(img, 2) / W
+    legend_rows = max(1, h - ceil(Int, (g["box"][2] + g["box"][4]) * ppu)):min(h, h - floor(Int, g["box"][2] * ppu))
+    @test length(legend_rows) > 20
+    @test all(white, img[legend_rows, 1:2]) && all(white, img[legend_rows, end-1:end])   # (nothing cut at the edges)
+    # (every entry drawn: the legend's dark text pixels are spread over its rows, more than in one row of entries)
+    @test count(dark, img[legend_rows, :]) > 500
+    # 2. The same at the right edge, taller than the row it spans: wrapped into columns, inside the page's height
+    fig = manifest(joinpath(paper, "side.figure.toml"), [("a", "many.csv", 1, 1, ""), ("b", "many.csv", 1, 2, "")],
+                   guide("right"); figure = "unit = \"pt\"\nwidth = 800")
+    rep = report(render_figure(fig; formats = [:png]))
+    g = only(rep["guide"]); W, H = rep["page"]["panel_units"]
+    @test g["box"][2] >= -0.5 && g["box"][2] + g["box"][4] <= H + 0.5
+    @test any(o -> occursin(r"shared legend \"leg\" wrapped into \d+ columns", o), rep["render"]["operations"])
+    # 3. A legend whose single entry is wider than the columns: refused, naming the guide, nothing written
+    fig = manifest(joinpath(paper, "wide.figure.toml"), [("a", "wide.csv", 1, 1, ""), ("b", "wide.csv", 2, 1, "")],
+                   guide("bottom"))
+    build = joinpath(root, "build"); mkpath(build)
+    msg = errtext(() -> render_figure(fig; out = joinpath(build, "wide"), formats = [:png]))
+    @test occursin("shared legend \"leg\" doesn't fit", msg) && occursin("one entry per row", msg) &&
+          occursin("repair:", msg)
+    @test isempty(readdir(build))                                # (nothing written, no temporary folder left)
+
+    # 4. A two-line tag beside a title wider than its plot area: the tag is lifted above the title; in the box of the
+    # tag's magenta pixels there is no dark title pixel (A, finding 6)
+    fig = manifest(joinpath(paper, "tag.figure.toml"), [("a", "title.csv", 1, 1, "MMMMMMMMMMMM\nSecond line")];
+                   figure = "unit = \"pt\"\nwidth = 525\ntag_color = \"#ff00ff\"")
+    files = render_figure(fig; formats = [:png])
+    img = loadpng(files[1])
+    idx = findall(magenta, img)
+    @test length(idx) > 200
+    rows, cols = extrema(i[1] for i in idx), extrema(i[2] for i in idx)
+    @test count(dark, img[rows[1]:rows[2], cols[1]:cols[2]]) == 0
+    @test count(dark, img[rows[2]:end, cols[1]:cols[2]]) > 50   # (the title is there, below the tag)
+    @test any(o -> occursin("tag of panel \"a\" lifted above its title", o), report(files)["render"]["operations"])
+    # (the control: a tag beside the ordinary title isn't moved)
+    fig = manifest(joinpath(paper, "tag2.figure.toml"), [("a", "lines.csv", 1, 1, "(a)")];
+                   figure = "unit = \"pt\"\nwidth = 525\ntag_color = \"#ff00ff\"")
+    @test !any(o -> occursin("lifted", o), report(render_figure(fig; formats = [:png]))["render"]["operations"])
+
+    # 5. A batch goes on after a failing manifest: the one after it is rendered, with the fixture's runs and bytes
+    bdir = joinpath(paper, "batch"); mkpath(bdir)
+    m1 = manifest(joinpath(bdir, "m1.figure.toml"), [("a", "../lines.csv", 1, 1, "")])
+    m2 = manifest(joinpath(bdir, "m2.figure.toml"), [("a", "../lines.csv", 1, 1, "")];
+                  figure = "unit = \"pt\"\nwidth = 50\nmin_scale = 1")
+    m3 = manifest(joinpath(bdir, "m3.figure.toml"), [("a", "../lines.csv", 1, 1, "")])
+    r = render_figures([m1, m2, m3]; save_path = store, formats = [:png], digests = true, io = devnull)
+    @test [x.status for x in r.rows] == [:rendered, :failed, :rendered] && r.failed == 1 && r.outcome == 1
+    @test !isfile(joinpath(bdir, "m2.png")) && !isfile(joinpath(bdir, "m2.render.toml"))
+    rep3 = P.TOML.parsefile(joinpath(bdir, "m3.render.toml"))
+    @test Set(f["name"] for f in only(rep3["panel"])["run_files"]) == runs
+    @test length(only(rep3["panel"])["run_files"]) == length(runs)
+    out = only(rep3["render"]["outputs"])
+    @test out["sha256"] == sha(joinpath(bdir, "m3.png")) && out["bytes"] == filesize(joinpath(bdir, "m3.png"))
+    @test only(rep3["panel"])["csv_sha256"] == sha(joinpath(paper, "lines.csv"))
+
+    # 6. The store copied elsewhere: verified by content (noted), a changed run file there is named as drift
+    store2 = joinpath(root, "store_copy"); cp(store, store2)
+    v = verify_figure(m3; save_path = store2)
+    @test v.ok && any(n -> occursin("used the store", n) && occursin(store2, n), v.notes)
+    f = joinpath(store2, "data", first(sort(collect(runs))))
+    write(f, [read(f); 0x20])
+    v = verify_figure(m3; save_path = store2)
+    @test !v.ok && only(v.drift).file == f
+    @test verify_figure(m3; save_path = store).ok              # (the original store is untouched)
+    fresh_studio!()
+end
+
 ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin
     fresh_studio!()
     # an export of a configuration with its own sources: loading it binds its blueprint

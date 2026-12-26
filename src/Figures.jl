@@ -517,7 +517,9 @@ end
 
 # The page's layout at the uniform scale `s` (units of the panels per unit of the page): gaps, margins and the tags
 # are page lengths, so they are divided by `s` in the panels' units. Returns the figure's width in units.
-function _layout_page!(fig, spec, tags, s)
+# A tag in `lift` (tag => the height of its panel's top protrusion, in the panel's units) is lifted above that
+# protrusion: above the title, which may reach into the corner when it is wider than the plot area.
+function _layout_page!(fig, spec, tags, s, lift = Dict{Label, Float64}())
     u = _LENGTH_UNITS[spec.unit]
     nrows, ncols = size(fig.layout)   # (the panels' cells, and those of shared guides)
     ncols > 1 && colgap!(fig.layout, spec.colgap * u / s)
@@ -526,7 +528,7 @@ function _layout_page!(fig, spec, tags, s)
     fontsize = spec.tag_fontsize * _LENGTH_UNITS[:pt] / s
     for label in tags   # (a little space towards the plot area below and to the right of the tag)
         label.fontsize[] = fontsize
-        label.padding[] = (0, 0.3fontsize, 0.3fontsize, 0)
+        label.padding[] = (0, 0.3fontsize, 0.3fontsize + get(lift, label, 0.0), 0)
     end
     resize_to_layout!(fig)
     return Float64(size(fig.scene)[1])
@@ -639,7 +641,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         _use_store!(store)
         fig = isnothing(spec.background) ? Figure() : Figure(; backgroundcolor = spec.background)
         tags = Label[]
-        drawn = Tuple{Vector{Any}, Union{Nothing, Label}}[]   # (the axes and the tag of each panel)
+        drawn = Tuple{Vector{Any}, Union{Nothing, Label}, Any}[]   # (the axes, the tag and the layout of each panel)
         # (a guide at the top or left edge takes the first row or column of the page: the panels move by one)
         roff = any(g -> g.edge === :top, spec.guides) ? 1 : 0
         coff = any(g -> g.edge === :left, spec.guides) ? 1 : 0
@@ -689,7 +691,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                                       "tag" => p.tag, "style" => style,
                                       "axes" => length(axes), "run_files" => run_files,
                                       "font_files" => _panel_font_files(), "warnings" => unique(collector.warnings))
-            push!(drawn, (axes, label))
+            push!(drawn, (axes, label, target))
             bp = _panel_blueprint(p.csv)
             isempty(bp) || (entry["blueprint"] = bp)
             digests && _panel_digests!(entry, p, track, hasher, stats0, changed_while)
@@ -703,12 +705,13 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         # one uniform scale s (panel units per page unit) so that the page is `width` wide: the gaps, margins and
         # tags are page lengths, so the layout's width depends on s; a fixed point, reached in a few steps
         Wp = spec.width * _LENGTH_UNITS[spec.unit]          # (the page width in units of 1/96 inch)
-        s, W = _page_scale!(fig, spec, tags, Wp)
+        # (then the shared legends wrapped and the tags lifted where they need it; the page laid out again)
+        s, W, fitted = _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
         H = Float64(size(fig.scene)[2])
         _check_page_size(spec, fmts, W * s * 0.75, H * s * 0.75)
         # where each panel landed: the plot area of its first axis, in units of the page figure (from the bottom left)
         # and its tag (the box of the tag's text with its padding), both in units of the page figure
-        for (entry, (axes, label)) in zip(report_panels, drawn)
+        for (entry, (axes, label, _)) in zip(report_panels, drawn)
             ax = first(axes)
             box = ax.layoutobservables.computedbbox[]
             entry["first_axis_box"] = Float64[box.origin..., box.widths...]
@@ -774,7 +777,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                                           "outputs" => outputs,
                                           "operations" => vcat(["uniform page scale $(round(s; sigdigits = 6))",
                                                                 "page tags ($(count(p -> !isempty(p.tag), spec.panels)))"],
-                                                               [r["operation"] for r in report_guides]),
+                                                               [r["operation"] for r in report_guides], fitted),
                                           "loaded" => _loaded_versions(),
                                           "project" => something(Base.active_project(), ""),
                                           "report_version" => _REPORT_VERSION, "digests" => digests),
@@ -829,7 +832,7 @@ end
 # in units: the gaps, margins and tags are page lengths, so the layout's width depends on s; a fixed point, reached in
 # a few steps. A page on which they leave no room for the panels (s would go to 0) is an error, as is one whose layout
 # doesn't settle; nothing is written then.
-function _page_scale!(fig, spec, tags, Wp)
+function _page_scale!(fig, spec, tags, Wp, lift = Dict{Label, Float64}())
     name = basename(spec.path)
     u = _LENGTH_UNITS[spec.unit]
     ncols = size(fig.layout)[2]
@@ -843,7 +846,7 @@ function _page_scale!(fig, spec, tags, Wp)
                      "the gaps, margins and tags (the page scale would go to 0)\n  repair: raise `width`, or lower " *
                      "`margin`, `colgap`, `tag_fontsize` or shorten the tags")
     s = 1.0
-    W = _layout_page!(fig, spec, tags, s)
+    W = _layout_page!(fig, spec, tags, s, lift)
     converged = false
     for _ in 1:100
         s_new = Wp / W
@@ -854,7 +857,7 @@ function _page_scale!(fig, spec, tags, Wp)
         end
         s = s_new
         W = try
-            _layout_page!(fig, spec, tags, s)
+            _layout_page!(fig, spec, tags, s, lift)
         catch e
             e isa InterruptException && rethrow()
             e isa InexactError || e isa OverflowError || rethrow()
@@ -870,6 +873,115 @@ function _page_scale!(fig, spec, tags, Wp)
     s = Wp / W
     (W > 0 && isfinite(s) && s >= _MIN_PAGE_SCALE) || noroom()
     return s, W
+end
+
+# The page laid out at its scale (`_page_scale!`), then fitted: a shared legend at an edge of the page is as wide (at
+# the top or bottom) or as high (at the right or left) as the cells it spans, which don't make room for it, so one that
+# overflows them is wrapped into one more row (or column) of entries at a time, and one that doesn't fit with one
+# entry per row is an error; a tag that overlaps text (a title wider than its plot area reaches into the tag's corner)
+# is lifted above its panel's top protrusion, and one that still overlaps text is an error. Nothing is written
+# before. Returns the scale, the layout's width and the operations done (for the report).
+function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
+    name = basename(spec.path)
+    lift = Dict{Label, Float64}()
+    ops = String[]
+    s, W = _page_scale!(fig, spec, tags, Wp, lift)
+    legends = [(g, b) for (g, b) in guides_drawn if b isa Legend && g.edge !== :cell]
+    banks0 = Dict(g.id => Int(b.nbanks[]) for (g, b) in legends)
+    for _ in 1:1000
+        changed = false
+        for (g, b) in legends
+            across = g.edge in (:top, :bottom) ? 1 : 2           # (the legend's length along its edge)
+            room = b.layoutobservables.suggestedbbox[].widths[across]
+            need = b.layoutobservables.computedbbox[].widths[across]
+            need <= room + 0.5 && continue
+            n = sum(e -> length(last(e)), b.entrygroups[]; init = 0)
+            if b.nbanks[] >= max(n, 1)
+                what, per, more = across == 1 ? ("width of the columns", "row", "columns (`cols`)") :
+                                                ("height of the rows", "column", "rows (`rows`)")
+                error("figure $name: the shared legend \"$(g.id)\" doesn't fit the $what it spans at the $(g.edge) " *
+                      "edge even with one entry per $per ($(round(need; digits = 1)) units, room " *
+                      "$(round(room; digits = 1))); nothing was written\n  repair: shorten the legend labels or title " *
+                      "in the studio and export the panels again, or let the guide span more $more, or place it in a " *
+                      "cell or at another edge")
+            end
+            b.nbanks[] = Int(b.nbanks[]) + 1
+            changed = true
+        end
+        if !changed
+            for (_, label, target) in drawn
+                (isnothing(label) || haskey(lift, label) || !_tag_overlaps(fig, label)) && continue
+                lift[label] = _top_protrusion(target)
+                changed = true
+            end
+        end
+        changed || break
+        s, W = _page_scale!(fig, spec, tags, Wp, lift)
+    end
+    for (g, b) in legends
+        k = Int(b.nbanks[])
+        k == banks0[g.id] && continue
+        push!(ops, "shared legend \"$(g.id)\" wrapped into $k $(g.edge in (:top, :bottom) ? "rows" : "columns") " *
+                   "of entries (to fit the cells it spans)")
+    end
+    for (p, (_, label, _)) in zip(spec.panels, drawn)
+        isnothing(label) && continue
+        haskey(lift, label) && push!(ops, "tag of panel \"$(p.id)\" lifted above its title (which reaches into " *
+                                          "the tag's corner)")
+        _tag_overlaps(fig, label) &&
+            error("figure $name: the tag of panel \"$(p.id)\" overlaps text of the page (a title or label of " *
+                  "another panel); nothing was written\n  repair: shorten the titles in the studio and export the " *
+                  "panels again, raise `colgap`/`rowgap`, or shorten the tag")
+    end
+    return s, W, ops
+end
+
+# The boxes [x0, y0, x1, y1] (in units of the page figure, from the bottom left) of the visible texts of `blocks`
+# (titles, labels, tick labels, legend entries, tags), but those of `except`
+function _text_boxes(blocks, except = nothing)
+    out = NTuple{4, Float64}[]
+    for b in blocks
+        (b === except || !hasproperty(b, :blockscene)) && continue
+        sc = b.blockscene
+        sc.visible[] || continue
+        for p in sc.plots
+            p isa Makie.Text && p.visible[] || continue
+            bb = Makie.boundingbox(p, :data)
+            lo, w = Makie.origin(bb), Makie.widths(bb)
+            (w[1] > 0 && w[2] > 0 && all(isfinite, lo) && all(isfinite, w)) || continue
+            push!(out, (lo[1], lo[2], lo[1] + w[1], lo[2] + w[2]))
+        end
+    end
+    return out
+end
+
+# The blocks (axes, legends, colourbars, labels) of a layout and of the layouts in it
+function _layout_blocks(gl)
+    out = Any[]
+    for c in gl.content
+        c.content isa GridLayout ? append!(out, _layout_blocks(c.content)) : push!(out, c.content)
+    end
+    return out
+end
+
+# Whether the text of the tag (its box without the padding) overlaps another text of the page (by more than half a
+# unit: glyph boxes of neighbours may touch)
+function _tag_overlaps(fig, label)
+    tb = label.layoutobservables.computedbbox[]
+    pad = label.padding[]
+    x0, y0 = tb.origin[1] + pad[1], tb.origin[2] + pad[3]
+    x1, y1 = tb.origin[1] + tb.widths[1] - pad[2], tb.origin[2] + tb.widths[2] - pad[4]
+    return any(_text_boxes(fig.content, label)) do (a0, b0, a1, b1)
+        min(x1, a1) - max(x0, a0) > 0.5 && min(y1, b1) - max(y0, b0) > 0.5
+    end
+end
+
+# How far the texts of a panel (its layout `target`) reach above its plot areas, in units: the tag is lifted by that
+# much (besides its usual gap), so it lies above the panel's titles
+function _top_protrusion(target)
+    bb = target.layoutobservables.computedbbox[]
+    top = bb.origin[2] + bb.widths[2]
+    return max(0.0, maximum((b[4] for b in _text_boxes(_layout_blocks(target))); init = top) - top)
 end
 
 # Points the save path at `store` without creating folders in it (PDEStudioCore's `set_save_path!` creates `data/`
