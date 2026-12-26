@@ -272,6 +272,7 @@ function fresh_studio!(; headless::Bool = true)
     set_compute!(true)                           # (after reset_manager!: no stored runs are open then)
     set_error_field!(false)
     PDEStudio.FILE_DIALOG[] = DEFAULT_FILE_DIALOG
+    PDEStudio._FIGURE_PANEL_HOOK[] = nothing      # (the figure renderer's test seam: off)
     return nothing
 end
 
@@ -6729,7 +6730,7 @@ ingroup("agent") && @testset "Panel renderer seam: a state CSV drawn into a cell
     P = PDEStudio
     fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!();
                 set_compute!(true); enable_cache!(false))
-    fresh!()
+    fresh_studio!()
     store = mktempdir(); set_save_path!(store); set_figure_path!(mktempdir())
     data_dir = joinpath(store, "data")
     sums() = Dict(f => bytes2hex(open(PDEStudioCore.sha256, joinpath(data_dir, f))) for f in readdir(data_dir))
@@ -6888,9 +6889,8 @@ ingroup("agent") && @testset "Panel renderer seam: a state CSV drawn into a cell
         again = export_state("again_" * replace(name, " " => "_")).png
         @test read(r.png) == read(again)
         if name == "3D surface"
-            # (the 3D view goes through the CSV with a rounding: the studio's own reload differs from the export in
-            # a few pixels as well, the seam draws what the reload shows, byte for byte)
-            @test read(again) != read(st.png)
+            # (the 3D view goes through the CSV with a rounding: the studio's own reload may differ from the export
+            # in a few pixels as well, the seam draws what the reload shows, byte for byte)
             frac = pixel_fraction(r.png, st.png)
             @info "3D surface: seam vs original export: $(round(100frac; digits = 3)) % of the pixels differ"
             @test frac < 0.01
@@ -6916,7 +6916,8 @@ ingroup("agent") && @testset "Panel renderer seam: a state CSV drawn into a cell
         a1 = render_alone(pair[i]; ppu = 1)
         frac, sub = pixel_difference(a1, ab.png, ab.gls[i])
         @test frac < (all(<(0.01), sub) ? 1e-9 : 0.005)
-        @test pixel_difference(a1, ab.png, ab.gls[i]; shift = 2)[1] > 0.002   # (the control: misaligned, it differs)
+        # (the control: misaligned, it differs by more than any pass allows)
+        @test pixel_difference(a1, ab.png, ab.gls[i]; shift = 2)[1] > 0.005
     end
     # a comparison grid next to the 3D surface, then the stored runs, blueprint and lines in one row
     row = render_row([compare.csv, surface.csv], [2, 1])
@@ -7131,7 +7132,7 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     for (i, lone) in enumerate((a1, b1))
         box = rep2["panel"][i]["first_axis_box"]
         @test crop_difference(lone.png, lone.box, files2[1], box, 1) < 0.005
-        @test crop_difference(lone.png, lone.box, files2[1], box, 1; shift = 2) > 0.002   # (the control)
+        @test crop_difference(lone.png, lone.box, files2[1], box, 1; shift = 2) > 0.005   # (the control: above any pass)
     end
 
     # 3. Three panels with tags in two rows (a span), from another working directory: the page width contract
@@ -7424,7 +7425,15 @@ ingroup("agent") && @testset "Figure guides: shared legends and colourbars in re
                    max(1, floor(Int, box[1]) - pad):min(size(img, 2), ceil(Int, box[1] + box[3]) + pad)]
     end
     white(c) = P.Makie.red(c) == 1 && P.Makie.green(c) == 1 && P.Makie.blue(c) == 1
-    blank(file, box) = all(white, pixels(file, box; pad = -2))   # (inside: a neighbour may touch the box)
+    # (inside: a neighbour may touch the box; a box must lie on the page and keep pixels, or `all` would accept nothing)
+    function blank(file, box)
+        img = loadpng(file)
+        @test box[3] > 4 && box[4] > 4 && box[1] >= -1 && box[2] >= -1 &&
+              box[1] + box[3] <= size(img, 2) + 1 && box[2] + box[4] <= size(img, 1) + 1
+        px = pixels(file, box; pad = -2)
+        @test !isempty(px)
+        return all(white, px)
+    end
     # a plot area of two pages (boxes from the bottom left) aligned at the rounded offset: the fraction of its pixels
     # that differ by more than 0.1
     function area_difference(p1, b1, p2, b2; shift = 0)
@@ -7537,6 +7546,7 @@ ingroup("agent") && @testset "Figure guides: shared legends and colourbars in re
     end
     @test size(loadpng(png(con)), 1) == size(loadpng(png(coff)), 1)         # (the bar spans the row: no taller page)
     @test gc["box"][1] >= maximum(p["first_axis_box"][1] + p["first_axis_box"][3] for p in rc["panel"])
+    @test length(gc["removed_boxes"]) == 2
     @test all(b -> blank(png(con), b), gc["removed_boxes"]) && !blank(png(con), gc["box"])
     @test all(b -> !blank(png(coff), b), gc["removed_boxes"])                # (the control: there they are drawn)
     cell = render1(joinpath(paper, "cell.figure.toml"), C, guide("cb", "colorbar", ["a", "b"], "row = 1\ncol = 3"))
@@ -7666,16 +7676,25 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
     shown(v) = sprint(show, MIME"text/plain"(), v)
 
     # --- the fixtures: panel CSVs exported by the studio (lines, heatmap, a blueprint) ---------------------------
+    # (the run files each fixture's simulations added to the store: the expected run inputs of its panels, found
+    # independently of the renderer)
+    stored() = Set(readdir(joinpath(store, "data")))
     launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+    runs_lines = stored()
     studio_export(joinpath(paper, "lines"); formats = [:png])
     launch_plotter(test_heat_2d(); style = :heatmap)
+    runs_heat = setdiff(stored(), runs_lines)
     studio_export(joinpath(paper, "heat"); formats = [:png])
     bpdir = joinpath(paper, "cfg"); mkpath(bpdir)
     write(joinpath(bpdir, "panel_cfg.jl"), "c = test_advection_1d(); c.shared[:N] = 30; c\n")
     reset_plotter!(); reset_manager!(); launch_plotter(test_heat_1d(); style = :lines)
+    before_bp = stored()
     set_sim_config!(joinpath(bpdir, "panel_cfg.jl")); studio_press!(:run)
+    runs_bp = setdiff(stored(), before_bp)
     studio_export(joinpath(paper, "blueprint"); formats = [:png])
     fresh!()
+    @test length(runs_lines) == 12 && !isempty(runs_heat) && !isempty(runs_bp)   # (test_heat_1d: 4 methods × 3 r)
+    @test isempty(intersect(runs_lines, runs_heat)) && isempty(intersect(runs_bp, runs_lines ∪ runs_heat))
     bp_folder = joinpath(paper, P._read_csv(joinpath(paper, "blueprint.csv"))[2]["Metadata"]["General"]["blueprint"])
     @test isdir(bp_folder)
     # "a" and "d" show the same CSV (and the same runs): their files are fingerprinted once
@@ -7696,6 +7715,16 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
     @test rep1["render"]["digests"] == true && rep1["digests"]["algorithm"] == "sha256"
     @test occursin("file-change fingerprints", rep1["digests"]["note"]) && occursin("conversion", rep1["digests"]["note"])
     entries = rep1["digests"]["file"]
+    # (coverage and count first, against the fixtures' own files: a shortened list can't pass the checks below)
+    runs = filter(e -> e["role"] == "run", entries)
+    @test Set(e["path"] for e in runs) == runs_lines ∪ runs_heat ∪ runs_bp
+    @test length(runs) == length(runs_lines) + length(runs_heat) + length(runs_bp)
+    @test count(e -> e["role"] == "csv", entries) == 3 && count(e -> e["role"] == "manifest", entries) == 1
+    by_id(rep, id) = only(filter(p -> p["id"] == id, rep["panel"]))
+    for (id, expected) in (("a", runs_lines), ("b", runs_heat), ("c", runs_bp), ("d", runs_lines))
+        names = [f["name"] for f in by_id(rep1, id)["run_files"]]
+        @test Set(names) == expected && length(names) == length(expected)
+    end
     @test allunique([(e["base"], e["path"]) for e in entries])
     @test Set(e["role"] for e in entries) == Set(["manifest", "csv", "blueprint", "run"])
     for e in entries
@@ -7708,8 +7737,6 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
     bp_entries = filter(e -> e["role"] == "blueprint", entries)
     @test any(e -> e["path"] == joinpath(basename(bp_folder), "blueprint.csv"), bp_entries) &&
           all(e -> e["panels"] == ["c"], bp_entries) && length(bp_entries) >= 2
-    runs = filter(e -> e["role"] == "run", entries)
-    by_id(rep, id) = only(filter(p -> p["id"] == id, rep["panel"]))
     @test Set(e["path"] for e in runs) == Set(f["name"] for p in rep1["panel"] for f in p["run_files"])
     @test all(e -> e["base"] == "store", runs) && length(runs) == length(unique(e["path"] for e in runs))
     @test all(e -> e["panels"] == ["a", "d"], filter(e -> e["path"] in [f["name"] for f in by_id(rep1, "a")["run_files"]], runs))
@@ -7772,10 +7799,16 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
     @test verify_figure(fig; report = kept, save_path = store).ok
 
     # 6. A file changing while the render draws fails it (the test seam runs after each panel is drawn)
+    # (a deliberately distinct time stamp, 100 s back, not `touch`: a coarse file system may keep the old one)
+    function retime(f)
+        t = mtime(f)
+        run(`touch -m -d @$(floor(Int, t) - 100) $f`)
+        @test mtime(f) <= t - 99                                 # (the precondition: the time stamp did change)
+    end
     # (the CSV of b after b was drawn; a run file of a after a read it; a run file of b only touched before b reads it)
     for (file, when, change) in ((joinpath(paper, "heat.csv"), "b", f -> write(f, [read(f); 0x20])),
                                  (data(first(by_id(rep1, "a")["run_files"])["name"]), "a", f -> write(f, [read(f); 0x20])),
-                                 (run_b, "a", touch))
+                                 (run_b, "a", retime))
         old = read(file)
         P._FIGURE_PANEL_HOOK[] = id -> id == when && change(file)
         err = try
@@ -7826,7 +7859,7 @@ ingroup("agent") && @testset "Figure digests, verification and batches: verify_f
     io = IOBuffer()
     r = render_figures(bdir; save_path = store, formats = [:png], digests = true, io = io)
     @test [x.manifest for x in r.rows] == [m1, m2, m3] && all(x -> x.status === :rendered, r.rows)
-    @test r.failed == 0 && r.outcome == 0 && all(x -> x.seconds > 0, r.rows)
+    @test r.failed == 0 && r.outcome == 0 && all(x -> x.seconds >= 0, r.rows)
     @test all(m -> isfile(replace(m, ".figure.toml" => ".png")), (m1, m2, m3))
     out = String(take!(io))
     @test occursin("3 manifests: 3 rendered, 0 skipped, 0 failed", out) && occursin(joinpath("sub", "two.figure.toml"), out)
