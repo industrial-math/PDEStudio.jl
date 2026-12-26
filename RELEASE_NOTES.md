@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Fixed: a shared legend or colourbar (`[[guide]]`) of panels whose font is a font file is no longer refused;
+  legends that really differ are refused with a message naming the attribute and both values (fonts with their files).
+
 ## 0.9.6 - 2026-12-26
 
 - New: `render_figure("fig.figure.toml")` composes a page of exported panel CSVs (a small TOML manifest gives the

@@ -4,6 +4,15 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Shared guides of panels with a font file.** A `[[guide]]` of panels whose font is given by a file
+  (`axis_general.font` = a path) was always refused ("disagree in glyph of entry 1"): the file is read again for each
+  panel and a loaded font (`FTFont`) only equalled itself. Fonts are now compared by family, style and the SHA-256 of
+  the file's bytes (a copy of the file elsewhere agrees). A refusal of legends that differ in a glyph names the
+  element and attribute (e.g. "attribute `labelfont` of its LineElement") with both values, fonts with their files,
+  instead of both glyphs cut after 100 characters.
+
 ## 0.9.6 - 2026-12-26
 
 ### Added

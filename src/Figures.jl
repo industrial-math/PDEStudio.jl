@@ -1226,9 +1226,36 @@ function _panel_guides(target::GridLayout)
             legend_ids = copy(manager.legend_ids), categorical = !isempty(manager.categories))
 end
 
-# Values compared as drawn: colours resolved (`:red` = RGBA(1, 0, 0, 1)), functions and immutable structs by their
-# type and fields (a formatter or scale built again for each panel)
-function _guide_value(k::Symbol, v)
+# A loaded font (`FTFont`) as compared in guides: by its family, style and the SHA-256 of the font file's bytes, not by
+# the object (a font read from a file is read again for each panel, `_forget_font_files!`, so two panels never hold the
+# same `FTFont`, and `FTFont` is mutable: `isequal` is identity). `file` (the path, when the font was read from a file
+# by the font option) only names it in messages.
+struct _FontId
+    family::String
+    style::String
+    digest::String
+    file::String
+end
+function _FontId(f::Makie.FreeTypeAbstraction.FTFont)
+    bytes = getfield(f, :mmapped)
+    digest = bytes isa AbstractVector{UInt8} ? first(_fingerprint_bytes(bytes)) : ""
+    file = lock(() -> get(_FONT_FILE_OF, f, ""), _FONT_CACHE_LOCK)
+    return _FontId(something(f.family_name, ""), something(f.style_name, ""), digest, file)
+end
+_font_same(a::_FontId, b::_FontId) = a.family == b.family && a.style == b.style && a.digest == b.digest
+Base.isequal(a::_FontId, b::_FontId) = _font_same(a, b)
+Base.:(==)(a::_FontId, b::_FontId) = _font_same(a, b)
+Base.hash(a::_FontId, h::UInt) = hash((a.family, a.style, a.digest), hash(:_FontId, h))
+Base.show(io::IO, a::_FontId) = print(io, "font \"", strip(a.family * " " * a.style), "\" (",
+    isempty(a.file) ? "" : "file $(repr(a.file)), ", isempty(a.digest) ? "no file bytes" : "SHA-256 $(first(a.digest, 12))…", ")")
+
+# Values compared as drawn: colours resolved (`:red` = RGBA(1, 0, 0, 1)), fonts by family, style and file bytes
+# (`_FontId`), functions and immutable structs by their type and fields (a formatter or scale built again for each panel)
+_guide_value(k::Symbol, v::Makie.FreeTypeAbstraction.FTFont) = _FontId(v)
+_guide_value(k::Symbol, v::Union{Tuple, AbstractVector}) =
+    any(x -> x isa Makie.FreeTypeAbstraction.FTFont, v) ? map(x -> _guide_value(k, x), v) : _guide_value_any(k, v)
+_guide_value(k::Symbol, v) = _guide_value_any(k, v)
+function _guide_value_any(k::Symbol, v)
     name = string(k)
     try
         occursin("colormap", name) && v !== nothing && return Makie.to_colormap(v)
@@ -1315,15 +1342,43 @@ function _guide_signature(kind::Symbol, info)
     return sig
 end
 
+# A value as named in a message: a font in full (its file is what tells two fonts apart), anything else cut
+_diff_text(v::_FontId) = repr(v)
+_diff_text(v) = _short(repr(v), 100)
+
+# Where two glyphs of a legend entry differ (lists of (element type, [attribute => value])): (what, value a, value b)
+# naming the element and attribute, or `nothing` if they agree or aren't glyph lists
+_is_glyph(g) = g isa AbstractVector && all(e -> e isa Tuple && length(e) == 2 && e[1] isa Symbol &&
+                                               e[2] isa AbstractVector && all(x -> x isa Pair, e[2]), g)
+function _glyph_difference(k, a, b)
+    (_is_glyph(a) && _is_glyph(b)) || return nothing
+    length(a) == length(b) || return ("$k: the number of elements", string(length(a)), string(length(b)))
+    for (j, ((ta, pa), (tb, pb))) in enumerate(zip(a, b))
+        ta === tb || return ("$k: element $j", string(ta), string(tb))
+        for (attr, va) in pa
+            i = findfirst(x -> first(x) == attr, pb)
+            isnothing(i) && return ("$k: attribute `$attr` of its $ta", _diff_text(va), "(none)")
+            _same_value(va, last(pb[i])) ||
+                return ("$k: attribute `$attr` of its $ta", _diff_text(va), _diff_text(last(pb[i])))
+        end
+        for (attr, vb) in pb
+            any(x -> first(x) == attr, pa) || return ("$k: attribute `$attr` of its $ta", "(none)", _diff_text(vb))
+        end
+    end
+    return nothing
+end
+
 # The first property in which two signatures differ: (property, value a, value b), or `nothing`
 function _first_difference(a, b)
     for (k, v) in a
         i = findfirst(x -> first(x) == k, b)
-        isnothing(i) && return (k, _short(repr(v), 100), "(none)")
-        _same_value(v, last(b[i])) || return (k, _short(repr(v), 100), _short(repr(last(b[i])), 100))
+        isnothing(i) && return (k, _diff_text(v), "(none)")
+        w = last(b[i])
+        _same_value(v, w) && continue
+        return something(_glyph_difference(k, v, w), (k, _diff_text(v), _diff_text(w)))
     end
     for (k, v) in b
-        any(x -> first(x) == k, a) || return (k, "(none)", _short(repr(v), 100))
+        any(x -> first(x) == k, a) || return (k, "(none)", _diff_text(v))
     end
     return nothing
 end
