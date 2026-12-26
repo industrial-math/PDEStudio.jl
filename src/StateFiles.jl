@@ -36,8 +36,7 @@ const DEFAULT_STATE_FORMAT = Ref(:toml)
 
 const STATE_FORMATS = (:toml, :csv)
 const _STATE_TOML_FORMAT = "pdestudio-state"
-const _STATE_TOML_VERSION = 1
-const _STATE_TOML_VERSIONS = (1,)
+const _STATE_TOML_VERSIONS = (1,)   # (the last one is written)
 
 function _default_state_format()
     f = DEFAULT_STATE_FORMAT[]
@@ -56,8 +55,18 @@ _is_figure_path(p::AbstractString) = endswith(lowercase(strip(p)), ".figure.toml
 _is_state_path(p::AbstractString) = endswith(lowercase(strip(p)), ".csv") || (_is_toml_path(p) && !_is_figure_path(p))
 _state_format_of(p::AbstractString) = _is_toml_path(p) ? :toml : :csv
 
-# Whether a parsed TOML is a state file of the studio ([meta] format = "pdestudio-state")
+# Whether a parsed TOML is a state file of the studio ([meta] format = "pdestudio-state"), a figure manifest
+# (`render_figure`: a [figure] table and no [meta])
 _is_state_toml(toml::AbstractDict) = (m = get(toml, "meta", nothing); m isa AbstractDict && get(m, "format", nothing) == _STATE_TOML_FORMAT)
+_is_figure_toml(toml::AbstractDict) = haskey(toml, "figure") && !haskey(toml, "meta")
+_try_parsefile(path) = try TOML.parsefile(path) catch; nothing end
+
+# Whether `path` is a figure manifest (by its name, or a TOML file with [figure] and without [meta])
+function _is_figure_manifest(path::AbstractString)
+    _is_figure_path(path) && return true
+    toml = _is_toml_path(path) && isfile(path) ? _try_parsefile(path) : nothing
+    return toml isa AbstractDict && _is_figure_toml(toml)
+end
 
 """
     _state_write_problem(path; replace = true) -> Union{Nothing, String}
@@ -65,7 +74,7 @@ _is_state_toml(toml::AbstractDict) = (m = get(toml, "meta", nothing); m isa Abst
 Why a state file can't be written at `path`, or `nothing`: a name ending in `.figure.toml` (reserved for figure
 manifests), a folder, a link or another file that isn't a regular file (never replaced, also not with `force`), an
 existing file when `replace` is false, or an existing TOML file that isn't a state file of the studio (a figure manifest,
-`Project.toml`: not overwritten). Every state writer checks it before it writes anything.
+`Project.toml`: not overwritten). Every state writer checks it before it writes anything (`_check_state_path`).
 """
 function _state_write_problem(path::AbstractString; replace::Bool = true)
     _is_figure_path(path) &&
@@ -76,45 +85,45 @@ function _state_write_problem(path::AbstractString; replace::Bool = true)
         return "$(repr(path)) is a folder or another file that isn't a regular file; a state file never replaces one"
     isfile(path) || return nothing
     replace || return "$(repr(path)) exists; pass force = true to replace it"
-    if _is_toml_path(path)
-        toml = try
-            TOML.parsefile(path)
-        catch
-            nothing
-        end
-        (toml isa AbstractDict && _is_state_toml(toml)) ||
-            return "$(repr(path)) exists and is no state file of the studio (a TOML file without [meta] format = " *
-                   "\"$_STATE_TOML_FORMAT\"" * (toml isa AbstractDict && _is_figure_toml(toml) ? ": a figure manifest" : "") *
-                   "); it isn't overwritten: remove it or choose another name"
-    end
-    return nothing
+    toml = _is_toml_path(path) ? _try_parsefile(path) : nothing
+    (!_is_toml_path(path) || (toml isa AbstractDict && _is_state_toml(toml))) && return nothing
+    return "$(repr(path)) exists and is no state file of the studio (a TOML file without [meta] format = " *
+           "\"$_STATE_TOML_FORMAT\"" * (toml isa AbstractDict && _is_figure_toml(toml) ? ": a figure manifest" : "") *
+           "); it isn't overwritten: remove it or choose another name"
 end
+_check_state_path(path; replace::Bool = true, prefix = "") =
+    (p = _state_write_problem(path; replace); isnothing(p) || throw(ArgumentError(prefix * p)); nothing)
 
 # Puts the finished file `written` in place of `target` (both in one folder): a rename, which replaces a regular file
 # only (`force`) and never deletes a folder or a link; without `force` an existing `target` is never replaced, also one
 # that appeared while `written` was written (a hard link fails then).
-function _publish_state_file!(written::AbstractString, target::AbstractString; force::Bool)
-    problem = _state_write_problem(target; replace = force)
-    isnothing(problem) || throw(ArgumentError(problem))
-    if force
-        Base.Filesystem.rename(written, target)
-        return target
-    end
-    linked = try
+function _publish_state_file!(written::AbstractString, target::AbstractString; force::Bool, prefix = "")
+    _check_state_path(target; replace = force, prefix)
+    exists() = throw(ArgumentError(prefix * "$(repr(target)) exists; pass force = true to replace it"))
+    linked = !force && try
         hardlink(written, target)
         true
     catch e
-        (e isa Base.IOError && e.code == Base.UV_EEXIST) &&
-            throw(ArgumentError("$(repr(target)) exists; pass force = true to replace it"))
+        (e isa Base.IOError && e.code == Base.UV_EEXIST) && exists()
         false   # (a file system without hard links: checked just before the rename)
     end
-    if linked
-        rm(written)
-    else
-        ispath(target) && throw(ArgumentError("$(repr(target)) exists; pass force = true to replace it"))
-        Base.Filesystem.rename(written, target)
-    end
+    linked && (rm(written); return target)
+    (!force && ispath(target)) && exists()
+    Base.Filesystem.rename(written, target)
     return target
+end
+
+# Writes a state file with `write!(path)` into a scratch folder next to `target`, then puts it in place
+# (`_publish_state_file!`): a failed write leaves `target` as it was, and no scratch file is left.
+function _write_state_safely(write!, target::AbstractString; force::Bool, prefix = "")
+    scratch = mktempdir(mkpath(dirname(abspath(target))); prefix = ".state_")
+    try
+        written = joinpath(scratch, basename(target))
+        write!(written)
+        return _publish_state_file!(written, target; force, prefix)
+    finally
+        rm(scratch; recursive = true, force = true)
+    end
 end
 
 # ------------------------------------------------------------------------------
@@ -130,8 +139,6 @@ const _CATEGORY_ORDER = Dict(first(p) => i for (i, p) in enumerate(_TOML_CATEGOR
 const _SCOPE_ORDER = Dict("Metadata" => ("General", "Preset"),
                           "Scene" => ("Plot", "Layout", "Camera", "Labels", "Exploration", "Value_Labels"),
                           "Simulation" => ("Shared",), "Config" => ("Dimensions", "Resolution_Base", "Resolution_Ref"))
-
-_toml_table_path(cat::AbstractString) = get(_TOML_TABLE_OF, cat, (cat,))
 
 # The order of the rows in a written file: categories as listed above (others after them, by name), scopes as the CSV
 # writer writes them (simulation: Shared, the methods, Config, Sweep), keys by name.
@@ -152,11 +159,6 @@ function _unique_entries(entries::Vector{T}) where {T}
     foreach(e -> seen[(e[1], e[2], e[3])] = e, entries)
     return sort!(collect(values(seen)), by = _entry_rank)
 end
-# Rows as unique entries (cat, scope, param, text) in the canonical order
-_canonical_entries(entries) = _unique_entries(NTuple{4, String}[(String(c), String(s), String(p), String(v))
-                                                                for (c, s, p, v) in entries])
-_canonical_entries(rows::_CSVRows) = _canonical_entries(zip(rows.cats, rows.scopes, rows.params, rows.vals))
-
 _entries_to_rows(entries) = _CSVRows((String[e[i] for e in entries] for i in 1:4)...)
 
 # The type a TOML value takes where TOML can't say it: the default of the option (`MASTER_UI_DICT` for UI rows, the
@@ -243,23 +245,19 @@ end
 _raw_cell(r::AbstractString) = String(r)
 _raw_cell(r::_DecodedText) = r.cell
 
+# A literal `{ julia = "<literal>" }`: a dictionary of that shape (also with the key `:julia`) is written as the literal
+# of the whole value
 _toml_literal(cell::AbstractString) = Dict{String, Any}("julia" => String(cell))
-_is_toml_literal(x) = x isa AbstractDict && length(x) == 1 && haskey(x, "julia")
-# The one-key table a reader takes for a literal (`{ julia = … }`): a dictionary of that shape is written as the literal
-# of the whole value. (`{ symbol = … }` and `{ tuple = … }`, a development version's tags, are read as dictionaries
-# where a type is declared, which the writer does for them.)
-_is_reserved_table(d) = d isa AbstractDict && length(d) == 1 && string(first(keys(d))) == "julia"
+_is_toml_literal(x) = x isa AbstractDict && length(x) == 1 && string(only(keys(x))) == "julia"
+
+# The value of a cell (`_parse_csv_value`), or `_NO_VALUE` where it has none
+_try_parse(cell::AbstractString) = try _parse_csv_value(cell) catch; _NO_VALUE end
+# Whether the cell reads back as `v` with its types
+_gives(cell::AbstractString, v) = (x = _try_parse(cell); x !== _NO_VALUE && _same_typed(x, v))
 
 # The type a `[types]` entry names: a type name as `val2str` writes it, read with `str2val`'s allowlist (nothing runs);
 # `nothing` for any other text
-function _parse_type(name::AbstractString)
-    T = try
-        _parse_csv_value(name)
-    catch
-        nothing
-    end
-    return T isa Type ? T : nothing
-end
+_parse_type(name::AbstractString) = (T = _try_parse(name); T isa Type ? T : nothing)
 
 # The kind of a value, Julia's or TOML's, to find the matching element of a template
 _shape(v) = v isa Union{AbstractString, Symbol} ? :text : v isa Union{Tuple, AbstractVector} ? :array :
@@ -292,7 +290,7 @@ function _native(v)
         xs = Any[_native(e) for e in v]
         return any(isnothing, xs) ? nothing : xs
     end
-    (v isa AbstractDict && !_is_reserved_table(v)) || return nothing
+    (v isa AbstractDict && !_is_toml_literal(v)) || return nothing
     if all(k -> k isa Union{String, Symbol}, keys(v))
         d = Dict{String, Any}(String(k) => _native(x) for (k, x) in v)
         return (length(d) < length(v) || any(isnothing, values(d))) ? nothing : d
@@ -413,53 +411,42 @@ function _to_toml(v, template)
     isnothing(x) && return nothing
     _decodes_to(x, template, v) && return (x, nothing)
     T = typeof(v)
-    name = string(T)
-    (_parse_type(name) === T && _decodes_to(x, T, v)) && return (x, name)
-    return nothing
+    return _parse_type(string(T)) === T && _decodes_to(x, T, v) ? (x, string(T)) : nothing
 end
 
 # The literal of `v` that reads back as `v` with its types (`_same_typed`), or `nothing`: the cell, else `repr(v)`
 function _exact_literal(v, cell::AbstractString)
     for lit in (String(cell), repr(v))
-        back = try
-            _parse_csv_value(lit)
-        catch
-            continue
-        end
-        _same_typed(back, v) && return lit
+        _gives(lit, v) && return lit
     end
     return nothing
 end
 
 # What a row (its cell text and, if known, its value; see `_CSVRows`) is written as: `(x, type name or nothing, kind,
-# expected)`, the kind `:text` (a text row: its string, expected back), `:value` (the value, expected back with its type)
-# or `:literal` (`{ julia = literal }`, the literal expected back as the cell). A known value is written where its cell
-# doesn't give it back (`0.1f0` as `0.1`): natively with its type, else as a literal that keeps it; the fifth element
-# says whether the known value is kept.
+# expected, lost)`, the kind `:text` (a text row: its string, expected back), `:value` (the value, expected back with its
+# type) or `:literal` (`{ julia = literal }`, the literal expected back as the cell). The value (the known one, else the
+# cell's) is written natively, else as a literal that keeps it; a known value without either is written as its cell,
+# and `lost` says so.
 function _row_to_toml(cat::AbstractString, scope::AbstractString, param::AbstractString, cell::AbstractString,
                       value = _NO_VALUE)
     template = _toml_template(cat, scope, param)
     if _is_text_row(cat, scope, template)
         text = value isa AbstractString ? String(value) : _cell_string(cell, cat)
-        return (text, nothing, :text, text, true)
+        return (text, nothing, :text, text, false)
     end
-    v = try
-        _parse_csv_value(cell)
-    catch
-        _NO_VALUE
+    v = value === _NO_VALUE ? _try_parse(cell) : value
+    if v !== _NO_VALUE
+        form = _to_toml(v, template)
+        isnothing(form) || return (form..., :value, v, false)
+        lit = _exact_literal(v, cell)
+        isnothing(lit) || return (_toml_literal(lit), nothing, :literal, lit, false)
     end
-    kept = value === _NO_VALUE || (v !== _NO_VALUE && _same_typed(v, value))
-    if !kept
-        form = _to_toml(value, template)
-        isnothing(form) || return (form..., :value, value, true)
-        lit = _exact_literal(value, cell)
-        isnothing(lit) || return (_toml_literal(lit), nothing, :literal, lit, true)
-    end
-    v === _NO_VALUE && return (_toml_literal(cell), nothing, :literal, String(cell), kept)
-    form = _to_toml(v, template)
-    isnothing(form) && return (_toml_literal(cell), nothing, :literal, String(cell), kept)
-    return (form..., :value, v, kept)
+    value === _NO_VALUE && return _cell_form(cell)
+    return (_row_to_toml(cat, scope, param, cell)[1:4]..., true)
 end
+# The form of a row written as the literal of its cell (`lost`: its known value `value` isn't the cell's)
+_cell_form(cell::AbstractString, value = _NO_VALUE) =
+    (_toml_literal(cell), nothing, :literal, String(cell), value !== _NO_VALUE && !_gives(cell, value))
 
 # `(parsed, cell)` of the TOML value `x` of a row, read with the declared type `T` (`nothing`: none): the value and the
 # CSV cell that holds it, as `_read_csv` gives them for that cell
@@ -495,25 +482,13 @@ end
 # Writing TOML
 # ------------------------------------------------------------------------------
 
+const _TOML_ESCAPES = Dict('"' => "\\\"", '\\' => "\\\\", '\n' => "\\n", '\t' => "\\t", '\r' => "\\r")
 function _toml_string(s::AbstractString)
     io = IOBuffer()
     print(io, '"')
     for c in s
-        if c == '"'
-            print(io, "\\\"")
-        elseif c == '\\'
-            print(io, "\\\\")
-        elseif c == '\n'
-            print(io, "\\n")
-        elseif c == '\t'
-            print(io, "\\t")
-        elseif c == '\r'
-            print(io, "\\r")
-        elseif c < ' ' || c == '\x7f'
-            print(io, "\\u", string(UInt32(c); base = 16, pad = 4))
-        else
-            print(io, c)
-        end
+        e = get(_TOML_ESCAPES, c, nothing)
+        print(io, !isnothing(e) ? e : (c < ' ' || c == '\x7f') ? "\\u" * string(UInt32(c); base = 16, pad = 4) : c)
     end
     print(io, '"')
     return String(take!(io))
@@ -543,19 +518,19 @@ const _STATE_TOML_HEADER = """
 # convert_state_file converts it to CSV and back. Format: docs page "File Operations".
 """
 
-# The text of a state TOML holding `entries` (canonical, see `_canonical_entries`) as `forms` (`_row_to_toml`): the
+# The text of a state TOML holding `entries` (unique, in the canonical order) as `forms` (`_row_to_toml`): the
 # values, then the `[types]` tables in the same order
 function _state_toml_text(entries, forms)
     io = IOBuffer()
     print(io, _STATE_TOML_HEADER)
     println(io, "\n[meta]")
     println(io, "format = ", _toml_string(_STATE_TOML_FORMAT))
-    println(io, "version = ", _STATE_TOML_VERSION)
+    println(io, "version = ", last(_STATE_TOML_VERSIONS))
     for types in (false, true)
         current = nothing
         for ((cat, scope, param), (x, type)) in zip(entries, forms)
             types && isnothing(type) && continue
-            header = ((types ? ("types",) : ())..., _toml_table_path(cat)..., scope)
+            header = ((types ? ("types",) : ())..., get(_TOML_TABLE_OF, cat, (cat,))..., scope)
             if header != current
                 println(io, "\n[", join(map(_toml_key, header), "."), "]")
                 current = header
@@ -567,7 +542,7 @@ function _state_toml_text(entries, forms)
 end
 
 # The text a text row's raw entry stands for (`_DecodedText`: its text)
-_raw_text(r, cat) = r isa _DecodedText ? r.text : _cell_string(r, cat)
+_row_text(r, cat) = r isa _DecodedText ? r.text : _cell_string(r, cat)
 
 # The rows whose value doesn't read back from `text` (a text row: its text, a value: the value with its type, a
 # literal: its literal as the cell)
@@ -577,17 +552,18 @@ function _rows_not_read_back(text, entries, forms, name)
         (cat, scope, param), (_, _, kind, expected) = entries[i], forms[i]
         got = get(back, (cat, scope, param), nothing)
         isnothing(got) && return true
-        kind === :text && return _raw_text(got[2], cat) != expected
+        kind === :text && return _row_text(got[2], cat) != expected
         kind === :value && return !_same_typed(got[1], expected)
         return _raw_cell(got[2]) != expected
     end
 end
 
-# Writes rows as a state TOML. The text is read back before it is written: every row must read back (`_rows_not_read_
-# back`); a value that doesn't is written as its literal, which reads back as its cell. `strict`: a row whose known
-# value (`_CSVRows`) TOML can't keep is an error (nothing is written).
+# Writes rows as a state TOML. The text is read back before it is written: a row that doesn't read back is written as
+# its cell's literal (`_cell_form`). `strict`: a row whose known value (`_CSVRows`) TOML can't keep is an error (nothing
+# is written).
 function _write_toml_rows(path::AbstractString, rows::_CSVRows; strict::Bool = false)
-    entries = _unique_entries([(rows.cats[i], rows.scopes[i], rows.params[i], rows.vals[i], _row_value(rows, i))
+    name = basename(path)
+    entries = _unique_entries([(rows.cats[i], rows.scopes[i], rows.params[i], rows.vals[i], rows.values[i])
                                for i in eachindex(rows.cats)])
     for (cat, _, _, _) in entries
         reserved = cat in ("meta", "provenance", "types") || haskey(_CATEGORY_OF_TABLE, cat)
@@ -595,33 +571,20 @@ function _write_toml_rows(path::AbstractString, rows::_CSVRows; strict::Bool = f
             throw(ArgumentError("the category $(repr(cat)) can't be written to a state TOML (a reserved table name)"))
     end
     forms = Any[_row_to_toml(e...) for e in entries]
-    if strict
-        i = findfirst(f -> !f[5], forms)
-        isnothing(i) || error("writing $(basename(path)): the value of the row $(join(entries[i][1:3], ", ")) " *
-                              "($(typeof(entries[i][5]))) can't be kept: its text $(entries[i][4]) reads back as " *
-                              "another value or type; nothing was written")
-    end
     text = _state_toml_text(entries, forms)
-    bad = _rows_not_read_back(text, entries, forms, basename(path))
+    bad = _rows_not_read_back(text, entries, forms, name)
     if !isempty(bad)
-        if strict   # (the literal is the cell: a known value it doesn't give back would be lost)
-            gives(cell, v) = try
-                _same_typed(_parse_csv_value(cell), v)
-            catch
-                false
-            end
-            i = findfirst(i -> entries[i][5] !== _NO_VALUE && !gives(entries[i][4], entries[i][5]), bad)
-            isnothing(i) || error("writing $(basename(path)): the value of the row $(join(entries[bad[i]][1:3], ", ")) " *
-                                  "can't be kept in TOML; nothing was written")
-        end
-        foreach(i -> forms[i] = (_toml_literal(entries[i][4]), nothing, :literal, entries[i][4], forms[i][5]), bad)
+        foreach(i -> forms[i] = _cell_form(entries[i][4], entries[i][5]), bad)
         text = _state_toml_text(entries, forms)
-        bad = _rows_not_read_back(text, entries, forms, basename(path))
-        if !isempty(bad)
-            e = entries[first(bad)]
-            error("writing $(basename(path)): the row $(join(e[1:3], ", ")) = $(e[4]) doesn't read back from TOML " *
-                  "(please report this); write a CSV instead (PDEStudio.DEFAULT_STATE_FORMAT[] = :csv)")
-        end
+        bad = _rows_not_read_back(text, entries, forms, name)
+    end
+    i = strict ? findfirst(f -> f[5], forms) : nothing
+    isnothing(i) || error("writing $name: the value of the row $(join(entries[i][1:3], ", ")) ($(typeof(entries[i][5]))) " *
+                          "can't be kept: its text $(entries[i][4]) reads back as another value or type; nothing was written")
+    if !isempty(bad)
+        e = entries[first(bad)]
+        error("writing $name: the row $(join(e[1:3], ", ")) = $(e[4]) doesn't read back from TOML (please report this); " *
+              "write a CSV instead (PDEStudio.DEFAULT_STATE_FORMAT[] = :csv)")
     end
     mkpath(dirname(abspath(path)))
     write(path, text)
@@ -642,9 +605,6 @@ function _parse_toml_file(path::AbstractString)
     end
 end
 
-# Whether a parsed TOML is a figure manifest (`render_figure`): it has a [figure] table and no [meta]
-_is_figure_toml(toml::AbstractDict) = haskey(toml, "figure") && !haskey(toml, "meta")
-
 function _check_state_meta(toml::AbstractDict, name::AbstractString)
     _is_figure_toml(toml) &&
         throw(ArgumentError("$name is a figure manifest, not a state file of the studio: draw it with " *
@@ -653,7 +613,7 @@ function _check_state_meta(toml::AbstractDict, name::AbstractString)
     meta = get(toml, "meta", nothing)
     meta isa AbstractDict ||
         throw(ArgumentError("$name is no state file of the studio: it has no [meta] table with format = " *
-                            "\"$_STATE_TOML_FORMAT\" and version = $_STATE_TOML_VERSION"))
+                            "\"$_STATE_TOML_FORMAT\" and version = $(last(_STATE_TOML_VERSIONS))"))
     format = get(meta, "format", nothing)
     format == _STATE_TOML_FORMAT ||
         throw(ArgumentError("$name is no state file of the studio: [meta] format = $(repr(format)), not " *
@@ -679,14 +639,8 @@ function _toml_values(toml::AbstractDict, name::AbstractString)
     used = Set{Vector{String}}()
     rows = Tuple{String, String, String, Any, Any}[]
     origin = Dict{NTuple{3, String}, String}()   # (the table and key of each row, for duplicates)
-    function types_of(path)
-        t = types
-        for k in path
-            t = get(t, k, nothing)
-            t isa AbstractDict || return nothing
-        end
-        return t
-    end
+    types_of(path) = (t = foldl((t, k) -> t isa AbstractDict ? get(t, k, nothing) : nothing, path; init = types);
+                      t isa AbstractDict ? t : nothing)
     function collect_category!(cat, table, path)
         where_ = join(path, ".")
         if !(table isa AbstractDict)
@@ -701,6 +655,7 @@ function _toml_values(toml::AbstractDict, name::AbstractString)
             declared = types_of([path; scope])
             for (param, x) in params
                 tname = isnothing(declared) ? nothing : get(declared, param, nothing)
+                here = "[$where_.$(_toml_key(scope))] $(_toml_key(param))"
                 v, cell = try
                     T = nothing
                     if !isnothing(tname)
@@ -715,11 +670,9 @@ function _toml_values(toml::AbstractDict, name::AbstractString)
                     _toml_to_row(x, cat, scope, param, T)
                 catch e
                     e isa InterruptException && rethrow()
-                    throw(ArgumentError("$name: [$where_.$(_toml_key(scope))] $(_toml_key(param)): " *
-                                        (e isa ArgumentError ? e.msg : sprint(showerror, e))))
+                    throw(ArgumentError("$name: $here: " * (e isa ArgumentError ? e.msg : sprint(showerror, e))))
                 end
                 triple = (String(cat), String(scope), String(param))
-                here = "[$where_.$(_toml_key(scope))] $(_toml_key(param))"
                 haskey(origin, triple) &&
                     throw(ArgumentError("$name: $(origin[triple]) and $here are the same row ($(join(triple, ", "))) " *
                                         "spelled differently; keep one of them"))
@@ -774,9 +727,10 @@ canonical order. The texts are the CSV cells' texts (`raw` of `_read_state`; for
 """
 function _state_entries(path::AbstractString)
     isfile(path) || throw(ArgumentError("state file $(repr(path)) not found"))
-    entries = [(c, s, p, _raw_cell(v)) for (c, scopes) in last(_read_state(path)) for (s, ps) in scopes for (p, v) in ps]
+    entries = NTuple{4, String}[(c, s, p, _raw_cell(v)) for (c, scopes) in last(_read_state(path)) for (s, ps) in scopes
+                                for (p, v) in ps]
     (isempty(entries) && !_is_toml_path(path)) && throw(ArgumentError("$(basename(path)) is no studio CSV: it is empty"))
-    return _canonical_entries(entries)
+    return _unique_entries(entries)
 end
 
 """
@@ -790,21 +744,20 @@ function _state_rows(path::AbstractString)
     rows = _entries_to_rows(entries)
     _is_toml_path(path) || return rows
     parsed, raw = _read_state(path)
-    for (c, s, p, _) in entries
+    for (i, (c, s, p, _)) in enumerate(entries)
         r = raw[c][s][p]
-        push!(rows.values, _is_text_row(c, s, _toml_template(c, s, p)) ? _raw_text(r, c) : parsed[c][s][p])
+        rows.values[i] = _is_text_row(c, s, _toml_template(c, s, p)) ? _row_text(r, c) : parsed[c][s][p]
     end
     return rows
 end
 
 # (parsed, raw) of a state TOML, as `_read_csv` gives them for a CSV (a text row no cell stands for: `_DecodedText`)
 function _read_state_toml(path::AbstractString)
-    parsed = Dict{String, Dict{String, Dict{String, Any}}}()
-    raw = Dict{String, Dict{String, Dict{String, Union{String, _DecodedText}}}}()
+    Raw = Union{String, _DecodedText}
+    parsed, raw = Dict{String, Dict{String, Dict{String, Any}}}(), Dict{String, Dict{String, Dict{String, Raw}}}()
     for (cat, scope, param, value, text) in _toml_values(_parse_toml_file(path), basename(path))
         get!(Dict{String, Any}, get!(Dict{String, Dict{String, Any}}, parsed, cat), scope)[param] = value
-        get!(Dict{String, Union{String, _DecodedText}}, get!(Dict{String, Dict{String, Union{String, _DecodedText}}}, raw, cat),
-             scope)[param] = text
+        get!(Dict{String, Raw}, get!(Dict{String, Dict{String, Raw}}, raw, cat), scope)[param] = text
     end
     return parsed, raw
 end
@@ -818,52 +771,31 @@ file without `[meta] format = "pdestudio-state"`, or one of a newer version is a
 """
 _read_state(path::AbstractString) = _is_toml_path(path) ? _read_state_toml(path) : _read_csv(path)
 
-# Whether `path` is a figure manifest (by its name, or a TOML file with [figure] and without [meta])
-function _is_figure_manifest(path::AbstractString)
-    _is_figure_path(path) && return true
-    (_is_toml_path(path) && isfile(path)) || return false
-    toml = try
-        TOML.parsefile(path)
-    catch
-        return false
-    end
-    return _is_figure_toml(toml)
-end
-
 # ------------------------------------------------------------------------------
 # Converting
 # ------------------------------------------------------------------------------
 
-# Checks that the state file `dest` (shown as `name`) holds the state of `src`: the same rows, every value with its type,
-# and the same texts in the text rows; else an error naming the first row that differs
-# (The rows are compared as key sets first, then value by value: no value stands for a missing row.)
+# Checks that the state file `dest` (shown as `name`) holds the state of `src`: the same rows (key sets: a row missing
+# on one side is `_NO_VALUE`, which no file holds), every value with its type (`_same_typed`), and the same texts in the
+# text rows; else an error naming the first row that differs
 function _check_same_state(src::AbstractString, dest::AbstractString, name::AbstractString = basename(dest))
     (ps, rs), (pd, rd) = _read_state(src), _read_state(dest)
-    rows(p) = Set((c, s, k) for (c, scopes) in p for (s, ks) in scopes for k in keys(ks))
-    ka, kb = rows(ps), rows(pd)
-    value(p, (c, s, k)) = p[c][s][k]
-    for key in sort!(collect(union(ka, kb)))
-        c, s, k = key
+    keyset(p) = Set((c, s, k) for (c, scopes) in p for (s, ks) in scopes for k in keys(ks))
+    value(p, c, s, k) = get(get(get(p, c, Dict()), s, Dict()), k, _NO_VALUE)
+    for (c, s, k) in sort!(collect(union(keyset(ps), keyset(pd))))
         text = _is_text_row(c, s, _toml_template(c, s, k))
-        has_a, has_b = key in ka, key in kb
-        if has_a && has_b
-            a, b = value(ps, key), value(pd, key)
-            (_same_typed(a, b) && (!text || _raw_value(rs, c, s, k) == _raw_value(rd, c, s, k))) && continue
-        end
+        a, b = value(ps, c, s, k), value(pd, c, s, k)
+        (_same_typed(a, b) && (!text || _raw_value(rs, c, s, k) == _raw_value(rd, c, s, k))) && continue
         # (the same text of different values: with their types, or Julia's text where the types are the same too)
-        function shown(has, p, raw, has_other, p_other)
-            has || return "nothing (no such row)"
+        function shown(v, other, raw)
+            v === _NO_VALUE && return "nothing (no such row)"
             text && return repr(_raw_value(raw, c, s, k))
-            v = value(p, key)
             t = _csv_text(v)
-            has_other || return t
-            w = value(p_other, key)
-            t == _csv_text(w) || return t
-            return typeof(v) === typeof(w) ? repr(v) : "$t ($(typeof(v)))"
+            (other === _NO_VALUE || t != _csv_text(other)) && return t
+            return typeof(v) === typeof(other) ? repr(v) : "$t ($(typeof(v)))"
         end
-        throw(ArgumentError("convert_state_file: the row $c, $s, $k reads back from $name as " *
-                            "$(shown(has_b, pd, rd, has_a, ps)), not $(shown(has_a, ps, rs, has_b, pd)) as in " *
-                            "$(basename(src)); nothing was written (please report this)"))
+        throw(ArgumentError("convert_state_file: the row $c, $s, $k reads back from $name as $(shown(b, a, rd)), not " *
+                            "$(shown(a, b, rs)) as in $(basename(src)); nothing was written (please report this)"))
     end
     return nothing
 end
@@ -901,21 +833,11 @@ function convert_state_file(src::AbstractString; dest::Union{Nothing, AbstractSt
     _is_state_path(target) ||
         throw(ArgumentError("convert_state_file: dest = $(repr(target)) must end in .csv or .toml"))
     abspath(target) == abspath(src) && throw(ArgumentError("convert_state_file: dest is the source file"))
-    problem = _state_write_problem(target; replace = force)   # (also checked when the new file is put in place)
-    isnothing(problem) || throw(ArgumentError("convert_state_file: " * problem))
+    _check_state_path(target; replace = force, prefix = "convert_state_file: ")   # (and again when it is put in place)
     entries = _state_entries(src)
-    scratch = mktempdir(mkpath(dirname(abspath(target))); prefix = ".convert_")   # (next to dest: a rename)
-    try
-        written = joinpath(scratch, basename(target))
+    _write_state_safely(target; force, prefix = "convert_state_file: ") do written
         _write_rows(written, _entries_to_rows(entries))
         _check_same_state(src, written, basename(target))
-        try
-            _publish_state_file!(written, target; force)
-        catch e
-            e isa ArgumentError ? throw(ArgumentError("convert_state_file: " * e.msg)) : rethrow()
-        end
-    finally
-        rm(scratch; recursive = true, force = true)   # (the folder made above, with what is left in it)
     end
     bp = findfirst(e -> e[1] == "Metadata" && e[2] == "General" && e[3] == "blueprint", entries)
     if !isnothing(bp) && dirname(abspath(target)) != dirname(abspath(src))
