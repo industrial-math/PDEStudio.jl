@@ -7311,7 +7311,7 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     pa = "[[panel]]\nid = \"a\"\ncsv = \"lines.csv\"\nrow = 1\ncol = 1\n"
     pb(rest = "row = 1\ncol = 2") = "[[panel]]\nid = \"b\"\ncsv = \"heat.csv\"\n" * rest * "\n"
     cases = [
-        ("an unknown table",      base_fig * "[guide]\nx = 1\n" * pa,                        "unknown top-level key or table `guide`"),
+        ("an unknown table",      base_fig * "[style]\nx = 1\n" * pa,                        "unknown top-level key or table `style`"),
         ("an unknown figure key", base_fig * "font = \"Arial\"\n" * pa,                       "unknown key `font`"),
         ("an unknown panel key",  base_fig * pa * "x_label = \"t\"\n",                       "unknown key `x_label`"),
         ("no figure table",       pa,                                                         "no [figure] table"),
@@ -7379,6 +7379,247 @@ ingroup("agent") && @testset "Figure manifest and render_figure: a page of panel
     @test spec.unit === :mm && spec.width == 170 && spec.margin == (2.0, 2.0, 2.0, 2.0) && spec.tag_font === :regular &&
           only(spec.panels).colspan == 2 && only(spec.panels).csv == joinpath(paper, "lines.csv")
     @test spec.min_scale == 0.5
+    fresh_studio!()
+end
+
+ingroup("agent") && @testset "Figure guides: shared legends and colourbars in render_figure (headless)" begin
+    # Phase 3 of the publication figures (plans/2026-12-25-review-publication-plan.md §2, §5): `[[guide]]` shares a
+    # legend or colourbar of panels whose guides agree as drawn; it hides the members' own (space kept) and draws one
+    # copy of the first member's; nothing else of the page changes. Refused groups fail before anything is written.
+    P = PDEStudio
+    fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!(); set_compute!(true))
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    loadpng(f) = P.Makie.FileIO.load(f)
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    png(files) = only(filter(endswith(".png"), files))
+    # a manifest without page lengths (no gaps, margins or tags): its laid-out width doesn't depend on the scale, so
+    # `width = :scale1` (from a first render) draws it at scale 1 and 96 dpi, one pixel per unit
+    function manifest(file, panels, guides = ""; width = 17)
+        body = "[figure]\nversion = 1\nunit = \"pt\"\nwidth = $width\ndpi = 96\n"
+        for (id, csv, r, c) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n"
+        end
+        write(file, body * guides)
+        return file
+    end
+    function render1(file, panels, guides = "")
+        manifest(file, panels, guides; width = 400)
+        w = report(render_figure(file; formats = [:png]))["page"]["panel_units"][1]
+        manifest(file, panels, guides; width = w * 0.75)
+        files = render_figure(file; formats = [:png])
+        @test report(files)["page"]["scale"] ≈ 1 atol = 1e-12
+        return files
+    end
+    guide(id, kind, members, place) = "\n[[guide]]\nid = \"$id\"\nkind = \"$kind\"\nmembers = [$(join(repr.(members), ", "))]\n$place\n"
+    # pixel (row, col) from the top left of a box [x, y, w, h] (units = pixels, from the bottom left) of a page `h` high
+    inbox(i, j, box, h; pad = 1) = box[1] - pad <= j - 0.5 <= box[1] + box[3] + pad &&
+                                   h - (box[2] + box[4]) - pad <= i - 0.5 <= h - box[2] + pad
+    # the pixels of a box (with `pad` pixels more or less) of a page
+    function pixels(file, box; pad = 0)
+        img = loadpng(file); h = size(img, 1)
+        return img[max(1, floor(Int, h - box[2] - box[4]) - pad):min(h, ceil(Int, h - box[2]) + pad),
+                   max(1, floor(Int, box[1]) - pad):min(size(img, 2), ceil(Int, box[1] + box[3]) + pad)]
+    end
+    white(c) = P.Makie.red(c) == 1 && P.Makie.green(c) == 1 && P.Makie.blue(c) == 1
+    blank(file, box) = all(white, pixels(file, box; pad = -2))   # (inside: a neighbour may touch the box)
+    # a plot area of two pages (boxes from the bottom left) aligned at the rounded offset: the fraction of its pixels
+    # that differ by more than 0.1
+    function area_difference(p1, b1, p2, b2; shift = 0)
+        a, r = loadpng(p1), loadpng(p2)
+        dx = round(Int, b2[1] - b1[1]) + shift
+        dy = round(Int, (size(r, 1) - b2[2] - b2[4]) - (size(a, 1) - b1[2] - b1[4]))
+        rows = ceil(Int, size(a, 1) - b1[2] - b1[4]) + 2:floor(Int, size(a, 1) - b1[2]) - 2
+        cols = ceil(Int, b1[1]) + 2:floor(Int, b1[1] + b1[3]) - 2
+        bad = count(((i, j) for i in rows, j in cols)) do (i, j)
+            x, y = a[i, j], r[i + dy, j + dx]
+            max(abs(Float64(P.Makie.red(x)) - Float64(P.Makie.red(y))), abs(Float64(P.Makie.green(x)) - Float64(P.Makie.green(y))),
+                abs(Float64(P.Makie.blue(x)) - Float64(P.Makie.blue(y)))) > 0.1
+        end
+        return bad / (length(rows) * length(cols))
+    end
+    # the pixels where two pages differ, compared in their common top-left area
+    function differing(p1, p2)
+        a, b = loadpng(p1), loadpng(p2)
+        H, W = min(size(a, 1), size(b, 1)), min(size(a, 2), size(b, 2))
+        return [(i, j) for i in 1:H, j in 1:W if a[i, j] != b[i, j]], size(a, 1)
+    end
+
+    # --- the fixtures: panel CSVs exported by the studio ---------------------------------------------------------
+    launch_plotter(test_heat_1d(); style = :lines)
+    studio_export(joinpath(paper, "lines_a"); formats = [:png])
+    studio_set!(:t => 0.05)
+    studio_export(joinpath(paper, "lines_b"); formats = [:png])
+    studio_option!(:plot_style, :line_width, 1.5)                            # (another glyph)
+    studio_export(joinpath(paper, "lines_thin"); formats = [:png])
+    studio_option!(:plot_style, :line_width, 3.0)
+    studio_option!(:labels, :legend_label, "Schemes")                        # (another title)
+    studio_export(joinpath(paper, "lines_title"); formats = [:png])
+    studio_option!(:labels, :legend_label, "Methods")
+    studio_set!(:methods => [:exact, :explicit])                             # (fewer methods)
+    studio_export(joinpath(paper, "lines_two"); formats = [:png])
+    studio_set!(:methods => [:exact, :explicit, :implicit, :crank_nicolson], :compare_target => :methods)
+    studio_export(joinpath(paper, "lines_grid"); formats = [:png])           # (a comparison grid)
+    launch_plotter(test_advection_1d(); style = :lines)                      # (other methods)
+    studio_export(joinpath(paper, "advection"); formats = [:png])
+    launch_plotter(test_heat_2d(); style = :heatmap)
+    studio_option!(:plot_style, :color_range, [0.0, 1.0])                    # (a fixed range: the times agree)
+    studio_export(joinpath(paper, "heat_a"); formats = [:png])
+    studio_set!(:t => 0.05)
+    studio_export(joinpath(paper, "heat_b"); formats = [:png])
+    studio_option!(:plot_style, :color_range, [0.0, 2.0])
+    studio_export(joinpath(paper, "heat_range"); formats = [:png])
+    studio_option!(:plot_style, :color_range, Any[])                         # (automatic: the data's range)
+    studio_export(joinpath(paper, "heat_auto"); formats = [:png])
+    studio_option!(:plot_style, :color_range, [0.0, 1.0])
+    studio_option!(:plot_style, :color_map, :plasma)
+    studio_export(joinpath(paper, "heat_plasma"); formats = [:png])
+    studio_option!(:plot_style, :color_map, :viridis)
+    studio_option!(:labels, :colorbar_label, "u [K]")                        # (another label / unit)
+    studio_export(joinpath(paper, "heat_label"); formats = [:png])
+    fresh!()
+
+    # 1. Sharing off: no [[guide]], every panel keeps its own guides (the page as before phase 3)
+    L = [("a", "lines_a.csv", 1, 1), ("b", "lines_b.csv", 1, 2)]
+    off = render1(joinpath(paper, "off.figure.toml"), L)
+    @test !haskey(report(off), "guide") && length(report(off)["render"]["operations"]) == 2
+
+    # 2. A shared legend at the bottom edge: only the logged guide operations change the page
+    on = render1(joinpath(paper, "on.figure.toml"), L, guide("leg", "legend", ["a", "b"], "edge = \"bottom\""))
+    ron, roff = report(on), report(off)
+    g = only(ron["guide"])
+    @test g["id"] == "leg" && g["kind"] == "legend" && g["members"] == ["a", "b"] && g["source"] == "a" &&
+          g["placement"] == "bottom" && g["cols"] == [1, 2] && g["rows"] == Int[] && length(g["removed"]) == 2 &&
+          length(g["removed_boxes"]) == 2 && length(g["box"]) == 4
+    @test any(occursin("shared legend \"leg\" of panels \"a\", \"b\", drawn from \"a\" at the bottom edge", o)
+              for o in ron["render"]["operations"])
+    # (each panel: the same plot area (its size; its place from the top left within the page's whole-unit rounding
+    # slack, less than a unit: the legend adds to the page's bottom), limits and colour range as unshared)
+    from_top(r, b) = [b[1], r["page"]["panel_units"][2] - b[2] - b[4], b[3], b[4]]
+    for i in 1:2
+        b_on, b_off = from_top(ron, ron["panel"][i]["first_axis_box"]), from_top(roff, roff["panel"][i]["first_axis_box"])
+        @test b_on[3:4] == b_off[3:4] && all(abs.(b_on[1:2] .- b_off[1:2]) .< 1)
+        @test ron["panel"][i]["first_axis_limits"] == roff["panel"][i]["first_axis_limits"]
+    end
+    # the shared legend below the panels, the page taller by it; pixels differ only where the own legends were
+    H_on, H_off = size(loadpng(png(on)), 1), size(loadpng(png(off)), 1)
+    @test H_on > H_off && g["box"][2] + g["box"][4] <= minimum(p["first_axis_box"][2] for p in ron["panel"]) - 0
+    diff_px, _ = differing(png(off), png(on))
+    @test !isempty(diff_px)                                                  # (the control: the legends are gone)
+    offenders = filter(((i, j),) -> !any(b -> inbox(i, j, b, H_on), [g["removed_boxes"]; [g["box"]]]), diff_px)
+    @test isempty(offenders) || (@info "pixels changed outside the guides" first(offenders, 20); false)
+    @test all(b -> blank(png(on), b), g["removed_boxes"]) && !blank(png(on), g["box"])
+    @test all(((i, j),) -> !any(p -> inbox(i, j, p["first_axis_box"], H_off; pad = -1), roff["panel"]), diff_px)
+    # the members listed the other way round: the copy is drawn from "b", which agrees, so the page is the same
+    rev = render1(joinpath(paper, "rev.figure.toml"), L, guide("leg", "legend", ["b", "a"], "edge = \"bottom\""))
+    @test read(png(rev)) == read(png(on)) && only(report(rev)["guide"])["source"] == "b"
+
+    # 3. A shared colourbar at the right edge (equal fixed colour ranges), and one in a cell of its own
+    C = [("a", "heat_a.csv", 1, 1), ("b", "heat_b.csv", 1, 2)]
+    coff = render1(joinpath(paper, "coff.figure.toml"), C)
+    con = render1(joinpath(paper, "con.figure.toml"), C, guide("cb", "colorbar", ["a", "b"], "edge = \"right\""))
+    rc, rcoff = report(con), report(coff)
+    gc = only(rc["guide"])
+    @test gc["kind"] == "colorbar" && gc["placement"] == "right" && gc["rows"] == [1, 1]
+    # (the page is a whole number of units: the extra column spreads the rounding slack differently, so the plot
+    # areas keep their size but move by less than a unit; compared aligned, as the panels of phase 2)
+    for i in 1:2
+        b_on, b_off = rc["panel"][i]["first_axis_box"], rcoff["panel"][i]["first_axis_box"]
+        @test b_on[3:4] ≈ b_off[3:4] atol = 1e-3
+        @test all(abs.(b_on[1:2] .- b_off[1:2]) .< 1)
+        @test area_difference(png(coff), b_off, png(con), b_on) < 0.005
+        other = rc["panel"][3 - i]["first_axis_box"]                        # (the control: the other heatmap)
+        @test area_difference(png(coff), b_off, png(con), other) > 0.05
+        @test rc["panel"][i]["first_axis_limits"] == rcoff["panel"][i]["first_axis_limits"]
+        @test rc["panel"][i]["color_range"] == rcoff["panel"][i]["color_range"] == [0.0, 1.0]
+    end
+    @test size(loadpng(png(con)), 1) == size(loadpng(png(coff)), 1)         # (the bar spans the row: no taller page)
+    @test gc["box"][1] >= maximum(p["first_axis_box"][1] + p["first_axis_box"][3] for p in rc["panel"])
+    @test all(b -> blank(png(con), b), gc["removed_boxes"]) && !blank(png(con), gc["box"])
+    @test all(b -> !blank(png(coff), b), gc["removed_boxes"])                # (the control: there they are drawn)
+    cell = render1(joinpath(paper, "cell.figure.toml"), C, guide("cb", "colorbar", ["a", "b"], "row = 1\ncol = 3"))
+    @test only(report(cell)["guide"])["placement"] == "cell" && only(report(cell)["guide"])["cols"] == [3, 3]
+
+    # 4. Refused in the manifest (before anything is drawn): an ArgumentError naming the guide
+    prior = read(png(con))
+    bad_manifest = [
+        ("an unknown member",       guide("g", "legend", ["a", "zz"], "edge = \"right\""),            "member \"zz\" is no panel id"),
+        ("one member",              guide("g", "legend", ["a"], "edge = \"right\""),                  "at least two member panels"),
+        ("a member twice",          guide("g", "legend", ["a", "a"], "edge = \"right\""),             "listed 2 times"),
+        ("two legends of a panel",  guide("g", "legend", ["a", "b"], "edge = \"right\"") * guide("h", "legend", ["b", "a"], "edge = \"left\""),
+                                                                                                   "panel \"a\" is a member of 2 legends"),
+        ("an unknown kind",         guide("g", "axis", ["a", "b"], "edge = \"right\""),               "kind = \"axis\""),
+        ("no placement",            guide("g", "legend", ["a", "b"], ""),                             "say where it is drawn"),
+        ("edge and cell",           guide("g", "legend", ["a", "b"], "edge = \"right\"\nrow = 1\ncol = 3"), "either `edge` or a cell"),
+        ("an unknown edge",         guide("g", "legend", ["a", "b"], "edge = \"middle\""),            "edge = \"middle\""),
+        ("a cell on a panel",       guide("g", "legend", ["a", "b"], "row = 1\ncol = 2"),             "panel \"b\" and guide \"g\" overlap"),
+        ("an unknown key",          guide("g", "legend", ["a", "b"], "edge = \"right\"\ncolormap = \"jet\""), "unknown key `colormap`"),
+        ("a guide table",           "\n[guide]\nid = \"g\"\n",                                        "array of tables ([[guide]])"),
+    ]
+    for (what, gtext, needle) in bad_manifest
+        f = manifest(joinpath(paper, "con.figure.toml"), C, gtext)
+        err = try render_figure(f; formats = [:png]); "" catch e; e isa ArgumentError ? sprint(showerror, e) : "not an ArgumentError: $e" end
+        @test occursin(needle, err) || (@info "manifest case" what err; false)
+    end
+    @test read(joinpath(paper, "con.png")) == prior
+
+    # 5. Refused after drawing, before writing: the guides disagree, or a member can't share
+    disagree = [
+        ("different colour ranges", [("a", "heat_a.csv", 1, 1), ("b", "heat_range.csv", 1, 2)], "colorbar", "colour range: [0.0, 1.0] vs [0.0, 2.0]"),
+        ("automatic range of other data", [("a", "heat_a.csv", 1, 1), ("b", "heat_auto.csv", 1, 2)], "colorbar", "colour range"),
+        ("different colour maps",   [("a", "heat_a.csv", 1, 1), ("b", "heat_plasma.csv", 1, 2)], "colorbar", "colour map: :viridis vs :plasma"),
+        ("different labels (units)", [("a", "heat_a.csv", 1, 1), ("b", "heat_label.csv", 1, 2)], "colorbar", "disagree in label"),
+        ("no colourbar",            [("a", "heat_a.csv", 1, 1), ("b", "lines_a.csv", 1, 2)], "colorbar", "panel \"b\" has no colourbar"),
+        ("different method sets",   [("a", "lines_a.csv", 1, 1), ("b", "advection.csv", 1, 2)], "legend", "disagree in entries"),
+        ("fewer methods",           [("a", "lines_a.csv", 1, 1), ("b", "lines_two.csv", 1, 2)], "legend", "disagree in entries"),
+        ("different glyphs",        [("a", "lines_a.csv", 1, 1), ("b", "lines_thin.csv", 1, 2)], "legend", "disagree in glyph of entry 1"),
+        ("different titles",        [("a", "lines_a.csv", 1, 1), ("b", "lines_title.csv", 1, 2)], "legend", "disagree in title"),
+        ("a comparison grid",       [("a", "lines_a.csv", 1, 1), ("b", "lines_grid.csv", 1, 2)], "legend", "panel \"b\" is a comparison grid"),
+        ("no legend",               [("a", "lines_a.csv", 1, 1), ("b", "heat_a.csv", 1, 2)], "legend", "panel \"b\" has no legend"),
+    ]
+    for (what, panels, kind, needle) in disagree
+        f = manifest(joinpath(paper, "con.figure.toml"), panels, guide("g", kind, ["a", "b"], "edge = \"right\""))
+        err = try render_figure(f; formats = [:png]); "" catch e; sprint(showerror, e) end
+        @test (occursin("shared guides refused (nothing was written)", err) && occursin(needle, err) &&
+               occursin("guide \"g\"", err) && occursin("repair:", err)) || (@info "guide case" what err; false)
+    end
+    @test read(joinpath(paper, "con.png")) == prior
+    @test !any(startswith(".render_figure_"), readdir(paper)) && !P.manager.is_open
+
+    # 6. An edit of one panel's CSV that breaks the agreement makes the render fail (it doesn't silently unshare)
+    f = manifest(joinpath(paper, "edit.figure.toml"), C, guide("cb", "colorbar", ["a", "b"], "edge = \"right\""))
+    first_render = read(png(render_figure(f; formats = [:png])))
+    fresh!(); launch_plotter(); set_sim_config!(joinpath(paper, "heat_b.csv")); studio_press!(:run)
+    studio_option!(:plot_style, :color_map, :plasma)
+    studio_export(joinpath(paper, "heat_b"); formats = [:png])
+    fresh!()
+    err = try render_figure(f; formats = [:png]); "" catch e; sprint(showerror, e) end
+    @test occursin("colour map: :viridis vs :plasma", err)
+    @test read(joinpath(paper, "edit.png")) == first_render
+
+    # 7. The rules that real fixtures can't break (one field and component, no categories here): the guides of two
+    # drawn panels with the shown quantity, the legend entries' identities (labels equal) or categories changed
+    function drawn_guides(csv)
+        fresh!(); launch_plotter()
+        fig = Figure(); gl = fig[1, 1] = GridLayout()
+        P._render_panel_csv!(fig, gl, joinpath(paper, csv))
+        info = P._panel_guides(gl)
+        fresh!()
+        return info
+    end
+    ha, ha2, la, la2 = drawn_guides("heat_a.csv"), drawn_guides("heat_a.csv"), drawn_guides("lines_a.csv"), drawn_guides("lines_a.csv")
+    gcb = P._FigureGuide("q", :colorbar, ["a", "b"], :right, 1:1, 0:0)
+    gleg = P._FigureGuide("q", :legend, ["a", "b"], :right, 1:1, 0:0)
+    @test isempty(P._guide_problems(gcb, Dict("a" => ha, "b" => ha2)))
+    @test isempty(P._guide_problems(gleg, Dict("a" => la, "b" => la2)))
+    other_field = merge(ha2, (quantity = ("Error", 1),))
+    @test occursin("shown quantity", only(P._guide_problems(gcb, Dict("a" => ha, "b" => other_field))))
+    other_ids = merge(la2, (legend_ids = reverse(la2.legend_ids),))           # (the same labels, other methods)
+    @test occursin("disagree in entries", only(P._guide_problems(gleg, Dict("a" => la, "b" => other_ids))))
+    categorical = merge(ha2, (categorical = true,))
+    @test occursin("shows categories", only(P._guide_problems(gcb, Dict("a" => ha, "b" => categorical))))
     fresh_studio!()
 end
 
