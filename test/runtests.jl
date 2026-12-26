@@ -3951,7 +3951,7 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         events(fig.scene).dropped_files[] = [plain_csv]
         @test manager.active_config.shared[:N] == 40
         events(fig.scene).dropped_files[] = [joinpath(root, "notes.txt")]
-        @test occursin("Only CSV and Julia", status())
+        @test occursin("Only state files (.toml, .csv), Julia", status())
 
         # 5. Browse… asks FILE_DIALOG (the system dialog by default) and loads the chosen file
         default_dialog = PDEStudio.FILE_DIALOG[]
@@ -5439,6 +5439,89 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         studio_set!(:plot_style => :contour_colors)
         @test studio_state().style === :contour_colors && [hash(p.args[]) for p in first(axes).scene.plots] == drawn
         reset_plotter!(); reset_manager!()
+    end
+    ingroup("editors") && @testset "State files as TOML in the window: Export, Load, drop, Browse, presets" begin
+        # (the format of new state files is TOML in this testset only: the others of the group write CSV)
+        reset_plotter!(); reset_manager!()
+        PDEStudio.DEFAULT_STATE_FORMAT[] = :toml
+        try
+            root = mktempdir()
+            mkconfig(N) = SimulationConfig(create_param_dict(:cfl => 0.5, :N => N, :sim_func_name => :advection_solver_1d),
+                                           create_method_dict(:upwind => create_param_dict(:scheme => "upwind")), [:upwind])
+            set_sim_config!(mkconfig(20))
+            fig = launch_plotter()
+            display(fig)
+            w = manager.widgets
+            status() = replace(w[:status][], '\n' => ' ')
+            function wait_status(pred; timeout = 10)
+                t0 = time()
+                while !pred(status()) && time() - t0 < timeout; sleep(0.05); end
+                return pred(status())
+            end
+            click_button!(:run_button)
+
+            # 1. Export: the figure and the state as TOML next to it
+            w[:export_text].stored_string[] = joinpath(root, "win")
+            manager.ui[:export][:save_formats] = ["png"]
+            click_button!(:export_button)
+            toml = joinpath(root, "win.toml")
+            @test isfile(joinpath(root, "win.png")) && isfile(toml) && !isfile(joinpath(root, "win.csv"))
+            @test PDEStudio._is_state_file(toml)
+
+            # 2. Load (the path in the box) and Run Simulation: the TOML's configuration
+            set_sim_config!(mkconfig(33))
+            w[:export_text].stored_string[] = toml
+            click_button!(:load_config_button)
+            @test occursin("Loaded win.toml", status())
+            click_button!(:run_button)
+            @test manager.active_config.shared[:N] == 20 && !manager.flags[:Simulation][]
+
+            # 3. A drop of the TOML loads it; a figure manifest dropped on the studio is refused with a clear message
+            set_sim_config!(mkconfig(33))
+            events(fig.scene).dropped_files[] = [toml]
+            @test manager.active_config.shared[:N] == 20 && occursin("Loaded win.toml", status())
+            page = joinpath(root, "page.figure.toml")
+            write(page, "[figure]\nversion = 1\nwidth = 9\n\n[[panel]]\nid = \"a\"\ncsv = \"win.toml\"\nrow = 1\ncol = 1\n")
+            set_sim_config!(mkconfig(33))
+            events(fig.scene).dropped_files[] = [page]
+            @test occursin("page.figure.toml is a figure manifest", status()) && occursin("render_figure", status())
+            @test w[:status_color][] == PDEStudio.STATUS_COLORS[:error] && manager.active_config.shared[:N] == 33
+            events(fig.scene).dropped_files[] = [joinpath(root, "notes.txt")]
+            @test occursin("Only state files (.toml, .csv)", status())
+
+            # 4. Browse… loads the chosen TOML like Load
+            PDEStudio.FILE_DIALOG[] = () -> toml
+            click_button!(:browse_button)
+            @test wait_status(s -> occursin("Loaded win.toml", s))
+            @test manager.active_config.shared[:N] == 20
+            # (a browser upload, WGLMakie's picker or drop, stores the TOML and loads it the same way)
+            set_sim_config!(mkconfig(33))
+            stored = PDEStudio.receive_upload!(["win.toml" => read(toml)])
+            @test endswith(stored, joinpath("win", "win.toml")) && manager.active_config.shared[:N] == 20
+
+            # 5. Save (look) on the Files tab writes a TOML preset; the list shows it with a CSV preset; Apply, Edit ›
+            manager.ui[:export][:animation_FPS] = 12
+            PDEStudio._show_editor_text!(w[:export_text], "Window Look")      # (the box shows what was typed)
+            PDEStudio._show_editor_text!(w[:preset_desc_text], "a look as TOML")
+            click_button!(:save_presets_button)
+            @test isfile(joinpath(preset_dir(), "window_look.toml"))
+            PDEStudio.DEFAULT_STATE_FORMAT[] = :csv
+            @test save_plot_preset("Window CSV Look"; description = "a look as CSV")
+            PDEStudio.DEFAULT_STATE_FORMAT[] = :toml
+            manager.ui[:export][:animation_FPS] = 7
+            open_presets!(:visual)
+            @test :window_look in manager.editor_row_keys && :window_csv_look in manager.editor_row_keys
+            press_preset!(:window_look, :a)
+            @test manager.ui[:export][:animation_FPS] == 12
+            press_preset!(:window_look, :b)
+            @test startswith(w[:editor_title][], "Preset: window_look")
+            @test ["UI", "export", "animation_FPS", "12"] in manager.preset_file_rows
+            click_button!(:editor_back)
+        finally
+            PDEStudio.DEFAULT_STATE_FORMAT[] = Symbol(get(ENV, "PDESTUDIO_TEST_STATE_FORMAT", "csv"))
+            PDEStudio.FILE_DIALOG[] = DEFAULT_FILE_DIALOG
+            reset_plotter!(); reset_manager!()
+        end
     end
     reset_plotter!()
 end
