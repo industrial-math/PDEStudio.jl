@@ -242,10 +242,11 @@ end
 """
     parse_csv_to_dict(filepath::AbstractString)
 
-Reads an RFC 4180 CSV file into a nested `Dict` hierarchy `[Category][Scope][Parameter]`, parsing every value with the
-safe literal parser `str2val` (vectors, tuples, symbols, numbers, …). No code is evaluated.
+Reads a state file into a nested `Dict` hierarchy `[Category][Scope][Parameter]`: an RFC 4180 CSV file, parsing every
+value with the safe literal parser `str2val` (vectors, tuples, symbols, numbers, …), or a state TOML (a path ending in
+`.toml`), whose values mean what the CSV cells they stand for mean. No code is evaluated.
 """
-parse_csv_to_dict(filepath::AbstractString) = first(_read_csv(filepath))
+parse_csv_to_dict(filepath::AbstractString) = first(_read_state(filepath))
 
 # The raw cell text of an entry ("<empty>" is the empty string; a text the writer quoted is the text it was given, see
 # `_unquoted_text`), or `nothing`.
@@ -746,7 +747,7 @@ function).
 function _load_runs_code(path::AbstractString)
     endswith(lowercase(path), ".jl") && return true
     meta = try
-        get(get(first(_read_csv(path)), "Metadata", Dict()), "General", Dict())
+        get(get(first(_read_state(path)), "Metadata", Dict()), "General", Dict())
     catch
         return false
     end
@@ -756,7 +757,8 @@ end
 """
     load_and_apply_csv!(filepath::AbstractString)
 
-Reads a configuration CSV from disk and applies it.
+Reads a state file (an export or preset: CSV, or TOML for a path ending in `.toml`; see `_read_state`) from disk and
+applies it.
 
 If the file names a *blueprint* (the code that builds its configuration: a folder of source files next to it,
 `Metadata, General, blueprint`, or a function, `blueprint_function`), the blueprint is checked (a folder against its
@@ -773,8 +775,8 @@ sliders) and stages the data until *Run Simulation* if the open window has to be
 structural rebuild is pending.
 """
 function load_and_apply_csv!(filepath::AbstractString)
-    @info "Loading configuration from CSV: $filepath"
-    parsed, raw = _read_csv(filepath)
+    @info "Loading configuration from $(uppercase(string(_state_format_of(filepath)))): $filepath"
+    parsed, raw = _read_state(filepath)
     # (the note says what this file misses; a file that can't be loaded leaves the note, the bound configuration and a
     # staged file as they were; code its blueprint ran can't be undone)
     note = manager.source_note
@@ -1394,11 +1396,14 @@ end
 # ------------------------------------------------------------------------------
 
 """
-    save_params_to_csv(base_filename::AbstractString, save_dir::AbstractString, metadata_general::Dict)
+    save_params_to_csv(base_filename::AbstractString, save_dir::AbstractString, metadata_general::Dict;
+                       format = DEFAULT_STATE_FORMAT[])
 
 The primary serialization engine. It writes the full state of the studio—the `SimulationConfig`, scene (axes,
 sliders, layout, camera, labels, exploration), UI styles, structural limits and display resolutions—plus Git and
-Julia environment information to `<save_dir>/<base_filename>.csv`. The configuration's code is copied next to the CSV
+Julia environment information to the state file `<save_dir>/<base_filename>.toml` (`format = :toml`, the default of
+`PDEStudio.DEFAULT_STATE_FORMAT`) or `.csv` (`format = :csv`); the path written is in `_LAST_STATE_FILE[]`. The
+configuration's code is copied next to the file
 as its blueprint, a folder that runs on its own and is shared by the exports with the same code (`<config>-<digest>/`:
 the sources and the files they include, with their folders, and `blueprint.csv`), so the export can be reloaded
 elsewhere; a source that is missing fails the export. A function that builds the configuration is named instead. The
@@ -1410,8 +1415,11 @@ missing there). A studio of stored runs opened from their files also records tho
 
 Returns `true` on a successful write.
 """
-function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractString, metadata_general::Dict)::Bool
-    csv_filename = joinpath(save_dir, base_filename * ".csv")
+function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractString, metadata_general::Dict;
+                            format::Symbol = _default_state_format())::Bool
+    format in STATE_FORMATS || throw(ArgumentError("format = $(repr(format)) is not one of $(join(repr.(STATE_FORMATS), ", "))"))
+    csv_filename = joinpath(save_dir, base_filename * _state_ext(format))
+    _LAST_STATE_FILE[] = ""
     csv_dir = dirname(abspath(csv_filename))
 
     try
@@ -1512,6 +1520,7 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
         end
 
         _write_rows(csv_filename, rows)
+        _LAST_STATE_FILE[] = csv_filename
         @info "Metadata and Parameters saved to $csv_filename"
         return true
     catch e
@@ -1521,17 +1530,21 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
     end
 end
 
-# Why the last `save_params_to_csv` failed (for the status line of an export).
+# Why the last `save_params_to_csv` failed (for the status line of an export), and the file it wrote last.
 const _LAST_CSV_ERROR = Ref("")
+const _LAST_STATE_FILE = Ref("")
 
 """
-    save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString)
+    save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString; format = _preset_format(save_dir, preset_name))
 
 A lightweight serialization pipeline that exclusively writes the visual state (scene, camera, labels, exploration
-and UI styles) without any simulation parameters. Used to generate reusable aesthetic templates; see `save_plot_preset`.
+and UI styles) without any simulation parameters, to `<save_dir>/<preset_name>.toml` or `.csv` (`format`: by default
+the format of the preset's existing file, else `PDEStudio.DEFAULT_STATE_FORMAT`). Used to generate reusable aesthetic
+templates; see `save_plot_preset`.
 """
-function save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString)
-    csv_filename = joinpath(save_dir, string(preset_name) * ".csv")
+function save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString;
+                            format::Symbol = _preset_format(save_dir, preset_name))
+    csv_filename = joinpath(save_dir, string(preset_name) * _state_ext(format))
 
     try
         rows = _CSVRows()

@@ -1,8 +1,8 @@
 # ==============================================================================
 # --- PUBLICATION FIGURES: THE FIGURE MANIFEST AND THE PAGE RENDER ---
 # ==============================================================================
-# A figure is a small versioned TOML file (`<name>.figure.toml`) that points to panel state CSVs (exports of the
-# studio, one configuration each) and owns only page-level things: the page width, the panels' cells, gaps, margins
+# A figure is a small versioned TOML file (`<name>.figure.toml`) that points to panel state files (exports of the
+# studio, one configuration each, CSV or TOML; the manifest's key stays `csv`) and owns only page-level things: the page width, the panels' cells, gaps, margins
 # and the panels' tags. Plot settings stay in the panel CSVs. `render_figure` draws each panel through the private
 # panel renderer (`_render_panel_csv!`, UILogic.jl) into a cell of one CairoMakie figure, scales the page uniformly to
 # its width, and writes the images and a render report. The glued figure never exists in the interactive studio.
@@ -48,12 +48,12 @@ end
 
 _is_real(x) = x isa Real && !(x isa Bool) && isfinite(x)
 
-# Why `file` is not the state CSV of a configuration (or `nothing`): a panel names its own configuration, a CSV of a
-# look only would draw what was bound before
+# Why `file` is not the state file (CSV or TOML) of a configuration (or `nothing`): a panel names its own
+# configuration, a file of a look only would draw what was bound before
 function _state_csv_problem(file::AbstractString)
-    (endswith(lowercase(file), ".csv") && isfile(file)) || return "no such state CSV"
+    (_is_state_path(file) && isfile(file)) || return "no such state CSV" * (_is_figure_path(file) ? " (a figure manifest is no panel)" : " or TOML")
     parsed = try
-        first(_read_csv(file))
+        first(_read_state(file))
     catch e
         e isa InterruptException && rethrow()
         return "not readable as a state CSV of the studio (" * _short(sprint(showerror, e), 120) * ")"
@@ -195,7 +195,7 @@ function _read_figure(path::AbstractString)
         given = get(e, "csv", nothing)
         csv = ""
         if !(given isa AbstractString) || isempty(strip(given))
-            bad!("$name: `csv` (the path of its state CSV, relative to the manifest) is missing")
+            bad!("$name: `csv` (the path of its state file, .csv or .toml, relative to the manifest) is missing")
             given = ""
         elseif isabspath(given)
             bad!("$name: csv = $(repr(given)) must be relative to the manifest's folder (so the tree can move)")
@@ -274,7 +274,7 @@ _panel_error(spec, p, msg, store) =
 
 # The blueprint a panel CSV names (folder and digest of its code), or an empty table
 function _panel_blueprint(csv::AbstractString)
-    parsed, raw = _read_csv(csv)
+    parsed, raw = _read_state(csv)
     bp = _blueprint(parsed, raw, csv)
     isnothing(bp) && return Dict{String, Any}()
     out = Dict{String, Any}("builds" => string(bp.builds))
@@ -326,7 +326,8 @@ end
         -> Vector{String}
 
 Renders the publication figure of the manifest `path` (a `<name>.figure.toml`, see the documentation page
-*Publication Figures*): each panel's state CSV drawn as the studio's export draws it, the panels in their cells of
+*Publication Figures*): each panel's state file (the manifest's `csv` key: a state CSV or TOML) drawn as the studio's
+export draws it, the panels in their cells of
 one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `out.pdf` (`formats`: any of `:png`,
 `:pdf`, `:svg`) and the render report `out.render.toml`, and returns their paths.
 

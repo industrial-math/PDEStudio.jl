@@ -239,15 +239,20 @@ get_figure_path() = something(_FIGURE_PATH[], get_save_path())
 """
     find_config_csv(name::AbstractString)
 
-Locates a configuration file (CSV, or a Julia file given with its `.jl` extension) by file name: an existing path is returned as is; otherwise the working directory,
+Locates a configuration file (a state file, `.toml` or `.csv`, or a Julia file given with its `.jl` extension) by file
+name: an existing path is returned as is; otherwise the working directory,
 the export folders `figures` and `animations` of the figure path (see [`set_figure_path!`](@ref)) and of the save path, the preset folders and `./Experiments` (one level of subfolders each) are searched.
-Returns the path or `nothing`.
+A name without one of these extensions means a state file: `<name>.toml` and `<name>.csv` are looked for (the format of
+`PDEStudio.DEFAULT_STATE_FORMAT` first, in each folder). Returns the path or `nothing`.
 """
 function find_config_csv(name::AbstractString)
     candidate = strip(name)
     isfile(candidate) && return String(candidate)
-    filename = any(ext -> endswith(lowercase(candidate), ext), (".csv", ".jl")) ? String(candidate) : candidate * ".csv"
-    isfile(filename) && return filename
+    has_ext = any(ext -> endswith(lowercase(candidate), ext), (".csv", ".toml", ".jl"))
+    filenames = has_ext ? [String(candidate)] : [candidate * ext for ext in _state_exts()]
+    for filename in filenames
+        isfile(filename) && return filename
+    end
 
     search_dirs = [
         pwd(),
@@ -258,9 +263,11 @@ function find_config_csv(name::AbstractString)
     ]
     for dir in search_dirs
         isdir(dir) || continue
-        test_path = joinpath(dir, filename)
-        isfile(test_path) && return test_path
-        for subdir in readdir(dir; join = true)
+        for filename in filenames
+            test_path = joinpath(dir, filename)
+            isfile(test_path) && return test_path
+        end
+        for subdir in readdir(dir; join = true), filename in filenames
             isdir(subdir) || continue
             test_path = joinpath(subdir, filename)
             isfile(test_path) && return test_path
@@ -293,10 +300,10 @@ end
 """
     set_sim_config!(file::AbstractString)
 
-Loads a configuration from a file: a CSV (exports, presets; applied with `load_and_apply_csv!`) or a Julia file
+Loads a configuration from a file: a state file (exports, presets, TOML or CSV; applied with `load_and_apply_csv!`) or a Julia file
 whose last expression is the `SimulationConfig` (or a function returning it; run with `load_config_file!`, which
 **executes its code**). `file` is a path or a file name searched for with `find_config_csv` (a name without
-extension means a CSV). Returns `true` if the file changes structural UI limits (the change is staged until *Run
+extension means a state file, `.toml` or `.csv`). Returns `true` if the file changes structural UI limits (the change is staged until *Run
 Simulation*), `false` otherwise, and `nothing` if no file was found. A run file (`.jld2`) is opened as a stored run,
 `set_sim_config!([file])` (see `set_sim_config!(files)`).
 
@@ -434,7 +441,7 @@ end
 # whose error says what to do; nothing is copied), and the CSV must be an export of stored runs.
 function _check_runs_with_csv(csv::AbstractString, runs::AbstractVector)
     _require_config_from_files()
-    opened = _csv_opened_runs(first(_read_csv(csv)))
+    opened = _csv_opened_runs(first(_read_state(csv)))
     isnothing(opened) &&
         throw(ArgumentError("$(basename(csv)) doesn't show stored runs (it names no opened_files): load it alone, or " *
                             "open the run files alone"))
@@ -462,7 +469,7 @@ window with them. An export of such a studio (CSV) names its run files: loading 
 (`set_sim_config!` with the CSV, or the CSV together with the run files)
 rebuilds the configuration from those that are in the store, with the exported view.
 
-`files` may hold one exported CSV of a studio of stored runs together with run files (as dropped together onto the
+`files` may hold one exported state file (TOML or CSV) of a studio of stored runs together with run files (as dropped together onto the
 window): the run files are checked to be runs of the store and the CSV is loaded (its return value).
 
 Needs a PDEStudioCore with `config_from_files` (newer than 0.12.3); with an older one it throws an error saying so.
@@ -474,10 +481,10 @@ set_sim_config!(files; labels = ["cons", "ghost", "gas"]); studio_press!(:run)
 ```
 """
 function set_sim_config!(files::AbstractVector{<:AbstractString}; labels = nothing)
-    csvs = filter(f -> endswith(lowercase(strip(f)), ".csv"), files)
-    others = filter(f -> !_is_run_file(f) && !endswith(lowercase(strip(f)), ".csv"), files)
+    csvs = filter(_is_state_path, files)
+    others = filter(f -> !_is_run_file(f) && !_is_state_path(f), files)
     (isempty(others) && length(csvs) <= 1) ||
-        throw(ArgumentError("open run files (.jld2), or one exported CSV of stored runs with its run files; got " *
+        throw(ArgumentError("open run files (.jld2), or one exported state file (.toml, .csv) of stored runs with its run files; got " *
                             join(basename.(files), ", ")))
     if !isempty(csvs)
         isnothing(labels) || throw(ArgumentError("labels: the CSV names the runs' labels"))

@@ -545,7 +545,7 @@ end
 # can't be read: loading the file reports that)
 function _blueprint_of_file(path::AbstractString)
     return try
-        parsed, raw = _read_csv(path)
+        parsed, raw = _read_state(path)
         _blueprint(parsed, raw, path)
     catch
         nothing
@@ -573,10 +573,17 @@ function _code_confirmed(path::AbstractString)
     return !isnothing(bp) && _code_key(bp) in _CONFIRMED_CODE
 end
 
-# Loads a CSV or a Julia configuration file and reports the result (status line, colour of the load button).
+# Loads a state file (TOML, CSV) or a Julia configuration file and reports the result (status line, colour of the
+# load button).
 function _handle_load(path::AbstractString)
     w = manager.widgets
     load_btn, run_btn = w[:load_config_button], w[:run_button]
+    if _is_figure_manifest(path)   # (a publication page: it points to state files, render_figure draws it)
+        _status!("$(basename(path)) is a figure manifest, not a state file: draw it with render_figure(path) " *
+                 "(Julia); Load takes its panels' state files (.toml, .csv).", :error)
+        load_btn.buttoncolor[] = :lightcoral
+        return nothing
+    end
     _load_series_csv!(path) && return nothing   # (a plain two-column CSV: data from outside)
     if endswith(lowercase(path), ".csv") && !_is_studio_csv(path)
         _status!("$(basename(path)) is neither a studio CSV (header Category, Scope, Parameter, Value) nor a table of " *
@@ -638,9 +645,9 @@ function _handle_open_runs(paths::AbstractVector{<:AbstractString})
     w = manager.widgets
     load_btn = w[:load_config_button]
     runs = filter(_is_run_file, paths)
-    csvs = filter(p -> endswith(lowercase(p), ".csv"), paths)
+    csvs = filter(_is_state_path, paths)
     if length(runs) + length(csvs) != length(paths) || length(csvs) > 1
-        _report(:warn, "Load run files (.jld2), or one exported CSV of stored runs together with its run files; got " *
+        _report(:warn, "Load run files (.jld2), or one exported state file (.toml, .csv) of stored runs together with its run files; got " *
                        join(basename.(paths), ", ") * ".")
         load_btn.buttoncolor[] = :lightcoral
         return nothing
@@ -703,15 +710,15 @@ function _system_file_dialog()
                  "browser (WGLMakie) to upload the file.", :warn)
         return nothing
     end
-    prompt = "Open a PDEStudio configuration (CSV or Julia file) or a stored run (.jld2)"
+    prompt = "Open a PDEStudio configuration (state file .toml/.csv, or Julia file) or a stored run (.jld2)"
     cmd = if Sys.isapple()
         `osascript -e "POSIX path of (choose file with prompt \"$prompt\")"`
     elseif Sys.iswindows()
-        `powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; \$d = New-Object System.Windows.Forms.OpenFileDialog; \$d.Title = '$prompt'; \$d.Filter = 'Configurations and runs (*.csv;*.jl;*.jld2)|*.csv;*.jl;*.jld2|All files (*.*)|*.*'; if (\$d.ShowDialog() -eq 'OK') { \$d.FileName }"`
+        `powershell -NoProfile -STA -Command "Add-Type -AssemblyName System.Windows.Forms; \$d = New-Object System.Windows.Forms.OpenFileDialog; \$d.Title = '$prompt'; \$d.Filter = 'Configurations and runs (*.toml;*.csv;*.jl;*.jld2)|*.toml;*.csv;*.jl;*.jld2|All files (*.*)|*.*'; if (\$d.ShowDialog() -eq 'OK') { \$d.FileName }"`
     elseif !isnothing(Sys.which("zenity"))
-        `zenity --file-selection --title=$prompt --file-filter=$("Configurations and runs | *.csv *.jl *.jld2") --file-filter=$("All files | *")`
+        `zenity --file-selection --title=$prompt --file-filter=$("Configurations and runs | *.toml *.csv *.jl *.jld2") --file-filter=$("All files | *")`
     elseif !isnothing(Sys.which("kdialog"))
-        `kdialog --title $prompt --getopenfilename $(pwd()) $("*.csv *.jl *.jld2")`
+        `kdialog --title $prompt --getopenfilename $(pwd()) $("*.toml *.csv *.jl *.jld2")`
     else
         _status!("No file dialog found (on Linux it needs zenity or kdialog): type the path or drop the file.", :warn)
         return nothing
@@ -794,13 +801,14 @@ function receive_upload!(files::AbstractVector)
         end
         files, names = files[keep], names[keep]
     end
-    csvs = findall(n -> ext(n) == ".csv" && n != _BLUEPRINT_FILE, names)   # (`blueprint.csv` belongs to a blueprint folder)
+    # (state files; `blueprint.csv` belongs to a blueprint folder)
+    csvs = findall(n -> _is_state_path(n) && n != _BLUEPRINT_FILE, names)
     # without a CSV: the Julia file none of the other files mentions (those are the helpers it includes)
     mentioned(i) = any(j -> j != i && occursin(names[i], String(copy(last(files[j])))), eachindex(files))
     jls = filter(i -> ext(names[i]) == ".jl" && !mentioned(i), eachindex(names))
     main = length(csvs) == 1 ? only(csvs) : isempty(csvs) && length(jls) == 1 ? only(jls) : nothing
     if isnothing(main)
-        _report(:warn, "Upload one configuration: a CSV (with its source files, if any) or a Julia file (with the " *
+        _report(:warn, "Upload one configuration: a state file, .toml or .csv (with its source files, if any) or a Julia file (with the " *
                        "files it includes); got $(join(names, ", ")).")
         return nothing
     end
@@ -811,9 +819,9 @@ function receive_upload!(files::AbstractVector)
     # the files of the blueprint a CSV names go into its folder, where the loader looks (a browser sends file names
     # without their folders: the uploaded `blueprint.csv` says where each file belongs); other files next to the CSV
     placed = Dict{String, String}()
-    if ext(names[main]) == ".csv"
+    if _is_state_path(names[main])
         folder = try
-            _text_cell(last(_read_csv(path)), "Metadata", "General", "blueprint")
+            _text_cell(last(_read_state(path)), "Metadata", "General", "blueprint")
         catch
             nothing
         end
@@ -909,9 +917,9 @@ function _setup_run_and_drop_interactions!(master_fig::Figure)
             return
         end
         path = files[1]
-        if !any(ext -> endswith(lowercase(path), ext), (".csv", ".jl"))
-            _report(:warn, "Only CSV and Julia (.jl) configuration files and stored runs (.jld2) can be loaded, not " *
-                           "$(basename(path)).")
+        if !any(ext -> endswith(lowercase(path), ext), (".toml", ".csv", ".jl"))
+            _report(:warn, "Only state files (.toml, .csv), Julia (.jl) configuration files and stored runs (.jld2) " *
+                           "can be loaded, not $(basename(path)).")
             return
         end
         _show_editor_text!(path_box, path)
@@ -1094,13 +1102,13 @@ function _report(level::Symbol, msg::AbstractString)
     return nothing
 end
 
-# Writes the CSV that belongs to an export (its state and provenance). If that fails, the export is incomplete: the
-# files written so far stay, the status line is an error that names them and the reason (`manager.export_error` holds
-# it for `studio_export`). Returns whether the CSV was written.
+# Writes the state file that belongs to an export (its state and provenance; TOML or CSV by `DEFAULT_STATE_FORMAT`).
+# If that fails, the export is incomplete: the files written so far stay, the status line is an error that names them
+# and the reason (`manager.export_error` holds it for `studio_export`). Returns whether the state file was written.
 function _export_csv!(base_name::AbstractString, dir::AbstractString, metadata::Dict)
-    save_params_to_csv(base_name, dir, metadata) && (push!(manager.last_export, joinpath(dir, base_name * ".csv")); return true)
+    save_params_to_csv(base_name, dir, metadata) && (push!(manager.last_export, _LAST_STATE_FILE[]); return true)
     written = join(basename.(manager.last_export), ", ")
-    manager.export_error = "Export incomplete: $written written, but its CSV (the configuration) was not: " *
+    manager.export_error = "Export incomplete: $written written, but its state file (the configuration) was not: " *
                            _LAST_CSV_ERROR[]
     _report(:error, manager.export_error)
     return false
@@ -3127,7 +3135,7 @@ _conversion_cache_on() = isdefined(PDEStudioCore, :_ENABLE_CONV_CACHE) && PDEStu
 """
     _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString; axis_size) -> Vector{Any}
 
-Loads the state CSV `csv` into the open studio as *Load* and *Run Simulation* do (`set_sim_config!(csv)`), read-only:
+Loads the state file `csv` (TOML or CSV) into the open studio as *Load* and *Run Simulation* do (`set_sim_config!(csv)`), read-only:
 computing is off (missing runs are an error, nothing is computed or written) and PDEStudioCore's conversion cache is
 off (no conversion is appended to a run file); then draws it with `_render_panel!`. Both settings are back as
 they were afterwards, also after an error. The studio then shows the CSV's configuration. Private (phase 1).
@@ -3135,10 +3143,10 @@ they were afterwards, also after an error. The studio then shows the CSV's confi
 function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString; kwargs...)
     _studio_window()
     file = abspath(csv)
-    (endswith(lowercase(file), ".csv") && isfile(file)) ||
-        throw(ArgumentError("a panel is a state CSV of the studio: $(repr(csv)) is no such file"))
+    (_is_state_path(file) && isfile(file)) ||
+        throw(ArgumentError("a panel is a state file of the studio (.toml, .csv): $(repr(csv)) is no such file"))
     # (a CSV of only a look would draw the configuration bound before: a panel names its own configuration)
-    parsed = first(_read_csv(file))
+    parsed = first(_read_state(file))
     (haskey(parsed, "Simulation") || !isnothing(_csv_opened_runs(parsed))) ||
         throw(ArgumentError("$(basename(file)) holds no configuration (no `Simulation` rows, no stored runs): " *
                             "a panel is a state CSV the studio exported"))
