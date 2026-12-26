@@ -103,6 +103,25 @@ The error lists the first 20 problems and counts the rest.
   what the studio shows.
 - **Read-only:** `render_figure` computes nothing (computing is off: a missing run is an error) and writes nothing
   into the store (PDEStudioCore's conversion cache is off while the panels are drawn).
+- **All of a panel's runs, or none.** A run missing from the store, a run file that can't be read (a failed task of
+  the run) or a stored run the CSV opened that isn't there fails the panel; in the studio these are left out with a
+  warning, in a figure they never are. The report's run files are those the panel's run actually used.
+- **What the CSV chose, or an error.** The panel shows the field, component, axes, comparison and line target its
+  CSV names. A choice the data doesn't offer in the rendering session (a statistic that isn't registered, a
+  comparison field that is gone) fails the panel instead of showing the menu's next entry. The field u − u_ref
+  (`:reference_error`) needs the session setting `set_error_field!`, which a state CSV doesn't hold: a panel whose CSV
+  shows it gets the setting for its own load, and the setting is back afterwards.
+- **No empty panels.** Every plot of a panel must show at least one value that can be drawn: a plot with only axes
+  (e.g. a transform whose values are all NaN, a missing axis choice, a comparison subplot that can't be drawn) fails
+  the panel with the studio's reason, and so does an error logged while the panel is drawn (a legend or colourbar
+  that can't be built).
+- **Each panel starts from your settings.** The window's mode, dimensions and number of parameter sliders, PDEStudio-
+  Core's target module, statistic registry and conversion cache, the error field, computing and the blueprints
+  confirmed in this session are taken when `render_figure` starts; every panel starts from them, and whatever its CSV
+  or blueprint code changed among them is put back right after the panel (also after an error or an interrupt, which
+  reaches the caller). After the render they are as they were, and the look presets are those of your save path.
+  Other effects of a blueprint's Julia code (globals, method definitions, files it writes) are not undone: render
+  figures whose blueprints you don't control in a separate Julia process.
 - Loading a blueprint runs its Julia code, as *Load* does in the studio: render only figures whose files you trust.
 
 ### Page width and scale
@@ -123,6 +142,10 @@ out at that size and then scales the **whole page uniformly** to the manifest's 
   panels' window size", with a repair hint, and nothing is written; at or above `Y` the page renders without the
   warning and the report records `min_scale`. To repair, give the panels a smaller axis size (e.g.
   `axis_size = (7, :cm)` for a two-column page) and export them again, or widen the page.
+- **No room.** If the margins and gaps across the page already take its width, or the tags (their font size is a page
+  length) leave no room for the panels, the render fails before drawing the page ("leaves no room for the panels",
+  with a repair hint) instead of shrinking the panels towards nothing; so does a layout that doesn't settle on the
+  width.
 
 ### Tags
 
@@ -211,8 +234,9 @@ destination is refused, as is an output folder that is a file; nothing is remove
 the manifest's path without `.figure.toml` (`fig.png.figure.toml` gives `fig.png.png`), or `out` without a `.png`,
 `.pdf` or `.svg` ending; an empty name is refused. A page whose PNG would be less than 1 or more than 32767 pixels
 wide or high, or whose page is less than 1 pt or more than 14400 pt on a side, fails before an image is written. A failing panel gives an error with its id, its CSV and a repair hint, for
-example runs missing from the store (pass the right `save_path`), a plot style the renderer doesn't support yet,
-changes pending in the CSV, or a blank image. A page scale below the manifest's `min_scale` fails as well, with a
+example runs missing from the store or that can't be read (pass the right `save_path`), a plot style the renderer
+doesn't support yet, changes pending in the CSV, a choice of the CSV the data doesn't offer, a plot with only axes, or
+a blank image. A page scale below the manifest's `min_scale` fails as well, with a
 message about the page (no panel is at fault) and a repair hint.
 
 The report `<out>.render.toml` describes the render: the manifest, store, outputs (each image's `format`, file name
@@ -272,8 +296,9 @@ checked against it.
   panels other than those of the manifest it fingerprints. Reports of version 2 (without output digests) are still
   verified.
 - **`render_figure(path; verify = report)`** (or `verify = true` for `<out>.render.toml`) runs that check first and
-  fails before drawing on any drift; after drawing it checks once more against the same report (read once). It also
-  writes a report with digests.
+  fails before drawing on any drift; after drawing it checks once more against the same report (read once), and the
+  input files the render used must be exactly those the report lists (a run file the report lists that the panels no
+  longer use, or a new one, fails it). It also writes a report with digests.
 - **Accepting an edit** is a render with `digests = true` and without `verify`: its report replaces the old one only
   once the render succeeded (a failing render leaves the old report and images as they were).
 

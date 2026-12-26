@@ -60,6 +60,19 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   Run files replaced during a render are also found by their inode. Manifests: `version = true` is refused, rows,
   columns and spans are 1 to 100, errors list the first 20 problems, the page width is 1 to 14400 pt and `dpi` 10 to
   10000, and a page whose PNG or page size can't be written fails before an image is.
+- **Publication figures: correctness gates and state isolation.** A panel shows what its CSV chose or fails: a field,
+  component, axis, comparison or line target the data doesn't offer (an unregistered statistic, a field that is gone)
+  is an error naming the choice instead of the menu's next entry, and a CSV that shows `:reference_error` gets
+  `set_error_field!` for its own load. A stored run that is gone, a run file that can't be read and a run file that
+  vanishes after drawing fail the panel (never a run left out of the figure); the report lists the run files of the
+  panel's actual run. A verified render also requires the input files it used to be exactly the report's. A plot
+  showing only axes (all values NaN, a missing axis choice, a comparison subplot without data) and an error logged
+  while a panel is drawn fail it; so does a page whose margins, gaps or tags leave no room for the panels (it raised
+  `InexactError` or rendered at a scale near 0 before). Each panel starts from the caller's window settings (mode,
+  dimensions, parameter sliders), and PDEStudioCore's target module, statistic registry, conversion cache, the error
+  field, computing and the confirmed blueprints are put back after every panel and at the end, also after an error or
+  an `InterruptException` (which now reaches the caller, also from a drawing step or a blueprint); the look presets
+  after a render are those of the caller's save path.
 
 ### Fixed
 

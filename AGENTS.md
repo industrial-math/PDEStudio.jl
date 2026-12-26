@@ -129,6 +129,19 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   again before the move (no folder, link, special file or input is ever replaced), the files are renamed into place
   (never `mv(...; force = true)`, whose fallback removes recursively), and a failing move puts the previous files back;
   `_FIGURE_PUBLISH_HOOK` is its test seam. A batch refuses manifests whose outputs collide (`_batch_collisions`).
+- Correctness gates (`_render_panel_csv!`, `_render_panel!`): a panel fails rather than differ from its CSV. The
+  CSV's choices in the data menus (`_PANEL_SELECTIONS`) must be the effective selections after the run
+  (`_check_panel_selections`; the ordinary studio still falls back), `:reference_error` switches `_ERROR_FIELD` on for
+  the panel's load only, stored runs must all be opened, `manager.failed_runs` must be empty, every axis must show a
+  finite value of a data plot (`_axis_shows_values`), and an Error-level log record during a panel fails it
+  (`_WarnCollector.errors`). Run files come from the panel's own run (`manager.run_file_list`, recorded by
+  `_run_simulations`), not from a second dry run; a file gone afterwards fails closed.
+- State isolation (`_session_settings`, `_restore_window_settings!`, `_restore_process_settings!` in `src/Figures.jl`):
+  each panel starts from the caller's mode, dimensions and parameter sliders, and target module, statistic registry,
+  conversion cache, error field, computing and `_CONFIRMED_CODE` are restored after every panel and at the end, in
+  nested `finally` blocks (the store before `reset_manager!`, which reads presets; the temporary folder last). A new
+  process setting a panel can change belongs in these snapshots. Never catch `InterruptException` in the draw
+  listeners or loaders without rethrowing it.
 
 ## Conventions
 
