@@ -7,16 +7,16 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 ### Added
 
 - **Publication figures: `render_figure` and figure manifests.** A small TOML file (`<name>.figure.toml`, version 1)
-  lists panels, each an exported state CSV of the studio, with their cells (row, column, spans) and tags, and owns
-  only the page: width and unit (cm, mm, in, pt), gaps, margins, background, PNG resolution and the tags' text style.
+  lists panels, each an exported state CSV of the studio, with their cells (row, column, spans) and tags, and owns only
+  the page: width and unit (cm, mm, in, pt), gaps, margins, background, PNG resolution and the tags' text style.
   `render_figure(path; out, save_path, formats)` draws every panel as the export draws it, in a headless studio of its
-  own, read-only (nothing computed, nothing written into the store), scales the whole page uniformly to its exact
-  width (PNG in whole pixels, PDF page in whole points) and writes the images and a render report
-  (`<out>.render.toml`: resolved CSVs, blueprints, run files with sizes, warnings, page scale and sizes, versions of
-  the loaded modules). Manifests with unknown keys (plot settings belong in the panel CSVs), overlapping cells,
-  look-only CSVs and similar mistakes are refused; a failing panel (runs missing from the store, an unsupported plot
-  style) names its id and leaves earlier output untouched. New docs page *Publication Figures*. TOML (a standard
-  library) is a new dependency.
+  own, read-only (nothing computed, the panels write nothing into the store), scales the whole page uniformly to its
+  exact width (PNG in whole pixels, PDF page in whole points) and writes the images and a render report
+  (`<out>.render.toml`: resolved CSVs, blueprints, run files with sizes, warnings, page scale and sizes, versions of the
+  loaded modules). Manifests with unknown keys (plot settings belong in the panel CSVs), overlapping cells, look-only
+  CSVs and similar mistakes are refused; a failing panel (runs missing from the store, an unsupported plot style) names
+  its id and leaves earlier output untouched. New docs page *Publication Figures*. TOML (a standard library) is a new
+  dependency.
 - **Figure manifests: a minimum page scale, tags in the cell's corner.** The optional `[figure]` key `min_scale` (a
   number in (0, 1]) makes a page whose uniform scale falls below it fail ("page scale X is below min_scale Y: widen
   the page or shrink the panels' window size", with a repair hint) instead of rendering shrunken text; the report
@@ -36,19 +36,20 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   never silently unshared, and nothing about the panels' ranges, colours or scales changes. Without `[[guide]]` the
   page is drawn exactly as before. The render report lists each shared guide (members, source panel, hidden guides,
   placement and boxes), and every panel's first axis limits and colour range.
-- **Publication figures: digests, verification, batches.** `render_figure(...; digests = true)` records in the
-  report the SHA-256 and size of every input file (manifest, panel CSVs, blueprint files and the run files the panels
-  resolved; each file once, paths relative to the manifest's folder or the store), described as file-change
-  fingerprints (a CSV exported again or a run file with a cached conversion differs too); the inputs are read again
-  after drawing and a file that changed during the render fails it. `verify_figure(path; report, save_path)` checks a
-  manifest against such a report without rendering and returns a `FigureVerification` listing each differing file with
-  its expected and observed fingerprint (a moved tree is compared by content); `render_figure(...; verify = report)`
-  (or `verify = true`) fails on drift before drawing. `render_figures(folder_or_paths; ..., only_stale)` renders several
-  manifests one after the other, keeps going after a failure and prints and returns a summary (`outcome` 1 if any
-  failed); `only_stale = true` skips manifests whose report lists the requested outputs with the size and SHA-256
-  they have now and whose inputs verify. Reports carry `report_version = 3` (each image with its format, name, size and
-  SHA-256; font files named by `axis_general.font` fingerprinted with role `font`). SHA (a standard library) is a new
-  dependency.
+- **Publication figures: digests, verification, batches.** `render_figure(...; digests = true)` records in the report
+  the SHA-256 and size of the figure's input files (manifest, panel CSVs, the blueprint bundles' files and the run files
+  the panels resolved; one entry per file, paths relative to the manifest's folder or the store; not the drawing code,
+  installed fonts or files a blueprint reads by other means), described as file-change fingerprints (a CSV exported
+  again or a run file with a cached conversion differs too); the inputs are read again after drawing and a change seen
+  between the reads fails the render (a change reverted in between can't be seen). `verify_figure(path; report,
+  save_path)` checks a manifest against such a report without rendering and returns a `FigureVerification` listing each
+  differing file with its expected and observed fingerprint (a moved tree is compared by content); `render_figure(...;
+  verify = report)` (or `verify = true`) fails on drift before drawing. `render_figures(folder_or_paths; ...,
+  only_stale)` renders several manifests one after the other, keeps going after a failure and prints and returns a
+  summary (`outcome` 1 if any failed); `only_stale = true` skips manifests whose report lists the requested outputs with
+  the size and SHA-256 they have now and whose inputs verify. Reports carry `report_version = 3` (each image with its
+  format, name, size and SHA-256; font files named by `axis_general.font` fingerprinted with role `font`). SHA (a
+  standard library) is a new dependency.
 - **Publication figures: safe publishing and checked reports.** A folder, symbolic link, special file or input file
   at an output name (and an output folder that is a file) is refused before drawing and again before publishing;
   files are renamed into place (never removed recursively) and a failing move puts back the files already moved. The
@@ -73,6 +74,14 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   field, computing and the confirmed blueprints are put back after every panel and at the end, also after an error or
   an `InterruptException` (which now reaches the caller, also from a drawing step or a blueprint); the look presets
   after a render are those of the caller's save path.
+- **Publication figures: shared legends and tags fit the page.** A shared legend at an edge of the page that is
+  longer than the columns (or rows) it spans is wrapped into more rows (or columns) of entries, instead of running
+  off both page edges and losing entries; one that doesn't fit even with one entry per row fails the render before
+  anything is written. A tag that a title wider than its plot area reaches is lifted above the title instead of being
+  drawn on it; a tag still lying on text fails the render. Both are listed in the report's operations. The docs page
+  now states the trust scope (the whole input tree, store and reports; reports hold absolute paths), what the
+  digests cover, the SVG's size in CSS pixels, the identity of External Series in shared legends (their label), and
+  a release script that verifies the kept reports before rebuilding.
 
 ### Fixed
 

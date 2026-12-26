@@ -116,19 +116,28 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   member's is drawn in the page grid. Never change a panel's ranges, colour maps or styles there, and never fall back
   to unshared guides silently; the legend's entry identities come from `manager.legend_ids`.
 - Digests, verification and batches (phase 4, `src/FigureVerify.jl`): `digests = true` fingerprints the input files
-  (SHA-256 of the bytes, each file once, paths relative to the manifest's folder or the store's `data/`); they are
-  file-change fingerprints, never described as fingerprints of the plotted values. `verify_figure` reads files only
-  (no studio, no writes). A render with digests reads the inputs before and after drawing and fails on a change;
-  `_FIGURE_PANEL_HOOK` (called after each panel) is the test seam for that. Bump `_REPORT_VERSION` when the report's
-  digest schema changes. The manifest is read once (`_FigureSpec.bytes`: parsed and fingerprinted from the same bytes),
-  and a verification baseline once (`_load_report`, which checks the report's schema, paths and coverage before any
-  file it names is opened); keep both single reads. Run files are fingerprinted after their panel is drawn; their
-  time stamp, size and inode from the start of the render catch a replacement before that, but two reads can't catch
-  a change that is reverted in between.
+  (SHA-256 of the bytes, one report entry per normalized path although a file is read more than once, paths relative to
+  the manifest's folder or the store's `data/`); they are file-change fingerprints, never described as fingerprints of
+  the plotted values, of the drawing code, or of files a blueprint reads by other means than Core's tracked includes.
+  Reports are trusted local provenance (checked for consistency, not authenticated) and hold absolute paths.
+  `verify_figure` reads files only (no studio, no writes). A render with digests reads the inputs before and after
+  drawing and fails on a change; `_FIGURE_PANEL_HOOK` (called after each panel) is the test seam for that. Bump
+  `_REPORT_VERSION` when the report's digest schema changes. The manifest is read once (`_FigureSpec.bytes`: parsed and
+  fingerprinted from the same bytes), and a verification baseline once (`_load_report`, which checks the report's
+  schema, paths and coverage before any file it names is opened); keep both single reads. A run file's first hash is
+  taken after the first panel using it is drawn (not before drawing); until then its time stamp, size and inode from the
+  start of the render catch a replacement, and the second read after drawing catches a later change, but no read can
+  catch a change that is reverted in between. `only_stale` rerenders accept current inputs: verification of a kept
+  report is the strict check.
 - Publishing (`_check_destinations`, `_publish!` in `src/Figures.jl`): destinations are checked before drawing and
   again before the move (no folder, link, special file or input is ever replaced), the files are renamed into place
   (never `mv(...; force = true)`, whose fallback removes recursively), and a failing move puts the previous files back;
   `_FIGURE_PUBLISH_HOOK` is its test seam. A batch refuses manifests whose outputs collide (`_batch_collisions`).
+- Page fitting (`_fit_page!` in `src/Figures.jl`, after `_page_scale!`): a shared legend at an edge is laid out with
+  `tellwidth`/`tellheight` off, so it gets `nbanks` raised until it fits the cells it spans (else an error), and a tag
+  whose text overlaps any text of the page (`_text_boxes`, from the blocks' `blockscene` text plots) is lifted above its
+  panel's top protrusion (else an error). Both are listed in `render.operations`. Never let a page be written with a
+  guide or tag that doesn't fit.
 - Correctness gates (`_render_panel_csv!`, `_render_panel!`): a panel fails rather than differ from its CSV. The
   CSV's choices in the data menus (`_PANEL_SELECTIONS`) must be the effective selections after the run
   (`_check_panel_selections`; the ordinary studio still falls back), `:reference_error` switches `_ERROR_FIELD` on for

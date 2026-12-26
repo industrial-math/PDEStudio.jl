@@ -546,8 +546,10 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
 - Not interactive and headless (CairoMakie): the panels are drawn in a studio of its own, which is closed
   afterwards; an open studio window is refused (close it with `reset_plotter!()`, or render in another Julia
   process). The active Makie backend is restored.
-- Read-only: computing and PDEStudioCore's conversion cache are off, nothing is written into the store
-  `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path).
+- Read-only: computing and PDEStudioCore's conversion cache are off, the panels write nothing into the store
+  `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path);
+  the page's files go to `out` (keep it out of stores and source folders). A blueprint's Julia code runs as on *Load*:
+  render only figures whose manifest, CSVs, blueprints, store and reports you trust.
 - A panel shows what its CSV chose, or fails: a field or other menu choice the data doesn't offer, a run that is
   missing or can't be read (also one of the stored runs it opened), a plot with only axes, or an error logged while
   it is drawn is an error (the studio would fall back or leave it out). A CSV showing `:reference_error` gets
@@ -555,17 +557,19 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
 - Settings: each panel starts from the caller's window settings (mode, dimensions, parameter sliders); the target
   module, statistic registry, conversion cache, error field, computing and confirmed blueprints are put back after
   every panel and at the end, also after an error or an interrupt (which is rethrown).
-- Page width exact: one uniform scale for the whole page (Makie's unit is 1/96 inch); each panel keeps its own
-  axis size and fonts. The PNG is the page width at the manifest's `dpi` rounded to whole pixels, the PDF page is
-  rounded to whole points (both are in the report). Below the manifest's `min_scale` the render fails ("page scale X
-  is below min_scale Y"); without that key a scale below 0.5 is warned about. Margins, gaps or tags that leave no
-  room for the panels are an error.
-- Tags are drawn at the outer top-left corner of their cell, over the y labels and beside the title, never on them.
+- Page width exact: one uniform scale for the whole page (Makie's unit is 1/96 inch); each panel keeps its own axis size
+  and fonts. The PNG is the page width at the manifest's `dpi` rounded to whole pixels, the PDF page is rounded to whole
+  points (both are in the report), the SVG's size is given in CSS pixels (4/3 per point), rounded. Below the manifest's
+  `min_scale` the render fails ("page scale X is below min_scale Y"); without that key a scale below 0.5 is warned
+  about. Margins, gaps or tags that leave no room for the panels are an error.
+- Tags are drawn at the outer top-left corner of their cell, over the y labels and beside the title, never on them:
+  a tag that a wide title reaches is lifted above it, and one that still lies on text fails the render.
 - Shared guides (`[[guide]]`, optional): one legend or colourbar for several panels, a copy of the first member's,
   at an edge of the page or in a cell; the members' own are hidden, their space kept (each panel laid out as
   without sharing). Only if the members' guides agree as drawn (entries, labels, glyphs; colour range, map, norm,
   clipping, label); otherwise the render fails before writing, naming the guide, panels and property. Nothing of a
-  panel's scales, ranges or styles changes.
+  panel's scales, ranges or styles changes. A legend at an edge longer than the columns (or rows) it spans is wrapped
+  into more rows (columns) of entries; one that doesn't fit with one entry per row fails the render.
 - All or nothing: the files are written into a temporary folder and renamed into place (the report last) only after
   every panel succeeded; a move that fails puts back the files already moved. A failure (missing store or runs, an
   unsupported plot style, pending changes, a blank image) throws an error naming the panel id, its CSV and a repair
@@ -583,8 +587,9 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   succeeded.
 
 ```julia
-render_figure("paper/fig3.figure.toml"; save_path = "/data/runs")   # paper/fig3.png, .pdf, .render.toml
-render_figure("paper/fig3.figure.toml"; save_path = "/data/runs", verify = true)   # a release build
+render_figure("paper/fig3.figure.toml"; save_path = "/data/runs", digests = true)   # paper/fig3.png, .pdf, .render.toml
+render_figure("paper/fig3.figure.toml"; save_path = "/data/runs", verify = true)    # later: a release build checked
+                                                                                     # against that report
 ```
 """
 function render_figure(path::AbstractString; out::Union{Nothing, AbstractString} = nothing,
@@ -763,7 +768,8 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             "width_pt" => W * pt, "height_pt" => H * pt,
             "pdf_page_pt" => [round(Int, W * pt), round(Int, H * pt)],
             "png_px" => [round(Int, W * s * spec.dpi / 96), round(Int, H * s * spec.dpi / 96)], "dpi" => spec.dpi,
-            "note" => "1 unit = 1/96 inch; the PDF/SVG page is rounded to whole points, the PNG to whole pixels")
+            "note" => "1 unit = 1/96 inch; the PDF page is rounded to whole points, the PNG and the SVG (CSS pixels, " *
+                      "4/3 per point) to whole pixels")
         isnothing(spec.min_scale) || (page["min_scale"] = spec.min_scale)
         if isnothing(spec.min_scale) && s < _SCALE_WARNING
             page["warning"] = "the panels are scaled to $(round(100s; digits = 1)) % on the page: their text shrinks " *
