@@ -16,11 +16,11 @@ Simulations that already exist on disk (same parameters, same hash) are loaded i
 
 ### 📂 Loading a Saved State
 
-In the **Files** tab, choose the file with **Browse…** (the system's file dialog; in a browser, an upload), type its path into the **Name / path** box and click **Load**, or drop it anywhere onto the window; the status line reports the result. A bare file name is enough: the studio searches the working directory, the `figures` and `animations` folders of the figure path and of the save path, the preset folders and `./Experiments` (each including one level of subfolders; a name without extension means a CSV). The same works from code: `set_sim_config!("my_run.csv")`, `set_sim_config!("configs/euler2d.jl")`.
+In the **Files** tab, choose the file with **Browse…** (the system's file dialog; in a browser, an upload), type its path into the **Name / path** box and click **Load**, or drop it anywhere onto the window; the status line reports the result. A bare file name is enough: the studio searches the working directory, the `figures` and `animations` folders of the figure path and of the save path, the preset folders and `./Experiments` (each including one level of subfolders; a name without extension means a state file, `<name>.toml` or `<name>.csv`). The same works from code: `set_sim_config!("my_run.toml")`, `set_sim_config!("my_run.csv")`, `set_sim_config!("configs/euler2d.jl")`.
 
 Two kinds of files can be loaded:
 
-*   **CSV files** (exports and presets): values only, parsed safely. A CSV that names a *blueprint* (the code that builds its configuration, see below) runs that code when it loads; a CSV without one never runs code.
+*   **State files** (exports and presets), TOML (`.toml`) or CSV (`.csv`), see *State files: TOML and CSV* below: values only, parsed safely. A state file that names a *blueprint* (the code that builds its configuration, see below) runs that code when it loads; one without never runs code. (A figure manifest, `.figure.toml`, is no state file: the studio says so and loads nothing; draw it with `render_figure`.)
 *   **Julia files** (`.jl`) whose last expression is the `SimulationConfig`, or a function without arguments (no positional, optional or keyword arguments) that returns it; anything else is an error. The file runs in the target module (`set_target_module!`) and becomes the last of the configuration's `sources` (moved there if the configuration lists it elsewhere): runs include it after the helper files, so it may use and override what they define, and exports copy it into their blueprint.
 
 > **⚠️ Code execution:** loading a Julia file, or a CSV that names a blueprint (see below), **runs that code with your rights**. Only load files you trust. In the studio, such a file needs a second click on **Load**: the first one only shows the warning in the status line. The second click confirms that file as it was at the first one: the file itself and, for a CSV, its blueprint (the digest of its files, which is all the code it runs, or its function); another file under the same name (a new upload) or a change in between asks again. A blueprint that ran in this session doesn't ask again: other CSV files with the same blueprint load with one click. For a Julia file, the files its code includes (`include("helper.jl")`) are **not** covered: a change of those between the two clicks runs without a new warning.
@@ -244,11 +244,157 @@ Font sizes, line widths and marker sizes are not scaled with the axis: a font si
 
 | Button | Saves | Typical use |
 | :--- | :--- | :--- |
-| **Export** | The figure/animation **and** a CSV with the entire state: physics, sweep, look, git commits, Julia versions, and copies of the configuration's source files. | Reproducing a figure months later. |
+| **Export** | The figure/animation **and** a state file (TOML, or CSV, see below) with the entire state: physics, sweep, look, git commits, Julia versions, and copies of the configuration's source files. | Reproducing a figure months later. |
 | **Look → Save** | The look only: layout, axes, slider positions, camera, labels, exploration options, UI styles. | Applying a house style to any simulation. |
 | **Simulation → Save** | The physics only: shared and method parameters, active methods, sweep, reference/post-processing functions. | Switching between setups (coarse/fine grid, test cases) without touching the look. |
 
 Presets are listed under **Presets ›** in the Files tab, with **Apply** and **Edit ›** (the rows of the preset file). **Look → Reset** restores the default look, **Simulation → Reset** the configuration you bound with `set_sim_config!` (or loaded from a CSV). See [Presets](presets.md) for the file format and the API.
+
+### 📄 State files: TOML and CSV
+
+Exports, look presets and simulation presets are **state files**: a list of rows `Category, Scope, Parameter, Value`
+(the categories `Metadata`, `Git`, `Julia`, `Scene`, `UI`, `Simulation`, `Object`, `Config`). A state file is a TOML
+file (`.toml`) or the CSV table of earlier versions (`.csv`); the extension decides, both hold the same rows and load
+exactly alike. **New files are TOML**: the state file of an export (`profile.png` + `profile.toml`), a look preset
+(`Presets/paper.toml`), a simulation preset. A preset that exists as a CSV stays a CSV when it is saved again.
+
+**Keeping CSV.** Every CSV file written before loads unchanged and can be edited and saved as before. To write CSV
+again by default, set the switch (e.g. in your `startup.jl`, after `using PDEStudio`):
+
+```julia
+PDEStudio.DEFAULT_STATE_FORMAT[] = :csv   # :toml is the default
+```
+
+**Converting.** [`convert_state_file`](@ref) converts a state file both ways without loss (the same rows, the same
+values: it loads exactly like the original; the rows come out in a fixed order):
+
+```julia
+convert_state_file("figures/profile.csv")                      # -> figures/profile.toml
+convert_state_file("figures/profile.toml"; dest = "old.csv")   # back to CSV (force = true replaces a file)
+```
+
+An export's blueprint folder (its code) stays where it is: keep the converted file next to it.
+
+**The TOML layout** (version 1): a `[meta]` table, then one table per category and scope with the parameters as keys.
+An export of a 1D advection study (shortened):
+
+```toml
+# PDEStudio state file (TOML). Load it with set_sim_config!("<file>"), Load or a drop in the studio;
+# convert_state_file converts it to CSV and back. Format: docs page "File Operations".
+
+[meta]
+format = "pdestudio-state"
+version = 1
+
+[metadata.General]
+"Save Type" = "Static Frame"
+Timestamp = "2026-12-26T00:35:20.745"
+mode = "replace"
+run_files = ["9cc087bc….jld2", "cb8cfe28….jld2"]
+save_path = "/home/me/results"
+statistics = []
+
+[provenance.git."PDEStudio.jl"]
+git_commit_hash = "7c88422de12a24fe0c7c53d2b57b5f859a991b5a"
+git_dirty = false
+
+[provenance.julia.System]
+Julia_Version = "1.12.4"
+
+[scene.Plot]
+t = 0.0
+u_axis = "Solution"
+x_axis = "x"
+y_axis = "none"
+
+[scene.Layout]
+compare_target = "none"
+plot_height = 400
+plot_style = "lines_1d"
+plot_width = 500
+
+[scene.Camera]
+Axis_1_Limits = [0.0, 6.02, 0.95, 3.05]
+
+[scene.Labels]
+upwind = "Upwind"
+x = "space"
+
+[ui.labels]
+title = "default"
+x_label = "default"
+
+[ui.plot_style]
+color_map = "viridis"
+colors = [["black", 0.8], "blue", "green", "orange", "purple", "yellow"]
+line_styles = ["solid", "dash", "dot", ["dash", "dense"], ["dot", "dense"]]
+line_width = 3.0
+markers = ["circle", "rect", "utriangle", "dtriangle", "cross"]
+
+[ui.y_axis_1d]
+lims = []
+log_floor = 1.0e-12
+log_scale = true
+
+[simulation.Shared]
+N = 24
+cfl = 0.5
+sim_func_name = "advection_solver_1d"
+
+[simulation.upwind]
+scheme = "upwind"
+
+[simulation.Config]
+defaults = ["upwind", "lf"]
+methods = ["lf", "upwind"]
+postprocess = "none"
+reference = "exact_advection_factory"
+
+[simulation.Sweep]
+N = [20, 40, 80]
+
+[config.Dimensions]
+allowed_dims = ["x", "y", "z", "t"]
+max_params = 2
+
+[config.Resolution_Base]
+t = 50
+x = 100
+```
+
+| Table | Rows of the category |
+| :--- | :--- |
+| `[meta]` | `format = "pdestudio-state"` and `version = 1` (required; a newer version is refused with a message) |
+| `[metadata.General]`, `[metadata.Preset]` | `Metadata`: export information, blueprint, run files (`General`); description, type, mode of a preset (`Preset`) |
+| `[provenance.git.<repo>]`, `[provenance.julia.<scope>]` | `Git` and `Julia`: the commits and package versions of the export |
+| `[scene.Plot]`, `.Layout`, `.Camera`, `.Labels`, `.Exploration`, `.Value_Labels` | `Scene` |
+| `[ui.<scope>]` | `UI`: one table per option scope (`labels`, `export`, `plot_style`, `y_axis_1d`, …) |
+| `[simulation.Shared]`, `.<method>`, `.Config`, `.Sweep` | `Simulation`; `[object.<scope>]` the `Object` rows (structs of the blueprint, as text) |
+| `[config.Dimensions]`, `.Resolution_Base`, `.Resolution_Ref` | `Config`: the structure of the studio |
+
+A category or scope the studio doesn't know (a typo such as `[scene.plot]`) is ignored with a warning, as in a CSV;
+so is a value outside a scope table (`[ui]` + `title = …`). A file that is no valid TOML, has no `[meta]` table or
+another `format` is an error that says so.
+
+**Values.** A TOML value means what the CSV cell the studio would write for it means: numbers, booleans, strings,
+arrays and tables are TOML's own (`log_floor = 1.0e-12`, `title = "Density"`, `lims = [0.0, 1.0]`). TOML has no symbols,
+tuples or `nothing`, so the type comes from the option's default:
+
+*   a **string is a Symbol** where the default is one (`color_map = "viridis"`, `plot_style = "lines_1d"`,
+    `sim_func_name = "advection_solver_1d"`, `defaults = ["upwind"]`), elsewhere it is text;
+*   an **array is a tuple** where the default is one (`allowed_dims = ["x", "t"]`; a colour `["black", 0.8]` in
+    `colors`), elsewhere a vector;
+*   where the default doesn't say it, the tagged forms do: `{ symbol = "abs" }`, `{ tuple = [1, 2.5] }`;
+*   a value TOML can't hold exactly is written as its Julia literal, `{ julia = "0.5f0" }` (a `Float32`, a `Rational`,
+    a dictionary with keys that aren't text such as the names of swept values, an `Any[…]` vector of numbers, the
+    objects of `Object` rows). It is read with the same safe parser as a CSV cell (nothing is evaluated).
+
+The studio checks every value it writes: what it writes reads back as exactly the value the CSV would hold, else it
+writes the literal. So exporting, loading and exporting again gives the same file (but for the time stamp), from TOML
+as from CSV. Dates and times of TOML have no meaning in a state file (an error).
+
+Data tables stay CSV: the plotted numbers (`table.csv` → `table_data.csv`), rates and External Series files are
+not state files. A figure manifest (`.figure.toml`) points to panel state files of either format with its `csv` key.
 
 ## Data buttons, number tables and data from outside
 

@@ -1,7 +1,7 @@
 ## Publication Figures
 
 A figure for a paper often puts several plots side by side: a convergence plot next to a heatmap, two snapshots above
-a comparison. PDEStudio composes such a page from **panels**, each one an ordinary state CSV exported by the studio,
+a comparison. PDEStudio composes such a page from **panels**, each one an ordinary state file (TOML or CSV) exported by the studio,
 with `render_figure`. The page itself is described by a small text file, the **figure manifest**
 (`<name>.figure.toml`), which says where each panel goes and how wide the page is. Nothing else.
 
@@ -12,7 +12,8 @@ configuration (one panel), and you edit a panel there.
 
 1. **Make each panel in the studio.** Set it up as usual (configuration, style, look, axis size, labels, font) and
    export it (*Export*, or `studio_export(abspath("paper/panels/heat"); formats = [:png])`). The export writes the
-   state CSV (`paper/panels/heat.csv`) and, for a configuration built by a Julia file, its blueprint folder next to it.
+   state file (`paper/panels/heat.toml`, or `paper/panels/heat.csv` with CSV as the default format) and, for a
+   configuration built by a Julia file, its blueprint folder next to it.
    A relative path in `studio_export` is relative to the figure path (by default `<save path>/figures/`), not to
    Julia's working directory: give an absolute path, or use the path it returns.
 2. **List the panels in a manifest** next to them (`paper/fig3.figure.toml`, see below).
@@ -54,14 +55,14 @@ min_scale = 0.5         # the smallest page scale accepted, in (0, 1] (optional;
 
 [[panel]]
 id = "a"                # a name for the panel, unique (used in messages and in the report)  [required]
-csv = "panels/convergence.csv"   # its state CSV, relative to the manifest's folder             [required]
+csv = "panels/convergence.csv"   # its state file (CSV or TOML), relative to the manifest's folder [required]
 row = 1                 # its cell (rows and columns start at 1)                            [required]
 col = 1                 #                                                                   [required]
 tag = "(a)"             # text in the cell's top left corner (optional; see "Tags")
 
 [[panel]]
 id = "b"
-csv = "panels/heat.csv"
+csv = "panels/heat.toml"   # (a state TOML works the same; the key stays `csv`)
 row = 1
 col = 2
 tag = "(b)"
