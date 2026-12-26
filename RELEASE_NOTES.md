@@ -20,6 +20,15 @@ stores the simulations; each note says when a release needs a newer one. Before 
   wide title is lifted above it; the report lists both. Exported state CSVs get two new metadata rows
   (`error_field`, `compare_resolved`) that figures use to check comparisons; older versions ignore them. A figure
   panel gets the error field setting from its CSV, not from your session.
+- Changed: exports and new presets write their state as **TOML** (`profile.toml` next to `profile.png`,
+  `Presets/<name>.toml`) instead of CSV. CSV files keep loading unchanged; to write CSV as before set
+  `PDEStudio.DEFAULT_STATE_FORMAT[] = :csv` (e.g. in `startup.jl`). `convert_state_file` converts between the two
+  formats without loss; scripts that expect `<name>.csv` after an export need that setting or the new name. When you
+  edit a TOML state file by hand, keep the `[types]` entries with their values (copy and rename them together): a
+  Symbol or `Float32` parameter without its entry reads as text or `Float64`. A file a CSV can't hold with its types
+  (a `UInt64` parameter, a `Float32` look option) isn't converted to CSV. An export named `<name>.figure.png` is
+  refused (`<name>.figure.toml` is a figure manifest's name), and no export or preset overwrites a TOML file that isn't
+  a state file. See *File Operations → State files* in the docs.
 
 ## 0.9.5 - 2026-12-25
 

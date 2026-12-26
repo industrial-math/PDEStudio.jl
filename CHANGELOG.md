@@ -99,6 +99,38 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   with outputs, and the manifest's entry first; a panel CSV given through `..` in the manifest verifies. A batch with
   an output folder that can't be read fails that manifest only. The statistic registry is restored with its values
   (a list changed in place leaked before). A shared legend that still doesn't fit after the last fitting step fails.
+- **State files as TOML.** Exports, look presets and simulation presets can be TOML files (`.toml`): a `[meta]` table
+  (`format = "pdestudio-state"`, `version = 1`) and one table per category and scope (`[metadata.General]`,
+  `[provenance.git.<repo>]`, `[provenance.julia.<scope>]`, `[scene.Layout]`, `[ui.y_axis_1d]`, `[simulation.Shared]`,
+  `[config.Dimensions]`, …) with the parameters as keys and TOML's own values. Where TOML's type isn't the Julia type,
+  the option's default gives it (`color_map = "viridis"` is a Symbol), else a `[types.<table>.<scope>]` table under the
+  same key (`cfl = "Float32"`, `limiter = "Symbol"`, `stencil = "Tuple{Int64, Float64}"`; dictionaries with keys that
+  aren't text as `[key, value]` pairs); labels and other text rows are always strings; values without a TOML form are
+  their literal (`{ julia = "1//2" }`, also a dictionary of the one key `julia`). Hand edits are checked strictly: a
+  `[types]` entry without its value or that isn't a type name, an unknown type name, a value that doesn't fit its type,
+  a non-Boolean value of an option whose default is a Bool, the same row in two tables spelled differently and a key
+  twice in `[key, value]` pairs are errors naming table and key. Both formats are read through the same entry points (`set_sim_config!`, *Load*, drag and
+  drop, *Browse…*, browser uploads, `set_plot_preset!`, `set_sim_preset!`, the preset editor, figure-manifest panels),
+  and load exactly alike: the studio checks every value it writes, with the types of its elements. Exports and the
+  preset editor write values with the types the CSV cell would lose (`Float32` options, `UInt64` parameters). The
+  preset lists show presets of both formats, described by the file that applying the preset reads.
+  New `convert_state_file(src; dest, force)` converts a state file between CSV and TOML; it reads the new file back
+  first and refuses (naming the row, writing nothing) a missing or extra row or a value that would read back
+  differently, also in the type of an element. No state writer replaces a folder, a link or a TOML file that isn't a
+  state file, or writes a file named `<name>.figure.toml` (an export of such a name is refused before it writes
+  anything); the converter replaces an existing file only with `force = true`. A figure
+  manifest given to the studio (*Load*, a drop) is refused with a message that points to `render_figure`. Docs:
+  *File Operations*, section *State files: TOML and CSV*.
+
+### Changed
+
+- **New state files are TOML by default.** The state file of an export (`profile.png` + `profile.toml`), and new look
+  and simulation presets (`Presets/<name>.toml`) are written as TOML; `PDEStudio.DEFAULT_STATE_FORMAT[] = :csv`
+  writes CSV as before. A preset that exists as a CSV stays a CSV when saved again; a name without extension
+  (`set_sim_config!("profile")`, *Load*) finds `<name>.toml` or `<name>.csv`, the default format first. Every CSV file
+  written before loads unchanged. Data tables stay CSV (`table.csv` still exports the plotted numbers to
+  `table_data.csv`). `save_params_to_csv` and `save_preset_to_csv` take a `format` keyword. The figure manifest's
+  `csv` key accepts state TOML files. The browser's file picker and the system file dialogs offer `.toml` files.
 
 ### Fixed
 

@@ -11,11 +11,11 @@ A study usually has two independent halves: *how it looks* (layout, axes, colors
 | **Apply** | *Files → Look → Presets ›* + **Apply** · [`set_plot_preset!`](@ref) | *Files → Simulation → Presets ›* + **Apply** · [`set_sim_preset!`](@ref) |
 | **Reset** | *Files → Look → Reset* · `set_plot_preset!()` | *Files → Simulation → Reset* · [`reset_sim_config!`](@ref) |
 
-Both are ordinary studio CSV files, so they can be versioned, shared and written by hand. Full exports (the CSV next to every exported figure) contain both halves; see [File Operations](file_ops.md).
+Both are ordinary state files (TOML, `<name>.toml`; or CSV, `<name>.csv`, the format of earlier versions and of `PDEStudio.DEFAULT_STATE_FORMAT[] = :csv`), so they can be versioned, shared and written by hand. The preset lists show both formats; a preset saved again keeps the format of its file. Full exports (the state file next to every exported figure) contain both halves; see [File Operations](file_ops.md), which also describes the TOML layout.
 
 ## In the Studio
 
-1.  Open the **Files** tab and type a name into the **Name / path** box (`Coarse Grid` is stored as `coarse_grid.csv`).
+1.  Open the **Files** tab and type a name into the **Name / path** box (`Coarse Grid` is stored as `coarse_grid.toml`).
 2.  *Optional:* type a description into the **Description** box.
 3.  Click **Save** in the *Simulation* row (the physics) or the *Look* row (the visual settings). The status line confirms it.
 4.  To apply a preset, click **Presets ›** in its row (one line per preset with its description) and the preset's **Apply** button. Applying a simulation preset sets the `Run Simulation` lock; click it to compute.
@@ -52,7 +52,7 @@ The mode is stored in the file (`Metadata, Preset, mode, …`) and can be overri
 
 ## Writing Presets by Hand
 
-Every row is `Category, Scope, Parameter, Value` (spaces after the commas are fine); values use Julia literal syntax and are parsed safely (nothing is evaluated). Unknown categories and scopes (typos such as `Scene, plot`) are ignored with a warning. A minimal patch preset, `Presets/Simulation/hires.csv`:
+In TOML, write one table per scope (`[simulation.Shared]` with `N = 400`, see *File Operations*). In a CSV, every row is `Category, Scope, Parameter, Value` (spaces after the commas are fine); values use Julia literal syntax and are parsed safely (nothing is evaluated). Unknown categories and scopes (typos such as `Scene, plot`) are ignored with a warning. A minimal patch preset, `Presets/Simulation/hires.csv`:
 
 ```csv
 Category,Scope,Parameter,Value

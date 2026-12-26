@@ -16,33 +16,56 @@
 # Writing
 # ------------------------------------------------------------------------------
 
+# "No value known" (a row of `_CSVRows` that is its cell only)
+struct _NoValue end
+const _NO_VALUE = _NoValue()
+
+# Rows `Category, Scope, Parameter, Value`: the cell texts (`vals`, what a CSV holds) and, where the writer knows it, the
+# value itself (`values`, else `_NO_VALUE`): a TOML file writes the value where its cell would lose its type (`0.1f0`
+# as `0.1`), a CSV the cell. Code that pushes to the four columns only leaves the value unknown.
 struct _CSVRows
     cats::Vector{String}
     scopes::Vector{String}
     params::Vector{String}
     vals::Vector{String}
+    values::Vector{Any}
 end
-_CSVRows() = _CSVRows(String[], String[], String[], String[])
+_CSVRows() = _CSVRows(String[], String[], String[], String[], Any[])
+_CSVRows(cats, scopes, params, vals) = _CSVRows(cats, scopes, params, vals, Any[])
 
-function add_row!(rows::_CSVRows, cat, scope, param, value)
+# The value of row `i`, or `_NO_VALUE`
+_row_value(rows::_CSVRows, i::Integer) = i <= length(rows.values) ? rows.values[i] : _NO_VALUE
+
+function _push_row!(rows::_CSVRows, cat, scope, param, cell::AbstractString, value)
+    while length(rows.values) < length(rows.cats)   # (rows pushed to the four columns only)
+        push!(rows.values, _NO_VALUE)
+    end
     push!(rows.cats, string(cat))
     push!(rows.scopes, string(scope))
     push!(rows.params, string(param))
-    push!(rows.vals, val2str(to_value(value)))
+    push!(rows.vals, String(cell))
+    push!(rows.values, value)
     return rows
+end
+
+function add_row!(rows::_CSVRows, cat, scope, param, value)
+    v = to_value(value)
+    return _push_row!(rows, cat, scope, param, val2str(v), v)
 end
 
 # A row of a simulation parameter: its literal (`_csv_text`) as it is (the empty text as `<empty>`, like `add_row!`)
 function _add_param_row!(rows::_CSVRows, cat, scope, param, value)
     text = _csv_text(value)
-    push!(rows.cats, string(cat))
-    push!(rows.scopes, string(scope))
-    push!(rows.params, string(param))
-    push!(rows.vals, isempty(text) ? "<empty>" : text)
-    return rows
+    return _push_row!(rows, cat, scope, param, isempty(text) ? "<empty>" : text, value)
 end
 
-function _write_rows(path::AbstractString, rows::_CSVRows)
+# Writes rows as a state file: TOML or CSV (`format`, by default by the extension of `path`; see StateFiles.jl). A path
+# a state file can't take (a figure manifest's name, a folder, a link, a TOML file that isn't a state file) is refused
+# before anything is written (`_state_write_problem`). `strict` (TOML): refuse rows whose known value TOML can't keep.
+function _write_rows(path::AbstractString, rows::_CSVRows; format::Symbol = _state_format_of(path), strict::Bool = false)
+    problem = _state_write_problem(path)
+    isnothing(problem) || throw(ArgumentError(problem))
+    format === :toml && return _write_toml_rows(path, rows; strict)
     mkpath(dirname(abspath(path)))
     CSV.write(path, DataFrame(Category = rows.cats, Scope = rows.scopes, Parameter = rows.params, Value = rows.vals))
     return path
@@ -240,10 +263,11 @@ end
 """
     parse_csv_to_dict(filepath::AbstractString)
 
-Reads an RFC 4180 CSV file into a nested `Dict` hierarchy `[Category][Scope][Parameter]`, parsing every value with the
-safe literal parser `str2val` (vectors, tuples, symbols, numbers, …). No code is evaluated.
+Reads a state file into a nested `Dict` hierarchy `[Category][Scope][Parameter]`: an RFC 4180 CSV file, parsing every
+value with the safe literal parser `str2val` (vectors, tuples, symbols, numbers, …), or a state TOML (a path ending in
+`.toml`), whose values mean what the CSV cells they stand for mean. No code is evaluated.
 """
-parse_csv_to_dict(filepath::AbstractString) = first(_read_csv(filepath))
+parse_csv_to_dict(filepath::AbstractString) = first(_read_state(filepath))
 
 # The raw cell text of an entry ("<empty>" is the empty string; a text the writer quoted is the text it was given, see
 # `_unquoted_text`), or `nothing`.
@@ -251,6 +275,7 @@ function _raw_value(raw, cat, scope, key)
     isnothing(raw) && return nothing
     r = get(get(get(raw, string(cat), Dict()), string(scope), Dict()), string(key), nothing)
     isnothing(r) && return nothing
+    r isa _DecodedText && return r.text   # (a TOML text row: its text as it is)
     return r == "<empty>" ? "" : _unquoted_text(String(r))
 end
 
@@ -748,7 +773,7 @@ function).
 function _load_runs_code(path::AbstractString)
     endswith(lowercase(path), ".jl") && return true
     meta = try
-        get(get(first(_read_csv(path)), "Metadata", Dict()), "General", Dict())
+        get(get(first(_read_state(path)), "Metadata", Dict()), "General", Dict())
     catch
         return false
     end
@@ -758,7 +783,8 @@ end
 """
     load_and_apply_csv!(filepath::AbstractString)
 
-Reads a configuration CSV from disk and applies it.
+Reads a state file (an export or preset: CSV, or TOML for a path ending in `.toml`; see `_read_state`) from disk and
+applies it.
 
 If the file names a *blueprint* (the code that builds its configuration: a folder of source files next to it,
 `Metadata, General, blueprint`, or a function, `blueprint_function`), the blueprint is checked (a folder against its
@@ -775,8 +801,8 @@ sliders) and stages the data until *Run Simulation* if the open window has to be
 structural rebuild is pending.
 """
 function load_and_apply_csv!(filepath::AbstractString)
-    @info "Loading configuration from CSV: $filepath"
-    parsed, raw = _read_csv(filepath)
+    @info "Loading configuration from $(uppercase(string(_state_format_of(filepath)))): $filepath"
+    parsed, raw = _read_state(filepath)
     # (the note says what this file misses; a file that can't be loaded leaves the note, the bound configuration and a
     # staged file as they were; code its blueprint ran can't be undone)
     note = manager.source_note
@@ -1396,11 +1422,14 @@ end
 # ------------------------------------------------------------------------------
 
 """
-    save_params_to_csv(base_filename::AbstractString, save_dir::AbstractString, metadata_general::Dict)
+    save_params_to_csv(base_filename::AbstractString, save_dir::AbstractString, metadata_general::Dict;
+                       format = DEFAULT_STATE_FORMAT[])
 
 The primary serialization engine. It writes the full state of the studio—the `SimulationConfig`, scene (axes,
 sliders, layout, camera, labels, exploration), UI styles, structural limits and display resolutions—plus Git and
-Julia environment information to `<save_dir>/<base_filename>.csv`. The configuration's code is copied next to the CSV
+Julia environment information to the state file `<save_dir>/<base_filename>.toml` (`format = :toml`, the default of
+`PDEStudio.DEFAULT_STATE_FORMAT`) or `.csv` (`format = :csv`); the path written is in `_LAST_STATE_FILE[]`. The
+configuration's code is copied next to the file
 as its blueprint, a folder that runs on its own and is shared by the exports with the same code (`<config>-<digest>/`:
 the sources and the files they include, with their folders, and `blueprint.csv`), so the export can be reloaded
 elsewhere; a source that is missing fails the export. A function that builds the configuration is named instead. The
@@ -1412,11 +1441,17 @@ missing there). A studio of stored runs opened from their files also records tho
 
 Returns `true` on a successful write.
 """
-function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractString, metadata_general::Dict)::Bool
-    csv_filename = joinpath(save_dir, base_filename * ".csv")
+function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractString, metadata_general::Dict;
+                            format::Symbol = _default_state_format())::Bool
+    format in STATE_FORMATS || throw(ArgumentError("format = $(repr(format)) is not one of $(join(repr.(STATE_FORMATS), ", "))"))
+    csv_filename = joinpath(save_dir, base_filename * _state_ext(format))
+    _LAST_STATE_FILE[] = ""
     csv_dir = dirname(abspath(csv_filename))
 
     try
+        # (before anything is written, also the blueprint folder: a path the state file can't take)
+        problem = _state_write_problem(csv_filename)
+        isnothing(problem) || throw(ArgumentError(problem))
         rows = _CSVRows()
 
         # --- 1. CATEGORY: Metadata ---
@@ -1521,6 +1556,7 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
         end
 
         _write_rows(csv_filename, rows)
+        _LAST_STATE_FILE[] = csv_filename
         @info "Metadata and Parameters saved to $csv_filename"
         return true
     catch e
@@ -1530,17 +1566,21 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
     end
 end
 
-# Why the last `save_params_to_csv` failed (for the status line of an export).
+# Why the last `save_params_to_csv` failed (for the status line of an export), and the file it wrote last.
 const _LAST_CSV_ERROR = Ref("")
+const _LAST_STATE_FILE = Ref("")
 
 """
-    save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString)
+    save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString; format = _preset_format(save_dir, preset_name))
 
 A lightweight serialization pipeline that exclusively writes the visual state (scene, camera, labels, exploration
-and UI styles) without any simulation parameters. Used to generate reusable aesthetic templates; see `save_plot_preset`.
+and UI styles) without any simulation parameters, to `<save_dir>/<preset_name>.toml` or `.csv` (`format`: by default
+the format of the preset's existing file, else `PDEStudio.DEFAULT_STATE_FORMAT`). Used to generate reusable aesthetic
+templates; see `save_plot_preset`.
 """
-function save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString)
-    csv_filename = joinpath(save_dir, string(preset_name) * ".csv")
+function save_preset_to_csv(preset_name::Symbol, save_dir::AbstractString;
+                            format::Symbol = _preset_format(save_dir, preset_name))
+    csv_filename = joinpath(save_dir, string(preset_name) * _state_ext(format))
 
     try
         rows = _CSVRows()

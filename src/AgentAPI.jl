@@ -390,7 +390,8 @@ const _SNAPSHOTS = Ref(0)   # (numbers the default file names: two snapshots in 
 
 Exports the plots as the *Export* button does (Files tab), and returns the paths of the files written: a clean
 figure without the controls, in `<figure path>/figures/` (see [`set_figure_path!`](@ref)), with the state of the
-studio as a CSV file next to it, which reloads the view. `name` is what the person types into the *Name / path* box:
+studio as a state file next to it, which reloads the view: `<name>.toml` (or `<name>.csv` with
+`PDEStudio.DEFAULT_STATE_FORMAT[] = :csv`; see [`convert_state_file`](@ref)). `name` is what the person types into the *Name / path* box:
 
 - without an extension, the formats of the export settings are written (Files → Settings: PNG by default) or
   those given as `formats` (`formats = [:png, :pdf]`);
@@ -410,12 +411,12 @@ width to height (units `:cm`, `:mm`, `:in`, `:pt`, `:px`; Files → Settings →
 Width* and *Plot Height*). Font sizes, line widths and marker sizes keep their values in Makie's unit, 1/96 inch: a
 font size of 12 is 9 pt in a PDF (see the docs page *Files*). A name ending in `.md`, `.txt` or `.csv` writes the plotted numbers instead of a figure
 ([`studio_export_data`](@ref)); `"table.csv"` writes `table_data.csv`, since `table.csv` is the state CSV of the
-export `table`. A failed export throws an `ErrorException` with the status line, also an export while *Run
-Simulation* is pending (the plots would show the previous data while the CSV holds the new configuration; nothing is
+export `table` when the state is written as CSV. A failed export throws an `ErrorException` with the status line, also an export while *Run
+Simulation* is pending (the plots would show the previous data while the state file holds the new configuration; nothing is
 written): press `:run` (or reset the simulation) first.
 
 ```julia
-studio_export("profiles")                          # profiles.png and profiles.csv (the default settings)
+studio_export("profiles")                          # profiles.png and profiles.toml (the default settings)
 studio_export("profiles"; formats = [:svg])
 studio_export("density"; formats = [:pdf], rasterize = true)   # a heatmap of a fine grid: a small PDF
 studio_export("column"; formats = [:pdf, :png], axis_size = (8.5, 6.0, :cm))   # a journal column
