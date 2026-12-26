@@ -42,7 +42,7 @@ function PDEStudio._connect_browser_upload!(screen::WGLMakie.Screen)
         const input = document.createElement("input");
         input.type = "file";
         input.multiple = true;
-        input.accept = ".csv,.jl";
+        input.accept = ".toml,.csv,.jl";
         input.style.display = "none";
         input.addEventListener("change", () => { send(input.files); input.value = ""; });
         input.addEventListener("cancel", () => upload.notify({cancelled: true}));
@@ -54,7 +54,7 @@ function PDEStudio._connect_browser_upload!(screen::WGLMakie.Screen)
         panel.style.cssText = "position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); " +
             "z-index: 10; padding: 14px 18px; background: white; border: 1px solid #999; border-radius: 6px; " +
             "box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); font-family: sans-serif; font-size: 14px; display: none;";
-        panel.textContent = "Load a configuration (CSV or Julia file): ";
+        panel.textContent = "Load a configuration (state file or Julia file): ";
         const choose = document.createElement("button");
         choose.textContent = "Choose file…";
         const cancel = document.createElement("button");
@@ -106,7 +106,7 @@ function PDEStudio._open_upload_picker(screen::WGLMakie.Screen)
     _ready(screen) || return false
     PDEStudio._connect_browser_upload!(screen)   # the session may be newer than the last frame tick
     evaljs(screen.session, js"""$(screen.canvas).pdestudio_browse()""")
-    PDEStudio._status!("Choose the file in your browser (a CSV, together with its source files if it has any).", :info)
+    PDEStudio._status!("Choose the file in your browser (a state file, .toml or .csv, together with its source files if it has any).", :info)
     return true
 end
 

@@ -79,7 +79,7 @@ async function browseWithoutGesture() {
   });
   await step("without a recent click a panel asks for one; Choose file… opens the chooser", async () => {
     await browseWithoutGesture();
-    const panel = page.getByText("Load a configuration (CSV or Julia file):");
+    const panel = page.getByText("Load a configuration (state file or Julia file):");
     if (!(await panel.isVisible())) { throw new Error("the panel is not shown"); }
     const [chooser] = await Promise.all([page.waitForEvent("filechooser", { timeout: 15000 }),
                                          page.getByText("Choose file…").click()]);

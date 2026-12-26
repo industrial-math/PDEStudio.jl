@@ -2,10 +2,12 @@
 # --- Presets: visual (the look) and simulation (the physics) ---
 # ==============================================================================
 #
-# Visual presets      <save path>/Presets/<name>.csv            everything except the simulation
-# Simulation presets  <save path>/Presets/Simulation/<name>.csv the simulation category only
+# Visual presets      <save path>/Presets/<name>.toml            everything except the simulation
+# Simulation presets  <save path>/Presets/Simulation/<name>.toml the simulation category only
 #
-# Both are plain studio CSVs (see ConfigIO.jl) and can be written by hand.
+# Both are plain state files (see ConfigIO.jl, StateFiles.jl): TOML, or CSV (`<name>.csv`, the format of earlier
+# versions), and can be written by hand. New presets take `DEFAULT_STATE_FORMAT`; a preset saved again keeps the
+# format of its file. A name with files of both formats means the file of the default format.
 
 # Categories applied by a visual preset; anything else in the file (simulation, structure, sources) is ignored.
 const VISUAL_CSV_CATEGORIES = ("Scene", "UI")
@@ -29,12 +31,18 @@ sim_preset_dir() = joinpath(preset_dir(), "Simulation")
 _preset_symbol(name) = Symbol(lowercase(replace(strip(string(name)), r"[\\/]" => "_", r"^\.+" => "", r"\s+" => "_")))
 
 function _preset_file(dir::AbstractString, name)
-    for candidate in unique([string(name), string(_preset_symbol(name))])
-        path = joinpath(dir, candidate * ".csv")
+    for candidate in unique([string(name), string(_preset_symbol(name))]), ext in _state_exts()
+        path = joinpath(dir, candidate * ext)
         dirname(abspath(path)) == abspath(dir) || continue   # (a name with a path would leave the preset folder)
         isfile(path) && return path
     end
     return nothing
+end
+
+# The format a preset is saved in: the format of its file, else the default (`DEFAULT_STATE_FORMAT`)
+function _preset_format(dir::AbstractString, name)
+    path = _preset_file(dir, name)
+    return isnothing(path) ? _default_state_format() : _state_format_of(path)
 end
 
 function _preset_description(raw, default::AbstractString)
@@ -51,13 +59,13 @@ end
 function _scan_presets!(registry::Dict{Symbol, String}, dir::AbstractString)
     isdir(dir) || return registry
     for file in readdir(dir)
-        endswith(lowercase(file), ".csv") || continue
+        (_is_state_path(file) && !startswith(file, ".")) || continue
         path = joinpath(dir, file)
         isfile(path) || continue
         sym = Symbol(splitext(file)[1])
         haskey(registry, sym) && continue
         registry[sym] = try
-            _preset_description(last(_read_csv(path)), "Custom disk preset")
+            _preset_description(last(_read_state(path)), "Custom disk preset")
         catch
             "Custom disk preset"  # unreadable or malformed file
         end
@@ -72,13 +80,17 @@ _preset_kind_registry(kind::Symbol) = kind === :simulation ? manager.sim_presets
 """
     _preset_rows(kind, name) -> Union{Nothing, Vector{Vector{String}}}
 
-The rows `[Category, Scope, Parameter, Value]` of a preset file, as written (the values unparsed; the header, the key
-cells and unquoted values stripped, as when loading the file), or `nothing` if the preset has no file (the built-in look presets). Throws
-an `ArgumentError` for a file that isn't a studio CSV.
+The rows `[Category, Scope, Parameter, Value]` of a preset file, as written in a CSV (the values unparsed; the header,
+the key cells and unquoted values stripped, as when loading the file; a TOML file's values as the CSV cells they stand
+for), or `nothing` if the preset has no file (the built-in look presets). Throws an `ArgumentError` for a file that
+isn't a state file.
 """
 function _preset_rows(kind::Symbol, name)
     path = _preset_file(_preset_kind_dir(kind), name)
     isnothing(path) && return nothing
+    if _is_toml_path(path)
+        return [String[e...] for e in _toml_entries(path)]
+    end
     rows, cols, text = Vector{String}[], nothing, Ref{Union{Nothing, String}}(nothing)
     for row in CSV.Rows(path)
         isnothing(cols) && (cols = _csv_columns(row, path))
@@ -101,8 +113,8 @@ end
 """
     _write_preset_rows!(kind, name, rows) -> Bool
 
-Writes the rows `[Category, Scope, Parameter, Value]` back to the file of a preset (atomically) and refreshes its
-description in the preset list. Returns `false` if the preset has no file.
+Writes the rows `[Category, Scope, Parameter, Value]` back to the file of a preset (atomically, in the format of the
+file) and refreshes its description in the preset list. Returns `false` if the preset has no file.
 """
 function _write_preset_rows!(kind::Symbol, name, rows::AbstractVector)
     path = _preset_file(_preset_kind_dir(kind), name)
@@ -112,9 +124,9 @@ function _write_preset_rows!(kind::Symbol, name, rows::AbstractVector)
         push!(out.cats, r[1]); push!(out.scopes, r[2]); push!(out.params, r[3]); push!(out.vals, r[4])
     end
     tmp = path * ".tmp"
-    _write_rows(tmp, out)
+    _write_rows(tmp, out; format = _state_format_of(path))
     mv(tmp, path; force = true)   # a failed write leaves the preset as it was
-    _preset_kind_registry(kind)[Symbol(name)] = _preset_description(last(_read_csv(path)), "Custom disk preset")
+    _preset_kind_registry(kind)[Symbol(name)] = _preset_description(last(_read_state(path)), "Custom disk preset")
     return true
 end
 
@@ -144,7 +156,8 @@ end
     save_plot_preset(name; description = "")
 
 Saves the current look of the studio—layout, axes and slider positions, camera, labels, exploration options and all UI
-styles—as the visual preset `<save path>/Presets/<name>.csv`. Simulation parameters are not included, so the preset
+styles—as the visual preset `<save path>/Presets/<name>.toml` (a state file; `.csv` if a CSV preset of that name
+exists or `PDEStudio.DEFAULT_STATE_FORMAT[]` is `:csv`). Simulation parameters are not included, so the preset
 can be applied to any simulation with [`set_plot_preset!`](@ref). Returns `true` on success.
 """
 function save_plot_preset(name; description::AbstractString = "")
@@ -168,7 +181,8 @@ end
     save_sim_preset(name; description = "")
 
 Saves the simulation category of the bound configuration—shared parameters, the active methods and their parameters, the parameter sweep and the reference / post-processing functions—as the simulation preset
-`<save path>/Presets/Simulation/<name>.csv`. Nothing visual is stored. Returns `true` on success.
+`<save path>/Presets/Simulation/<name>.toml` (`.csv` as for [`save_plot_preset`](@ref)). Nothing visual is stored.
+Returns `true` on success.
 
 Apply it later with [`set_sim_preset!`](@ref).
 """
@@ -184,7 +198,7 @@ function save_sim_preset(name; description::AbstractString = "")
         return false
     end
     desc = _clean_description(description, "Simulation preset: $sym")
-    path = joinpath(sim_preset_dir(), "$(sym).csv")
+    path = joinpath(sim_preset_dir(), "$(sym)" * _state_ext(_preset_format(sim_preset_dir(), sym)))
     try
         rows = _CSVRows()
         add_row!(rows, "Metadata", "Preset", "description", desc)
@@ -205,7 +219,7 @@ end
 """
     set_sim_preset!(name; mode = nothing)
 
-Applies the simulation preset `<save path>/Presets/Simulation/<name>.csv` to the studio and flags the simulation for
+Applies the simulation preset `<save path>/Presets/Simulation/<name>.toml` (or `.csv`) to the studio and flags the simulation for
 a re-run. Two modes exist:
 
 - `:replace`: the preset defines the whole simulation (shared parameters, sweep, active methods and their parameters,
@@ -226,7 +240,7 @@ function set_sim_preset!(name; mode::Union{Nothing, Symbol} = nothing)
         @warn "Simulation preset '$name' not found in $(sim_preset_dir())."
         return nothing
     end
-    parsed, raw = _read_csv(path)
+    parsed, raw = _read_state(path)
     _warn_unknown_scopes(parsed)
     if !haskey(parsed, "Simulation")
         @warn "The preset '$name' contains no simulation parameters."

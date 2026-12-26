@@ -243,7 +243,8 @@ end
 
 The TOML value written for a CSV cell `text` at `(cat, scope, param)`: the value it holds in TOML's own terms (see the
 top of this file), or the cell text as a string (text options like a label "1e3"), whichever reads back as exactly
-`text`; otherwise the literal `{ julia = text }`.
+`text`; otherwise the literal `{ julia = text }`. (The text as a string only where the loader takes the text: text
+options, labels, metadata; elsewhere a string that reads as a vector would hide the vector.)
 """
 function _toml_cell(text::AbstractString, cat::AbstractString, scope::AbstractString, param::AbstractString)
     template = _toml_template(cat, scope, param)
@@ -252,7 +253,8 @@ function _toml_cell(text::AbstractString, cat::AbstractString, scope::AbstractSt
         push!(candidates, _toml_encode(_parse_csv_value(text), template))
     catch
     end
-    push!(candidates, String(text))
+    (template isa AbstractString || cat == "Metadata" || (cat == "Scene" && scope == "Labels")) &&
+        push!(candidates, String(text))
     for c in candidates
         isnothing(c) && continue
         same = try

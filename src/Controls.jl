@@ -156,7 +156,7 @@ end
     create_file_controls!(layout::GridLayout)
 
 Builds the `Files` tab: the name / path box (exports, presets, loading; *Browse…* opens the system's file dialog)
-and the description of a new preset; loading a CSV or a Julia configuration file (or drop it anywhere on the window;
+and the description of a new preset; loading a state file (TOML or CSV) or a Julia configuration file (or drop it anywhere on the window;
 files that run code need a second click), export and its settings (an editor page of `ui[:export]`); the
 resolution of the data and the references (an editor page, see `_set_resolution_from_ui!`); and the presets: save / reset the simulation (the physics) and the look (the visual settings), and *Presets ›*, the list
 of the saved presets with *Apply* and *Edit ›* (the rows of the preset file). Results are shown in the status line.
@@ -173,7 +173,7 @@ function create_file_controls!(layout::GridLayout)
     w[:load_config_button]     = Button(layout[3, 2], label = "Load", buttoncolor = :lightgray, width = nothing)
     w[:export_button]          = Button(layout[3, 3], label = "Export", buttoncolor = :lightblue, width = nothing)
     w[:export_settings_button] = Button(layout[3, 4], label = "Settings ›", width = nothing)
-    Label(layout[4, 1:4], "Load: a CSV, a Julia config file (runs its code) or stored runs (.jld2; several: a; b). Files can also be dropped.",
+    Label(layout[4, 1:4], "Load: a .toml/.csv state, a Julia file (runs its code) or stored runs (.jld2; several: a; b). Files can also be dropped.",
           halign = :left, fontsize = 11, color = :gray40)
     Label(layout[5, 1], "Data", halign = :left, fontsize = 13)
     w[:resolution_button]  = Button(layout[5, 2], label = "Resolution ›", width = nothing)
