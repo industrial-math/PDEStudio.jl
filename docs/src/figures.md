@@ -120,9 +120,15 @@ The error lists the first 20 problems and counts the rest.
   its own). Move such stores together with the manifest, or keep the relative path valid; the report records each
   panel's `store` and, for these panels, `save_path_in_manifest`.
 - **Read-only:** `render_figure` computes nothing (computing is off: a missing run is an error) and its panels write
-  nothing into the store (PDEStudioCore's conversion cache is off while the panels are drawn). The page's own files go
-  where `out` (or the manifest) says, also into the store if you put them there: keep them out of stores and source
-  folders. The renderer can't keep a blueprint's Julia code from writing files.
+  nothing into the store (PDEStudioCore's conversion cache is off while the panels are drawn). This holds for the
+  whole load of a panel: a blueprint that calls `set_compute!(true)` or `enable_cache!(true)` still gets a dry run and
+  no conversion appended to a run file (both are switched off again before the run and before each load of run data).
+  The page's own files go where `out` (or the manifest) says, also into the store if you put them there: keep them
+  out of stores and source folders. The renderer can't keep a blueprint's Julia code from writing files itself.
+- **The store is bound.** Every run of a panel is looked up in its store (its own `save_path`, or `render_figure`'s),
+  for the whole load: a blueprint whose code points the save path at another folder (`set_save_path!`) fails the
+  panel, naming both folders, before anything is read from the other one. The run files a panel resolved are checked
+  to lie in its store's `data/` folder; the report, the digests and the checks after drawing use exactly these files.
 - **All of a panel's runs, or none.** A run missing from the store, a run file that can't be read (a failed task of
   the run) or a stored run the CSV opened that isn't there fails the panel; in the studio these are left out with a
   warning, in a figure they never are. The report's run files are those the panel's run actually used.

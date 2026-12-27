@@ -440,6 +440,9 @@ function _panel_repair_hint(msg::AbstractString, store::AbstractString, own::Boo
         return "the runs are looked up in $(joinpath(store, "data")): pass the store that holds them " *
                (own ? "(the panel's `save_path` in the manifest)" : "(`render_figure(path; save_path = ...)`, or " *
                       "the panel's `save_path` in the manifest)") * ", or open the CSV in the studio and run it there first"
+    occursin("set the save path to", msg) &&
+        return "remove `set_save_path!` from the blueprint's code (the panel's runs are taken from " *
+               "$(joinpath(store, "data"))), or name the store that holds them as the panel's `save_path` in the manifest"
     occursin("plot style", msg) &&
         return "open the CSV in the studio, choose one of the supported plot styles and export it again"
     occursin("pending", msg) &&
@@ -475,18 +478,25 @@ end
 # files of its last run (its summary; another dry run only with a PDEStudioCore whose summary lists no files). Fails
 # closed: a file that is gone now, or a list that can't be made, is an error (never a run left out of the report).
 function _panel_run_files(store::AbstractString)
-    names = if !isempty(manager.opened_files)
-        String[basename(f) for f in manager.opened_files]
+    data = joinpath(store, "data")
+    # (the paths as resolved: each one must be a file of the panel's store before only its name is kept, so the files
+    # checked, fingerprinted and reported are the files the panel read)
+    paths = if !isempty(manager.opened_files)
+        String.(manager.opened_files)
     elseif !isnothing(manager.run_file_list)
-        String[basename(f) for f in manager.run_file_list]
+        String.(manager.run_file_list)
     else
         found, why = _run_files(manager.active_config)
         isnothing(why) || error("panel not drawn: its run files can't be listed ($why)")
-        found
+        String[joinpath(data, n) for n in found]
     end
+    elsewhere = filter(f -> !_same_folder(dirname(normpath(abspath(f))), data), paths)
+    isempty(elsewhere) ||
+        error("panel not drawn: $(length(elsewhere)) of its run files were resolved outside its store's data folder " *
+              "$data: " * _short(join(elsewhere, ", "), 300))
+    names = String[basename(f) for f in paths]
     # (every panel draws stored data: a reference needs the domain of a stored run)
     isempty(names) && error("panel not drawn: it uses no run file of the store (nothing a report could fingerprint)")
-    data = joinpath(store, "data")
     gone = filter(n -> !isfile(joinpath(data, n)), names)
     isempty(gone) ||
         error("panel not drawn: $(length(gone)) of its run files are gone from $data after it was drawn: " *
@@ -611,7 +621,9 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
 - Read-only: computing and PDEStudioCore's conversion cache are off, the panels write nothing into the store
   `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path;
   a panel with `save_path` in the manifest uses that store instead, relative to the manifest's folder, and the report
-  names each panel's `store`); the page's files go to `out` (keep it out of stores and source folders). A blueprint's Julia code runs as on *Load*:
+  names each panel's `store`); the page's files go to `out` (keep it out of stores and source folders). Both stay off
+  for the whole load of a panel, also when its blueprint switches them on, and a blueprint that points the save path
+  at another folder than the panel's store fails the panel. A blueprint's Julia code runs as on *Load*:
   render only figures whose manifest, CSVs, blueprints, store and reports you trust.
 - A panel shows what its CSV chose, or fails: a field or other menu choice the data doesn't offer, a run that is
   missing or can't be read (also one of the stored runs it opened), a reference that can't be evaluated, a comparison

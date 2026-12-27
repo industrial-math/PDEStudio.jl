@@ -10558,6 +10558,153 @@ ingroup("figures-2") && @testset "Figure panels with a store of their own: [[pan
     fresh_studio!()
 end
 
+ingroup("figures-2") && @testset "Figure handover fixes B: store binding, read-only panels, v4 checks, visibility (headless)" begin
+    # Fix round of review B of the 0.9.6 handover (plans/2026-12-27-hunt-B.md, findings 1 to 11). The fixtures are two
+    # stores holding runs of the same name (the same parameters) with different data: a panel that read the other store
+    # would show other values under the same file name. Expected files and digests come from the fixtures (the files
+    # the simulations wrote), not from the renderer.
+    P = PDEStudio
+    fresh_studio!()
+    root = mktempdir()
+    paper = joinpath(root, "paper"); storeA = joinpath(paper, "runsA"); storeB = joinpath(paper, "runsB")
+    mkpath(paper)
+    set_figure_path!(mktempdir())
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    sha(f) = bytes2hex(open(P.SHA.sha256, f))
+    snapshot(dir) = Dict(f => read(joinpath(dir, f)) for f in readdir(dir))
+    function manifest(name, panels; extra = "", guides = "")
+        body = "[figure]\nversion = 1\nunit = \"pt\"\nwidth = 534\n$extra\n"
+        for (id, csv, r, c, sp) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n" * (isnothing(sp) ? "" : "save_path = $(repr(sp))\n")
+        end
+        file = joinpath(paper, name * ".figure.toml")
+        write(file, body * guides)
+        return file
+    end
+    @eval t73_amp = Ref(1.0)
+    @eval function t73_cloud(p)
+        g = range(0.0, 1.0, length = p[:k])
+        x = vec([SVector(a, b) for a in g, b in g])
+        u = [SVector(t73_amp[] * (q[1] + q[2])) for q in x]
+        return create_sim_data([x, x], [u, u], [0.0, 1.0], p)
+    end
+    @eval t73_cfg(k = 6) = SimulationConfig(create_param_dict(:k => k, :sim_func_name => :t73_cloud),
+                                            create_method_dict(:a => create_param_dict()), [:a])
+    @eval t73_target = Ref("")
+
+    # --- fixtures: the same run in store A (values in [0, 2]) and store B (values in [0, 6]) ---
+    set_save_path!(storeA)
+    launch_plotter(t73_cfg(); style = :particles_2d)
+    studio_export(joinpath(paper, "px"); formats = [:png])
+    reset_plotter!(); reset_manager!(); set_compute!(true)
+    t73_amp[] = 3.0
+    set_save_path!(storeB)
+    launch_plotter(t73_cfg(); style = :particles_2d)
+    reset_plotter!(); reset_manager!(); set_compute!(true)
+    t73_amp[] = 1.0
+    run = only(readdir(joinpath(storeA, "data")))
+    fileA, fileB = joinpath(storeA, "data", run), joinpath(storeB, "data", run)
+    @test readdir(joinpath(storeB, "data")) == [run] && sha(fileA) != sha(fileB)
+    # a blueprint whose code points the save path at the store `t73_target[]` names (exported with store A)
+    set_save_path!(storeA)
+    src = joinpath(mktempdir(), "settings.jl")
+    write(src, "set_save_path!(t73_target[])\nt73_cfg()\n")
+    t73_target[] = storeA
+    launch_plotter(t73_cfg(); style = :particles_2d)
+    set_sim_config!(src); studio_press!(:run)
+    studio_export(joinpath(paper, "bp"); formats = [:png])
+    reset_plotter!(); reset_manager!(); set_compute!(true)
+    set_save_path!(mktempdir())
+    caller = get_save_path()
+
+    @testset "1: a blueprint can't switch the store a panel reads" begin
+        # the blueprint sets the panel's own store: accepted; Core read the file of store A, the report says so
+        m = manifest("bp", [("a", "bp.csv", 1, 1, "runsA")])
+        seen = String[]
+        P._FIGURE_PANEL_HOOK[] = id -> append!(seen, something(P.manager.run_file_list, String[]))
+        t73_target[] = storeA
+        files = render_figure(m; formats = [:png], digests = true)
+        P._FIGURE_PANEL_HOOK[] = nothing
+        rep = report(files)
+        @test normpath.(seen) == [normpath(fileA)]
+        e = only(filter(x -> x["role"] == "run", rep["digests"]["file"]))
+        @test e["path"] == joinpath("runsA", "data", run) && e["sha256"] == sha(fileA) && e["bytes"] == filesize(fileA)
+        @test only(rep["panel"])["store"] == storeA && get_save_path() == caller
+        png = read(joinpath(paper, "bp.png")); rbytes = read(joinpath(paper, "bp.render.toml"))
+        # the same blueprint now points at store B (another folder with a run of the same name): refused, with digests,
+        # without them and in a verified redraw; nothing was read from B, the earlier output stays
+        t73_target[] = storeB
+        for kw in ((; digests = true), (; digests = false), (; verify = true))
+            err = errtext(() -> render_figure(m; formats = [:png], kw...))
+            @test occursin("panel \"a\"", err) && occursin("set the save path to $(normpath(storeB))", err) &&
+                  occursin("remove `set_save_path!`", err)
+        end
+        @test read(joinpath(paper, "bp.png")) == png && read(joinpath(paper, "bp.render.toml")) == rbytes
+        @test get_save_path() == caller
+        # (the panel without a store of its own: the same with render_figure's store)
+        m2 = manifest("bp2", [("a", "bp.csv", 1, 1, nothing)])
+        @test occursin("set the save path to $(normpath(storeB))", errtext(() -> render_figure(m2; save_path = storeA, formats = [:png])))
+        t73_target[] = storeA
+        @test isfile(first(render_figure(m2; save_path = storeA, formats = [:png])))
+        # a run file resolved outside the panel's store's data folder is refused before only its name is kept
+        P.manager.run_file_list = [fileB]
+        @test occursin("resolved outside its store's data folder", errtext(() -> P._panel_run_files(storeA)))
+        P.manager.run_file_list = nothing
+    end
+
+    @testset "2: panel loads are read-only, also when the blueprint switches computing or the cache on" begin
+        # (a) computing switched on by the blueprint, against an empty store: a dry run, the panel fails, the store stays
+        # empty, the earlier output stays
+        set_save_path!(storeB)
+        src2 = joinpath(mktempdir(), "compute.jl")
+        write(src2, "set_compute!(true)\nt73_cfg()\n")
+        launch_plotter(t73_cfg(); style = :particles_2d)
+        set_sim_config!(src2); studio_press!(:run)
+        studio_export(joinpath(paper, "compute"); formats = [:png])
+        reset_plotter!(); reset_manager!(); set_compute!(true)
+        empty = joinpath(paper, "empty"); mkpath(joinpath(empty, "data"))
+        m = manifest("compute", [("a", "compute.csv", 1, 1, "runsA")])
+        files = render_figure(m; formats = [:png], digests = true)   # (store A has the run: drawn)
+        before = Dict(f => read(f) for f in files)
+        write(m, replace(read(m, String), "\"runsA\"" => "\"empty\""))
+        for dig in (false, true)
+            err = errtext(() -> render_figure(m; formats = [:png], digests = dig))
+            @test occursin("not in the store", err)
+            @test isempty(readdir(joinpath(empty, "data")))
+            @test all(read(f) == b for (f, b) in before)
+            @test P._COMPUTE[] && !P._panel_read_only()
+        end
+        # (b) the conversion cache switched on by the blueprint, at a resolution that needs a conversion: the run files
+        # keep their bytes, with digests off and on; the cache is off again afterwards
+        plain = joinpath(paper, "plain")
+        set_save_path!(plain)
+        launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+        reset_plotter!(); reset_manager!(); set_compute!(true)
+        src3 = joinpath(mktempdir(), "cache.jl")
+        write(src3, "enable_cache!(true)\ntest_heat_1d()\n")
+        launch_plotter(test_heat_1d(); style = :lines)
+        set_sim_config!(src3); studio_press!(:run)
+        set_resolution!(:t, 10_000); set_resolution!(:x, 37); studio_press!(:run)
+        studio_export(joinpath(paper, "cache"); formats = [:png])
+        reset_plotter!(); reset_manager!(); set_compute!(true); enable_cache!(false)
+        # (the store as the ordinary runs left it: the export above may have cached conversions in it)
+        rm(plain; recursive = true)
+        set_save_path!(plain)
+        launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+        reset_plotter!(); reset_manager!(); set_compute!(true)
+        set_save_path!(caller)
+        runs0 = snapshot(joinpath(plain, "data"))
+        @test length(runs0) == 12
+        mc = manifest("cache", [("a", "cache.csv", 1, 1, "plain")])
+        for dig in (false, true)
+            @test isfile(first(render_figure(mc; formats = [:png], digests = dig)))
+            @test snapshot(joinpath(plain, "data")) == runs0
+            @test !P._conversion_cache_on()
+        end
+    end
+end
+
 ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin
     fresh_studio!()
     # an export of a configuration with its own sources: loading it binds its blueprint

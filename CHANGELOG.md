@@ -54,6 +54,13 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ### Fixed
 
+- **Figure panels stay bound to their store and read-only for the whole load.** A panel's blueprint could point the
+  save path at another folder (`set_save_path!`) while it was loaded: the panel showed runs of that folder, and the
+  report fingerprinted the files of the same name in the panel's store. Such a panel now fails, naming both folders,
+  and the run files a panel resolved are checked to lie in its store before the report, the digests and the checks
+  after drawing use them. A blueprint that called `set_compute!(true)` or `enable_cache!(true)` let the render compute
+  missing runs or append conversions to run files; both stay off now for the whole load (a dry run, no conversion
+  cached), and the caller's settings come back afterwards as before.
 - **A whole-math label the math engine can't lay out no longer fails the plot.** A name given with `set_label!` or an
   External Series label such as `$\frac{1$` is drawn as text instead.
 - **External Series in the order added.** Legend entries, colours and markers of the External Series followed the

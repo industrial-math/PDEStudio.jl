@@ -3289,31 +3289,40 @@ function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString
     try
         _set_compute_setting!(false)
         conv && enable_cache!(false)
-        # (the field u − u_ref exists only with the session setting `set_error_field!`: set for this panel from its CSV,
-        # on where the CSV shows the field, also as a compared field, or recorded the setting with all fields compared;
-        # off otherwise, whatever the caller's session has)
-        _ERROR_FIELD[] = _panel_error_field(requested, comparison)
-        foreach(empty!, values(_COMPARE_NO_MATCH))
-        set_sim_config!(file)
-        studio_press!(:run)
-        # (a CSV that needs another window, or data with axes the window doesn't have: Run Simulation once more, as in
-        # the studio)
-        (isnothing(manager.csv_cache) && isnothing(manager.pending_domain)) || studio_press!(:run)
-        if !isnothing(opened)   # (stored runs: all of them, none left out)
-            gone = setdiff(opened.files, String[basename(f) for f in manager.opened_files])
-            isempty(gone) ||
-                throw(ErrorException("panel not drawn: $(length(gone)) of the $(length(opened.files)) stored runs it " *
-                                     "shows are not in the store ($(joinpath(get_save_path(), "data"))) and can't be " *
-                                     "shown: " * _short(join(gone, ", "), 200)))
+        # (read-only and bound to the store of the caller's save path throughout: `_with_panel_guard`)
+        return _with_panel_guard(get_save_path()) do
+            _load_panel_csv!(fig, target, file, requested, comparison, opened; kwargs...)
         end
-        _check_panel_selections(requested)
-        _check_panel_comparison(comparison)
-        return _render_panel!(fig, target; kwargs...)
     finally
         _ERROR_FIELD[] = errfield
         _conversion_cache_on() == conv || enable_cache!(conv)   # (also when the panel's code switched it)
         _set_compute_setting!(compute)
     end
+end
+
+# The load and draw of `_render_panel_csv!`, inside its guard
+function _load_panel_csv!(fig, target, file, requested, comparison, opened; kwargs...)
+    # (the field u − u_ref exists only with the session setting `set_error_field!`: set for this panel from its CSV,
+    # on where the CSV shows the field, also as a compared field, or recorded the setting with all fields compared;
+    # off otherwise, whatever the caller's session has)
+    _ERROR_FIELD[] = _panel_error_field(requested, comparison)
+    foreach(empty!, values(_COMPARE_NO_MATCH))
+    set_sim_config!(file)
+    studio_press!(:run)
+    # (a CSV that needs another window, or data with axes the window doesn't have: Run Simulation once more, as in
+    # the studio)
+    (isnothing(manager.csv_cache) && isnothing(manager.pending_domain)) || studio_press!(:run)
+    if !isnothing(opened)   # (stored runs: all of them, none left out)
+        gone = setdiff(opened.files, String[basename(f) for f in manager.opened_files])
+        isempty(gone) ||
+            throw(ErrorException("panel not drawn: $(length(gone)) of the $(length(opened.files)) stored runs it " *
+                                 "shows are not in the store ($(joinpath(get_save_path(), "data"))) and can't be " *
+                                 "shown: " * _short(join(gone, ", "), 200)))
+    end
+    _check_panel_selections(requested)
+    _check_panel_comparison(comparison)
+    _panel_guard!()   # (before drawing: what the load's code switched)
+    return _render_panel!(fig, target; kwargs...)
 end
 
 # The menus whose choice decides what a panel shows (the data menus without the animation target), with the scope of
