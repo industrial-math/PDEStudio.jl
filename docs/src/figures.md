@@ -162,6 +162,14 @@ out at that size and then scales the **whole page uniformly** to the manifest's 
   The laid-out page has a whole number of units, so up to 1/96 inch (before scaling) of extra space can appear at the
   right and bottom edges.
 - The report records the scale, the page size in cm and pt and the rounded PDF and PNG sizes.
+- **Markers** of the particle and table styles scale with the page like fonts and line widths: a marker of 8 pixels
+  in the studio is 8 units of the panel, so `8 · scale` units on the page. Markers in particle spacings
+  (`marker_unit = :spacing`) are lengths of the data and keep their size relative to the axis.
+- **Rasterised plots.** With the export's `rasterize` (Files → Settings, or `studio_export(...; rasterize = 3)`) a
+  panel's plots are images in the PDF and SVG, drawn at `rasterize` pixels per panel unit; on the page that is
+  `96 · rasterize / scale` dpi. The report records `rasterize` per panel (0: drawn as vectors) and, when it is on,
+  that resolution as `raster_dpi`, so a cloud of many particles has a known resolution in the PDF. The PNG is drawn at
+  `dpi` either way.
 - **Text at the page edge.** Makie's layout doesn't count the half of an end tick label that overhangs the plot area
   sideways, so with the default `margin = 0` the last x tick label of the rightmost panel (or a label's glyphs) could
   reach over the page's edge and be cut. After the page is fitted, every visible text of the page is checked against
@@ -270,7 +278,8 @@ collapse = true         # optional: give the space of the members' hidden colour
   the effective colour range (a fixed `color_range` or, if automatic, the range of the data, which must then be equal),
   the norm (colour scale) and its parameters, the colour map (compared as colours, so `:viridis` matches its colour
   list), clipping, the label (with its unit: different labels are different quantities) and every other drawing
-  attribute; the drawn plot's colour range, map and scale are compared as well.
+  attribute; the drawn plot's colour range, map and scale are compared as well (for a cloud of the 1D or 2D scatter
+  style: its scatter's).
 - A panel that is a comparison grid (several subplots: its guides belong to its subplots) or shows categories (a
   categorical legend) can't be a member; a member without a legend (or colourbar) is refused.
 
@@ -309,9 +318,11 @@ the store (names and sizes), the warnings logged while it loaded and where its f
 versions (and paths) of the PDEStudio, PDEStudioCore, Makie and CairoMakie modules that drew it, not those listed in
 an environment's manifest. Rendering in the project environment you check with gives the same result. Each panel also
 records its first axis's limits (`first_axis_limits`, `[x_lo, y_lo, x_hi, y_hi]`) and its colour range
-(`color_range`, if it has a colour plot). A panel drawn with an equal aspect (`axis_general.aspect = :equal`, see the rendering
-guide) has `aspect = "equal"`: its height follows its limits, so the panels of a row can differ in height (each is
-centred in its cell). Each shared guide gets a `[[guide]]` entry: its id, kind, members, the
+(`color_range`, if it has a colour plot: a heatmap, surface or a scatter coloured by its values; a categorical cloud
+has none), and its rasterisation (`rasterize`, and `raster_dpi` when it is on; see *Page width and scale*). A panel
+drawn with an equal aspect (`axis_general.aspect = :equal`, see the rendering guide) has `aspect = "equal"`: its
+height follows its limits, so the panels of a row can differ in height (each is centred in its cell). Each shared
+guide gets a `[[guide]]` entry: its id, kind, members, the
 source panel, the placement (edge or cell, with rows and columns), the hidden guides (`removed`, with their boxes
 `removed_boxes`; with `collapse = true` the entry has `collapse = true` and no boxes, the hidden guides have no place
 any more) and the box of the drawn copy (`box`, with its tick labels and label); the applied operations list
@@ -425,9 +436,13 @@ changed package version is a note, not drift: after changing the environment, re
 ### Limits (version 1)
 
 - **Plot styles:** lines (1D, also comparison grids, blueprints and stored runs), flat heatmaps and heatmap
-  surfaces; other styles are refused with a message until their fidelity is tested.
+  surfaces, and the particle and table styles 1D scatter (`:scatter_1d`), 2D scatter (`:scatter_2d`, also with
+  markers in spacings or categorical colours) and scatter lines (`:scatter_lines`, particles or a table of points
+  joined by lines); other styles (3D clouds, contours, volumes, …) are refused with a message until their fidelity
+  is tested.
 - **Shared guides** only as described above: no common colour range, no shared axes or limits across panels, no
-  sharing of comparison grids or categorical legends, and the members' own space isn't closed up.
+  sharing of comparison grids or categorical legends; the members' own guide space stays empty unless the guide
+  has `collapse = true`.
 - `render_figure` uses a studio of its own and refuses to run while a studio window is open (close it with
   `reset_plotter!()`, or render from another Julia process). Panels are drawn one after the other, and so are the
   manifests of `render_figures`. The settings the renderer changes are process-wide while it runs: don't use the

@@ -8674,6 +8674,194 @@ ingroup("figures-1") && @testset "Figure panels with an equal aspect (R5, headle
     fresh_studio!()
 end
 
+ingroup("figures-1") && @testset "Particle styles in render_figure: clouds, 1D particles and tables (headless)" begin
+    # Task T64 (plans/2026-12-26-handover-096-triage.md §4 "Particle tables in render_figure", decision 10): the panel
+    # renderer draws :scatter_1d, :scatter_2d and :scatter_lines (2D clouds, 1D particles, tables of points) as the
+    # export draws them; a colour-mapped cloud shares a colourbar, a categorical legend is still not shared.
+    P = PDEStudio
+    fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!(); set_compute!(true))
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    data_dir = joinpath(store, "data")
+    sums() = Dict(f => bytes2hex(open(PDEStudioCore.sha256, joinpath(data_dir, f))) for f in readdir(data_dir))
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    png(files) = only(filter(endswith(".png"), files))
+    # a K×K lattice in the unit square (`amp` scales the values; tags 1 bottom, 2 top, 3 sides, 0 inside), a line of
+    # `n` particles stored out of order, a table of points
+    @eval Main function pfs_cloud(p)
+        K = p[:K]; g = range(0.5 / K, 1 - 0.5 / K, length = K)
+        x0 = vec([SVector(a, b) for a in g, b in g])
+        tag(q) = q[2] < 1 / K ? 1.0 : q[2] > 1 - 1 / K ? 2.0 : (q[1] < 1 / K || q[1] > 1 - 1 / K) ? 3.0 : 0.0
+        d = create_sim_data([x0, x0], [[SVector(p[:amp] * sin(2π * q[1]) * cos(2π * q[2])) for q in x0] for _ in 1:2],
+                            [0.0, 1.0], p)
+        add_stat!(d, :tags, [[tag(q) for q in x0] for _ in 1:2], :all)
+        return d
+    end
+    @eval Main function pfs_line(p)
+        n = p[:n]; x0 = collect(range(0.0, 1.0, length = n)); perm = [mod1(7i, n) for i in 1:n]
+        return create_sim_data([[SVector(x0[i] + 0.1 * tn) for i in perm] for tn in (0.0, 1.0)],
+                               [[SVector(p[:amp] * sin(2π * x0[i])) for i in perm] for _ in 1:2], [0.0, 1.0], p)
+    end
+    @eval Main pfs_table(p) = create_sim_data(collect(Float64, p[:xs]), p[:k] .* collect(Float64, p[:ys]), p)
+    cloud = SimulationConfig(create_param_dict(:K => 12, :amp => 1.0, :sim_func_name => :pfs_cloud),
+                             create_method_dict(:a => create_param_dict()), [:a];
+                             varied = create_varied_dict(:amp => [1.0, 2.0]))
+    line = SimulationConfig(create_param_dict(:n => 15, :amp => 1.0, :sim_func_name => :pfs_line),
+                            create_method_dict(:a => create_param_dict(), :b => create_param_dict(:amp => 0.5)), [:a, :b])
+    table = SimulationConfig(create_param_dict(:sim_func_name => :pfs_table, :k => 1.0, :xs => [0.0, 0.1, 0.3, 0.6, 1.0],
+                                               :ys => [1.0, 0.8, 0.5, 0.2, 0.1]),
+                             create_method_dict(:a => create_param_dict(), :b => create_param_dict(:ys => [0.9, 0.7, 0.45, 0.3, 0.2])),
+                             [:a, :b]; varied = create_varied_dict(:k => [1.0, 0.5]))
+    export_state(name; kw...) = (f = studio_export(joinpath(paper, name); formats = [:png], kw...); (png = f[1], file = f[end]))
+
+    # --- the fixtures: panel state files of each style, exported by the studio ---------------------------------
+    launch_plotter(cloud; style = :particles_2d)
+    studio_set!(:amp => 1.0)
+    cloud_px = export_state("cloud_px")                                    # (markers in pixels)
+    studio_option!(:plot_style, :marker_unit, :spacing); studio_option!(:plot_style, :marker_size, 1.0)
+    cloud_sp = export_state("cloud_sp")                                    # (markers in spacings: data units)
+    cloud_raster = export_state("cloud_raster"; rasterize = 2)             # (the cloud as an image in a PDF)
+    studio_set!(:amp => 2.0)
+    cloud_amp2 = export_state("cloud_amp2")                                # (another colour range)
+    studio_set!(:amp => 1.0, :u_axis => :tags); studio_option!(:plot_style, :categorical, true)
+    cloud_cat = export_state("cloud_cat")
+    @test !isempty(studio_categories(1))
+    fresh!(); launch_plotter(SimulationConfig(create_param_dict(:K => 6, :amp => NaN, :sim_func_name => :pfs_cloud),
+                                              create_method_dict(:a => create_param_dict()), [:a]); style = :particles_2d)
+    cloud_nan = export_state("cloud_nan")                                  # (no value: only axes)
+    fresh!(); launch_plotter(line; style = :particles_1d)
+    particles = export_state("particles_1d")
+    studio_set!(:plot_style => :scatter_lines)
+    particle_lines = export_state("particle_lines")
+    fresh!(); launch_plotter(table; style = :scatter_lines)
+    studio_set!(:k => 1.0)
+    table_a = export_state("table_a")
+    studio_set!(:k => 0.5)
+    table_b = export_state("table_b")                                      # (the same methods: the same legend)
+    studio_set!(:plot_style => :lines_1d)
+    table_lines = export_state("table_lines")                              # (lines without markers: another glyph)
+    styles = [("2D cloud, markers in pixels", cloud_px, "scatter_2d"), ("2D cloud, markers in spacings", cloud_sp, "scatter_2d"),
+              ("2D cloud, categorical", cloud_cat, "scatter_2d"), ("1D particles", particles, "scatter_1d"),
+              ("particle lines", particle_lines, "scatter_lines"), ("table", table_a, "scatter_lines")]
+
+    # what a panel draws: per axis its limits and every plot's data, colours, marker size and marker space
+    attr(p, k) = haskey(p.attributes, k) ? to_value(getproperty(p, k)) : nothing
+    describe(axes) = [(round.(vcat(collect(ax.finallimits[].origin), collect(ax.finallimits[].widths)); sigdigits = 7),
+                       [(string(Makie.plotfunc(p)), hash(p.args[]), hash(attr(p, :color)), attr(p, :markersize),
+                         attr(p, :markerspace), attr(p, :colorrange)) for p in ax.scene.plots]) for ax in axes]
+
+    # 1. Alone, a panel is the export of its state file: the same PNG byte for byte; the studio afterwards shows the
+    #    same; the panel is frozen when the studio moves on; nothing is written into the store (cache on)
+    #    (the conversion cache is on for the panels only: the studio's own loads would write conversions)
+    fresh!(); launch_plotter(test_burgers_1d(); style = :lines); launch_plotter(test_heat_2d(); style = :heatmap)
+    files_before, sums_before = readdir(data_dir), sums()
+    @testset "alone: $name" for (name, st, style) in styles
+        fresh!(); launch_plotter(test_burgers_1d(); style = :lines)
+        fig = Figure(); gl = fig[1, 1] = GridLayout()
+        enable_cache!(true)
+        axes = try P._render_panel_csv!(fig, gl, st.file) finally enable_cache!(false) end
+        @test string(P.manager.widgets[:plot_style].selection[]) == style
+        resize_to_layout!(fig)
+        file = joinpath(mktempdir(), "alone.png")
+        save(file, fig; backend = P.CairoMakie, px_per_unit = get(P.manager.ui[:export], :dpi, 300) / 96)
+        @test read(file) == read(st.png)
+        drawn = describe(axes)
+        @test any(d -> any(q -> q[1] in ("scatter", "scatterlines"), d[2]), drawn)
+        launch_plotter(test_heat_2d(); style = :heatmap)                   # (the studio moves on)
+        @test describe(axes) == drawn
+    end
+    @test readdir(data_dir) == files_before && sums() == sums_before
+    # the drawn markers: pixels, or data units of one spacing (size 1: the circle's drawn extent, B10)
+    fresh!(); launch_plotter()
+    fig = Figure(); gl = fig[1, 1] = GridLayout()
+    sc = only(p for p in first(P._render_panel_csv!(fig, gl, cloud_sp.file)).scene.plots if p isa Scatter)
+    ms = to_value(sc.markersize)
+    @test to_value(sc.markerspace) === :data && (ms isa Real ? ms : first(ms)) ≈ (1 - 1 / 12) / 12 / P._marker_extent(:circle)
+    @test P._colour_plot(first(P._plot_axes_of(gl))) === sc                 # (it carries the colour map)
+    fig = Figure(); gl = fig[1, 1] = GridLayout()
+    ax = first(P._render_panel_csv!(fig, gl, cloud_cat.file))
+    @test isnothing(P._colour_plot(ax))                                     # (categorical: colours of its own)
+
+    # 2. Not drawn: a cloud with no value (only axes) and the styles still without fidelity tests
+    reset_plotter!()
+    m = joinpath(paper, "nan.figure.toml")
+    write(m, "[figure]\nversion = 1\nwidth = 10\n\n[[panel]]\nid = \"a\"\ncsv = \"cloud_nan.$(split(cloud_nan.file, '.')[end])\"\nrow = 1\ncol = 1\n")
+    err = try render_figure(m; formats = [:png]); "" catch e; sprint(showerror, e) end
+    @test occursin("panel \"a\"", err) && occursin("nothing is plotted", err)
+    @test !isfile(joinpath(paper, "nan.png"))
+    fresh!(); launch_plotter(cloud; style = :particles_2d)
+    for style in (:scatter_surface, :scatter_3d)
+        studio_set!(:plot_style => style)
+        fig = Figure(); gl = fig[1, 1] = GridLayout()
+        err = try P._render_panel!(fig, gl); nothing catch e; e end
+        @test err isa ArgumentError && occursin("doesn't support the plot style :$style", err.msg) && isempty(gl.content)
+    end
+    # the finite check of a scatter: a marker at a finite place with a colour that shows
+    f = Figure(); a = Axis(f[1, 1])
+    shows(args...; kw...) = P._scatter_shows_values(scatter!(a, args...; kw...))
+    @test !shows(Point2f[]) && !shows([NaN], [NaN]) && shows([1.0, NaN], [1.0, NaN])
+    @test !shows([1.0, 2.0], [1.0, 2.0]; color = [NaN, NaN])                # (values all missing: transparent)
+    @test shows([1.0, 2.0], [1.0, 2.0]; color = [NaN, NaN], nan_color = :red)
+    @test shows([1.0, 2.0], [1.0, 2.0]; color = [NaN, 0.5]) && !shows([NaN, 2.0], [1.0, 2.0]; color = [1.0, NaN])
+    @test !shows([1.0], [1.0]; color = [Makie.RGBAf(0, 0, 0, 0)]) && !shows([1.0], [1.0]; color = :transparent)
+    @test shows([1.0], [1.0]; color = [Makie.RGBAf(1, 0, 0, 1)]) && shows([1.0], [1.0]; color = :blue)
+
+    # 3. Pages: clouds share a colourbar (same range); a table beside a table shares the legend
+    reset_plotter!()
+    ext(st) = basename(st.file)
+    function manifest(name, panels, guides = "")
+        body = "[figure]\nversion = 1\nunit = \"cm\"\nwidth = 17\ncolgap = 0.4\n"
+        for (id, st, r, c) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$(ext(st))\"\nrow = $r\ncol = $c\ntag = \"($id)\"\n"
+        end
+        file = joinpath(paper, name * ".figure.toml")
+        write(file, body * guides)
+        return file
+    end
+    guide(kind, members, place) = "\n[[guide]]\nid = \"g\"\nkind = \"$kind\"\nmembers = [$(join(repr.(members), ", "))]\n$place\n"
+    files = render_figure(manifest("clouds", [("a", cloud_px, 1, 1), ("b", cloud_sp, 1, 2)],
+                                   guide("colorbar", ["a", "b"], "edge = \"right\"")); digests = true)
+    r = report(files)
+    @test [e["style"] for e in r["panel"]] == ["scatter_2d", "scatter_2d"]
+    @test all(e -> length(e["color_range"]) == 2 && e["color_range"] == r["panel"][1]["color_range"], r["panel"])
+    @test only(r["guide"])["kind"] == "colorbar" && only(r["guide"])["members"] == ["a", "b"]
+    @test all(e -> e["rasterize"] == 0 && !haskey(e, "raster_dpi"), r["panel"])
+    # (the digests list the run files the clouds resolved)
+    runs = [d for d in r["digests"]["file"] if d["role"] == "run"]
+    @test !isempty(runs) && all(d -> isfile(joinpath(data_dir, d["path"])) && d["panels"] == ["a", "b"], runs)
+    @test Set(d["path"] for d in runs) == Set(rf["name"] for e in r["panel"] for rf in e["run_files"])
+    # (the page is the panels as drawn alone: the shared bar is a copy, the clouds' own bars hidden)
+    @test P._blank_png(png(files)) == false
+    # a colour range of other values, a categorical legend: refused, nothing written
+    for (name, panels, kind, needle) in (
+            ("other range", [("a", cloud_px, 1, 1), ("b", cloud_amp2, 1, 2)], "colorbar", "colour range"),
+            ("categorical", [("a", cloud_cat, 1, 1), ("b", cloud_cat, 1, 2)], "legend", "a categorical guide is not shared"),
+            ("glyphs of other styles", [("a", table_a, 1, 1), ("b", table_lines, 1, 2)], "legend", "disagree in glyph of entry 1"))
+        f = manifest("refused", panels, guide(kind, ["a", "b"], "edge = \"bottom\""))
+        err = try render_figure(f; formats = [:png]); "" catch e; sprint(showerror, e) end
+        @test (occursin("shared guides refused (nothing was written)", err) && occursin(needle, err)) ||
+              (@info "particle guide case" name err; false)
+        @test !isfile(joinpath(paper, "refused.png"))
+    end
+    files = render_figure(manifest("tables", [("a", table_a, 1, 1), ("b", table_b, 1, 2), ("c", particles, 2, 1),
+                                              ("d", particle_lines, 2, 2)],
+                                   guide("legend", ["a", "b"], "edge = \"bottom\"")); formats = [:png, :pdf])
+    r = report(files)
+    @test [e["style"] for e in r["panel"]] == ["scatter_lines", "scatter_lines", "scatter_1d", "scatter_lines"]
+    @test only(r["guide"])["kind"] == "legend" && haskey(r["panel"][3], "color_range") && !haskey(r["panel"][1], "color_range")
+    @test r["panel"][1]["first_axis_limits"] != r["panel"][2]["first_axis_limits"]   # (k = 1 and k = 0.5)
+
+    # 4. A rasterised cloud: the report gives its resolution on the page (pixels per panel unit over the page scale)
+    files = render_figure(manifest("raster", [("a", cloud_raster, 1, 1), ("b", cloud_px, 1, 2)]); formats = [:png, :pdf])
+    r = report(files)
+    s = r["page"]["scale"]
+    @test r["panel"][1]["rasterize"] == 2 && r["panel"][1]["raster_dpi"] ≈ 96 * 2 / s
+    @test r["panel"][2]["rasterize"] == 0 && !haskey(r["panel"][2], "raster_dpi")
+    fresh_studio!()
+end
+
 ingroup("figures-2") && @testset "Figure digests, verification and batches: verify_figure, render_figures (headless)" begin
     # Phase 4 of the publication figures (plans/2026-12-25-review-publication-plan.md §1, §3, §5): opt-in SHA-256
     # file-change fingerprints in the render report, explicit verification against a report without rendering, a
