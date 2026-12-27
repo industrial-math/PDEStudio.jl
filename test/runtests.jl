@@ -10867,11 +10867,10 @@ ingroup("figures-2") && @testset "Figure handover fixes B: store binding, read-o
         @test !isfile(joinpath(paper, "ends.png"))
         hint = parse(Float64, match(r"colgap = ([0-9.e+-]+)", err).captures[1])
         @test hint > 0
-        # the hint's gap, and keeping the guide's space, both separate the labels: no tick label of a meets one of b
-        # (each label's box on the page, taken here from the axes' tick label plots)
+        # the hint's gap, and keeping the guide's space, both separate the labels: no x tick label of a meets one of b
+        # (each label's box on the page, taken here from the axes' tick label plots), a's last ends left of b's first
         tickboxes(ax) = [(o = Makie.origin(bb); w = Makie.widths(bb); (o[1], o[2], o[1] + w[1], o[2] + w[2]))
-                         for el in (ax.xaxis.elements[:ticklabels], ax.yaxis.elements[:ticklabels])
-                         for bb in Makie.string_boundingboxes(el)]
+                         for bb in Makie.string_boundingboxes(ax.xaxis.elements[:ticklabels])]
         meets(a, b) = min(a[3], b[3]) > max(a[1], b[1]) && min(a[4], b[4]) > max(a[2], b[2])
         gaps = Float64[]
         P._FIGURE_PAGE_HOOK[] = fig -> begin

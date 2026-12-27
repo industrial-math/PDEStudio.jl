@@ -1106,8 +1106,8 @@ function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
 end
 
 # The first two panels (indices in the manifest's order) whose horizontal texts (each tick label, title or label on
-# its own; rotated texts aren't compared) overlap by more than half a unit both ways, with the largest shift across
-# and along that separates their overlapping texts, in units; or `nothing`
+# its own; rotated texts aren't compared) overlap by more than a fifth of the smaller box (and half a unit) both
+# ways, with the largest shift across and along that separates their overlapping texts, in units; or `nothing`
 function _panel_text_clash(drawn)
     boxes = [_string_boxes(_layout_blocks(target)) for (_, _, target) in drawn]
     for i in eachindex(boxes), j in (i + 1):lastindex(boxes)
@@ -1116,7 +1116,9 @@ function _panel_text_clash(drawn)
             x, y = min(a[3], b[3]) - max(a[1], b[1]), min(a[4], b[4]) - max(a[2], b[2])
             # (the shift that separates the two boxes, the smaller of the two directions: a long label reaching over
             # a short one needs more than the width they share)
-            x > 0.5 && y > 0.5 && (ox = max(ox, min(a[3] - b[1], b[3] - a[1])); oy = max(oy, min(a[4] - b[2], b[4] - a[2])))
+            # (boxes hold the font's line height, so neighbours whose boxes only touch are fine: the overlap must
+            # be more than a fifth of the smaller box each way)
+            x > max(0.5, 0.2 * min(a[3] - a[1], b[3] - b[1])) && y > max(0.5, 0.2 * min(a[4] - a[2], b[4] - b[2])) && (ox = max(ox, min(a[3] - b[1], b[3] - a[1])); oy = max(oy, min(a[4] - b[2], b[4] - a[2])))
         end
         ox > 0 && return (i, j, ox, oy)
     end
