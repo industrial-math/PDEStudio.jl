@@ -5597,6 +5597,56 @@ ingroup("rendering") && @testset "Bug hunt 2026-12-08: plot rendering (headless)
     @test occursin("upwind", csv) && !occursin("Exact", csv)
 end
 
+ingroup("rendering") && @testset "Run file lists of any type, External Series without data (B6, B3, headless)" begin
+    # B6: `run_all_simulations(…).files` is a `Vector{Union{Nothing, String}}` and `filter(!isnothing, …)` keeps that
+    # type, so `launch_plotter(files)` threw a MethodError; any vector is taken now, `nothing` entries are refused.
+    # B3: `studio_add_series!` in a studio with no data said "a 3D plot has no plane"; it says to bind a configuration.
+    fresh_studio!()
+    if PDEStudio._HAS_CONFIG_FROM_FILES
+        store = mktempdir(); set_save_path!(store)
+        s = run_all_simulations(test_heat_1d())
+        @test s.files isa Vector{Union{Nothing, String}}
+        files = filter(!isnothing, s.files)
+        @test eltype(files) === Union{Nothing, String} && length(files) >= 2
+        # 1. the list as it comes opens: one method per file, computing off
+        launch_plotter(files[1:2]; style = :lines)
+        st = studio_state()
+        @test st.config.methods == [:run_1, :run_2] && st.opened_files == abspath.(files[1:2])
+        @test !PDEStudio._COMPUTE[]
+        # set_sim_config! takes it too (a Vector{Any} as well)
+        set_sim_config!(Any[files[2], files[1]]; labels = ["b", "a"])
+        @test studio_state().opened_files == abspath.([files[2], files[1]])
+        # 2. a `nothing` entry (a run that isn't stored) is refused with a message saying what to do
+        with_gap = Union{Nothing, String}[files[1], nothing]
+        for f in (() -> launch_plotter(with_gap), () -> set_sim_config!(with_gap))
+            err = try f(); nothing catch e; e end
+            @test err isa ArgumentError && occursin("entry 2 is `nothing`", err.msg) &&
+                  occursin("filter(!isnothing, s.files)", err.msg)
+        end
+        err = try launch_plotter(Any[files[1], 3]); nothing catch e; e end
+        @test err isa ArgumentError && occursin("entry 2 is 3, not the path of a run file", err.msg)
+        reset_plotter!()
+    else
+        @test_skip "run file lists (needs PDEStudioCore with config_from_files)"
+    end
+
+    # 3. External Series in a studio with no data: the message says to bind a configuration, not "3D"
+    fresh_studio!()
+    launch_plotter(; style = :lines_1d)
+    err = try studio_add_series!("table", [1.0, 2.0, 3.0], [1.0, 4.0, 9.0]; style = :markers); nothing catch e; e end
+    @test err isa ArgumentError && occursin("no data is plotted yet", err.msg) &&
+          occursin("bind a configuration first", err.msg) && !occursin("3D", err.msg)
+    @test isempty(manager.ui[:series][:data])
+    # a 3D plot still says that it has no plane; a 1D plot of data takes the series
+    launch_plotter(test_heat_2d(); style = :heatmap_surface)
+    err = try studio_add_series!("table", [0.0, 1.0], [0.0, 1.0]); nothing catch e; e end
+    @test err isa ArgumentError && occursin("a 3D plot has no plane", err.msg)
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    @test studio_add_series!("table", [0.0, 0.5, 1.0], [0.1, 0.2, 0.1]) == 1
+    studio_clear_series!()
+    reset_plotter!()
+end
+
 ingroup("rendering") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
     fresh_studio!()
     # A solution whose mass drifts by a known amount: M(t) = M(0)(1 + a t²); `:conserved` keeps it exactly

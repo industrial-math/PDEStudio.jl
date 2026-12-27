@@ -6,6 +6,13 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ### Fixed
 
+- **Opening stored runs from a list of any type.** `launch_plotter(files)` and `set_sim_config!(files)` took only a
+  `Vector` of strings, so `launch_plotter(filter(!isnothing, s.files))` of a `run_all_simulations` result (a
+  `Vector{Union{Nothing, String}}`, which `filter` keeps) threw a `MethodError`. Any vector of paths is taken now; a
+  `nothing` entry (a run that isn't stored) is refused with an `ArgumentError` that says to leave it out or compute it.
+- **External Series in a studio without data.** `studio_add_series!` in a studio with no configuration bound said "a
+  3D plot has no plane for the series" (with a 1D style chosen); it now says that no data is plotted yet and to bind a
+  configuration first.
 - **The `:publication` preset no longer moves the labels of 3D axes onto their tick labels.** It set the label offset
   5 for every axis scope, `:z_axis_3d` and the 3D offsets `label_offset_3d` included, so in 3D plots the axis labels
   overlapped the tick labels. It sets the 2D axes only now (offset 5, padding 0, as before); 3D axes keep their

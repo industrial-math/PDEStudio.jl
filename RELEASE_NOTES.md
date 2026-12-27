@@ -6,6 +6,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Fixed: `launch_plotter(files)` and `set_sim_config!(files)` take any vector of paths (e.g.
+  `filter(!isnothing, s.files)`); a `nothing` entry is refused with a clear message.
 - Changed pictures: after `set_plot_preset!(:publication)` the labels of 3D axes keep their default distance (they sat
   on the tick labels); `:compact3d` pulls them in when wanted.
 - Figures with `margin = 0` (the default) change slightly: text that reached over the page's edge (typically the last
