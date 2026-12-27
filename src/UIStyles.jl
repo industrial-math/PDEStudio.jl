@@ -362,7 +362,12 @@ function create_master_ui_dict()
         :reversed          => false,   # (values falling along the axis: ε → 0 to the right)
         :padding           => pad,
         :label_offset      => default_offset,
-        :lims              => Any[]
+        :lims              => Any[],
+        # ticks of one's own: `ticks` the values ([]: automatic, as `tick_count` and the scale give them), `tick_labels`
+        # the texts of some tick values (value => text, math in dollar signs; the others keep the axis's format), e.g.
+        # a swept value that stands for infinity drawn as "∞" (`_TickLabels`)
+        :ticks             => Any[],
+        :tick_labels       => Dict{Float64, String}(),
     )
 
     # (the axes of 1D plots also take values that a log scale can't draw, see `_axis_kind`: `symlog`, a scale linear

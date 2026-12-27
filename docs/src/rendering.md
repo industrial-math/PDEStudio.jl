@@ -188,3 +188,31 @@ button **›** of the row steps through `:auto` and `:equal`, or type one; from 
 * **Stored in the look.** The state file of an export (`UI, axis_general, aspect`; in TOML `aspect = "equal"` under
   `[ui.axis_general]`) and look presets keep it. An export written before the option existed is drawn without it, as
   it was then.
+
+#### 8. Ticks of One's Own
+Every axis page (*UI → X Axis (1D)*, …, `:x_axis_1d`, `:y_axis_1d`, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d`) takes
+two more options:
+
+| Option | Values | Draws |
+|:-------|:-------|:------|
+| `ticks` | a list of numbers; `[]` (default): automatic | ticks at exactly these values (those inside the limits) |
+| `tick_labels` | `Dict(value => "text")`; empty (default): none | the text at the tick of that value; math in dollar signs (`"\$\\infty\$"`) |
+
+The typical use is a value that has no place on the axis, e.g. a Knudsen number ∞ in a sweep over `Kn`: run it at a
+finite stand-in value (1000) and relabel its tick. The data is drawn where it is; nothing is broken or stored:
+
+```julia
+studio_option!(:x_axis_1d, :log_scale, true)
+studio_option!(:x_axis_1d, :ticks, [0.01, 0.1, 1, 10, 1000])
+studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => raw"$\infty$"))
+```
+
+* **The other ticks keep their labels**: the axis's format (Makie's, the powers of ten of a log axis, `≤` at a log
+  floor, the symlog labels, a `tick_format` or `scale_offset`). `tick_labels` alone relabels the automatic ticks where
+  one meets a value (equal up to round-off); `ticks` alone sets the values with the usual labels. A log axis leaves
+  out ticks that aren't positive. Insets take the texts of the main axis. `describe_studio` lists both.
+* **In the UI tab** type a list (`[0.01, 1000]`) or a dictionary (`Dict(1000 => "∞")`; for math escape the dollar
+  signs as the row shows them, `Dict(1000 => "\$\\infty\$")`). `[]` and `Dict()` go back to automatic.
+* **Stored in the look**, in state CSV and TOML files (`UI, x_axis_1d, ticks` and `tick_labels`; in TOML a list and
+  `[value, text]` pairs, with a `[types]` entry when the keys aren't floats, e.g. `Dict(1000 => …)` gives
+  `"Dict{Int64, String}"`) and in look presets. An export written before the options existed draws automatic ticks.

@@ -234,6 +234,10 @@ as one unit of y (*Equal Aspect of 2D Plots* in the rendering guide). Exports ke
 from the limits; `studio_state().plots[i].aspect` is `:equal` where it is drawn, and `describe_studio` says why it
 isn't (1D, 3D, log axes).
 
+Ticks of one's own on any axis scope: `studio_option!(:x_axis_1d, :ticks, [0.01, 0.1, 1, 10, 1000])` and
+`studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => raw"$\infty$"))` (e.g. Kn = ∞ run at 1000; the other ticks
+keep the axis's labels). `[]` and an empty `Dict` give the automatic ticks back.
+
 1D curves can be drawn transformed, without changing the data: `studio_option!(:y_axis_1d, :transform, kind)` with
 `kind` one of `:none`, `:abs`, `:change` (`u − u₀`), `:relative_change` (`u / u₀ − 1`), `:abs_relative_change`,
 `:diff` (`u[i] − u[i−1]`) or `:ratio_to` (`u / u_ref`, the method set with `studio_option!(:y_axis_1d,

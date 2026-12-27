@@ -8,6 +8,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 - New: `studio_option!(:axis_general, :aspect, :equal)` (or *UI → Axis General → aspect*) draws 2D plots with equal
   units on x and y; exports keep the axis width and take the height from the limits. Old state files draw as before.
+- New: the axis options `ticks` and `tick_labels` set tick values and relabel some of them (e.g. `Dict(1000 => "∞")`
+  for Kn = ∞ run at a stand-in value). Old state files draw automatic ticks as before.
 
 ## 0.9.7 - 2026-12-27
 

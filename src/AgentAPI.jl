@@ -755,6 +755,14 @@ function describe_studio(io::IO = stdout)
         isnothing(no_aspect) || println(io, "    aspect: equal asked for (axis_general.aspect), not applied: ", no_aspect)
         !p.is_3d && p.aspect === :equal &&
             println(io, "    aspect: equal (one unit of x as long as one of y; exports keep the axis width, the height follows)")
+        # (ticks of one's own and texts of tick values)
+        for a in (p.is_3d ? (:x, :y, :z) : (:x, :y))
+            ui = _axis_ui(Symbol(a, "_axis"))
+            t, l = _custom_ticks(ui, identity), _tick_label_pairs(ui)
+            (isnothing(t) && isempty(l)) && continue
+            println(io, "    $a axis: ", isnothing(t) ? "automatic ticks" : "ticks at " * join(_md_num.(t), ", "),
+                    isempty(l) ? "" : "; labelled " * join(("$(_md_num(k)) → $(String(v))" for (k, v) in l), ", "))
+        end
         if !p.is_3d
             for (a, sc) in pairs(p.scales)
                 sc.kind === :symlog && println(io, "    $a axis: symlog, linear for |$a| ≤ $(_fmt_value(sc.linthresh)), logarithmic beyond")
@@ -1382,7 +1390,9 @@ plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, 
 that a log scale can't draw: `log_floor` (a number > 0; 0: none) draws the values at or below it at the floor of a
 log axis, marked by a dotted line and a tick label `≤ floor`, and `symlog` (true: instead of `log_scale`) a scale
 linear for `|v| ≤ linthresh` and logarithmic beyond (`linthresh` 0: the decade of the smallest magnitude drawn that
-isn't zero). Returns a copy; change them with [`studio_option!`](@ref).
+isn't zero). Every axis scope also takes ticks of its own: `ticks` (tick values, `[]`: automatic) and `tick_labels`
+(texts of tick values, `Dict(value => "text")`, math in dollar signs; the other ticks keep the axis's labels). Returns
+a copy; change them with [`studio_option!`](@ref).
 """
 function studio_options()
     return Dict{Symbol, Dict{Symbol, Any}}(s => deepcopy(manager.ui[s]) for s in UI_SCOPES if haskey(manager.ui, s) && s !== :export)
@@ -1415,6 +1425,9 @@ of x as long as one unit of y: exports and figure panels keep the axis width (`a
 Width) and take the height from the drawn limits, the window fits the plot area into its cell. 1D and 3D plots and
 log or symlog axes are drawn as with `:auto` ([`describe_studio`](@ref) says why); `studio_state().plots[i].aspect`
 says what is drawn.
+`studio_option!(:x_axis_1d, :ticks, [0.01, 0.1, 1, 1000])` and `studio_option!(:x_axis_1d, :tick_labels,
+Dict(1000 => "∞"))` draw ticks at those values and the one at 1000 labelled ∞, e.g. a Knudsen number ∞ run at a
+finite stand-in value (the data is drawn where it is; a log axis drops ticks that aren't positive).
 """
 function studio_option!(scope::Symbol, key::Symbol, value)
     _studio_window()
@@ -1893,6 +1906,9 @@ function _draw_insets!(plot_layout, axes)
             elseif scale !== log10
                 setproperty!(ia, ticks, WilkinsonTicks(3, k_min = 2))
             end
+            # (the texts of tick values of the main axis, e.g. ∞ at a stand-in value, where the inset has those ticks)
+            ui = _axis_ui(horizontal ? :x_axis : :y_axis)
+            setproperty!(ia, format, _with_tick_labels(getproperty(ia, format)[], ui))
         end
         _plot_log_floor!(ia)
         for cache in values(get(manager.caches, s.plot, Dict()))

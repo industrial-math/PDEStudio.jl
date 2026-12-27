@@ -15,6 +15,14 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   (`describe_studio` says why). `studio_state().plots[i].aspect` reports what is drawn, the render report gives such a
   panel `aspect = "equal"` (additive). The option is stored in state files and looks (additive key); an export written
   before it is drawn without it.
+- **Ticks of one's own.** Every axis scope (`x_axis_1d`, `y_axis_1d`, `x_axis_nd`, `y_axis_nd`, `z_axis_3d`) takes
+  `ticks` (tick values, `[]`: automatic) and `tick_labels` (`Dict(value => "text")`, math in dollar signs), as rows of
+  the axis pages and through `studio_option!`. The other ticks keep the axis's labels (log, floor, symlog, a tick format),
+  so a value with no place on the axis, such as Kn = ∞ run at a finite stand-in value, gets its own label
+  (`Dict(1000 => "∞")`) while the data is drawn where it is. Insets take the texts; `describe_studio` lists them. Both
+  are stored in state files and looks (additive keys; TOML writes `tick_labels` as `[value, text]` pairs, `[]` when
+  empty, and adds a `[types]` entry for dictionaries with integer keys);
+  an export written before them draws automatic ticks.
 
 ## 0.9.7 - 2026-12-27
 

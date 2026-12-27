@@ -280,7 +280,8 @@ end
 
 # The TOML value of `v`, or `nothing` where TOML has no form for it: Bool, Int64, Float64, String as they are, integers
 # in Int64's range, Float32/Float16 as their shortest decimal (narrowed, the same number), a Symbol as its name, tuples
-# and vectors as arrays, dictionaries with text keys as tables, others as arrays of `[key, value]` pairs
+# and vectors as arrays, dictionaries with text keys as tables, others (also empty ones whose key type isn't text) as
+# arrays of `[key, value]` pairs
 function _native(v)
     v isa Union{Bool, Int64, Float64, String} && return v
     v isa Integer && return typemin(Int64) <= v <= typemax(Int64) ? Int64(v) : nothing
@@ -291,7 +292,9 @@ function _native(v)
         return any(isnothing, xs) ? nothing : xs
     end
     (v isa AbstractDict && !_is_toml_literal(v)) || return nothing
-    if all(k -> k isa Union{String, Symbol}, keys(v))
+    # (an empty dictionary whose keys can't be text, e.g. `tick_labels = Dict{Float64, String}()`: no pairs, `[]`)
+    if all(k -> k isa Union{String, Symbol}, keys(v)) && !(isempty(v) && !(Union{String, Symbol} <: keytype(v)) &&
+                                                           !(keytype(v) <: Union{String, Symbol}))
         d = Dict{String, Any}(String(k) => _native(x) for (k, x) in v)
         return (length(d) < length(v) || any(isnothing, values(d))) ? nothing : d
     end
@@ -369,6 +372,7 @@ function _from_toml(x, T::Type)
     elseif T <: Dict && isconcretetype(T)
         K, V = keytype(T), valtype(T)
         if x isa AbstractDict
+            isempty(x) && return T()   # (`{}` for an empty dictionary of any key type, as written by hand)
             K in (String, Symbol, Any) || bad()
             return T((K === Symbol ? Symbol(k) : String(k)) => _from_toml(e, V) for (k, e) in x)
         end
