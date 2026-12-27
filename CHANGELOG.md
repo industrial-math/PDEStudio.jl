@@ -4,6 +4,18 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Names that are math as a whole are drawn as math.** A name given with `set_label!` (a dimension, field, component
+  or method, e.g. `set_label!(:x, raw"$\xi$")`) or an External Series label whose whole text is enclosed in dollar
+  signs was drawn with its dollar signs in the default axis and colourbar labels and in the legend; only the `labels`
+  options were drawn as math. They follow the same rule now (`_math_label`). Texts composed of a name and more
+  (`$\rho$ (Euler)`, titles `name = value`) stay text, and so do texts with dollar signs inside (`cost in $`).
+- **The message for a font that isn't found says where it was searched.** `axis_general.font` with a name Makie
+  doesn't find now names the folders searched (the system's font folders and Makie's own fonts) and says that a font
+  other programs find through fontconfig (e.g. TeX Live's) can be elsewhere: give the path of its file (`fc-list`
+  prints it).
+
 ## 0.9.6 - 2026-12-26
 
 ### Added

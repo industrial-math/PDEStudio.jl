@@ -6669,6 +6669,58 @@ ingroup("rendering") && @testset "Publication layout: font, axis size in cm, mat
     end
     reset_plotter!()
 end
+ingroup("rendering") && @testset "Names that are math as a whole, font search places (B8, B7, headless)" begin
+    # B8: a name given with `set_label!` (dimension, component, method) or an External Series label that is math as a
+    # whole (`raw"$\xi$"`) was drawn with its dollar signs: only the `:labels` options went through `_math_label`. The
+    # default axis and colourbar labels and the legend entries follow the same rule now; composed texts stay text.
+    # B7: a font name that isn't found says where it was searched and to give the file path.
+    fresh_studio!()
+    M = PDEStudio.Makie
+    LaTeXString = M.LaTeXStrings.LaTeXString
+    ax() = first(PDEStudio._plot_axes())
+    legend() = only(c.content for c in PDEStudio._plot_layout().content if c.content isa M.Legend)
+    entries() = Dict(string(M.to_value(e.label)) => M.to_value(e.label) for (_, es) in legend().entrygroups[] for e in es)
+    set_label!(:x, raw"$\xi$")
+    set_label!(:Solution, raw"$\rho$")                # (the field name: y label, colourbar label)
+    set_label!(:explicit, raw"$\theta=1$")
+    set_label!(:implicit, raw"$\theta$ (implicit)")   # (composed: text)
+    set_label!(:crank_nicolson, "cost in \$")          # (a dollar sign inside a text: text)
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    studio_add_series!(raw"$u_{\mathrm{ref}}$", [0.0, 0.5, 1.0], [0.1, 0.2, 0.1])
+    studio_add_series!("table (paper)", [0.0, 0.5, 1.0], [0.2, 0.3, 0.2])
+    # 1. default axis labels: math
+    @test ax().xlabel[] isa LaTeXString && ax().xlabel[] == raw"$\xi$"
+    @test ax().ylabel[] isa LaTeXString && ax().ylabel[] == raw"$\rho$"
+    # 2. legend entries: whole math is math, composed texts and plain names stay text
+    e = entries()
+    @test e[raw"$\theta=1$"] isa LaTeXString && e[raw"$u_{\mathrm{ref}}$"] isa LaTeXString
+    @test !(e[raw"$\theta$ (implicit)"] isa LaTeXString) && !(e["cost in \$"] isa LaTeXString)
+    @test !(e["table (paper)"] isa LaTeXString)
+    # the options still win over the default labels; the state reports the text
+    studio_option!(:labels, :x_label, "position")
+    @test ax().xlabel[] == "position" && !(ax().xlabel[] isa LaTeXString)
+    @test only(studio_state().plots).ylabel == raw"$\rho$"
+    studio_option!(:labels, :x_label, "default")
+    # the export draws them too
+    png = first(studio_export(joinpath(mktempdir(), "labels"); formats = [:png]))
+    @test isfile(png) && ax().xlabel[] isa LaTeXString   # (the window's axis after the export)
+    studio_clear_series!()
+    # 3. the default colourbar label of a heatmap (the field name): math
+    launch_plotter(test_heat_2d(); style = :heatmap_flat)
+    studio_set!(:x_axis => :x, :y_axis => :y)
+    cb = only(c.content for c in PDEStudio._plot_layout().content if c.content isa M.Colorbar)
+    @test cb.label[] isa LaTeXString && cb.label[] == raw"$\rho$"
+    # 4. B7: a font name that isn't found names the places searched and says to give the file path
+    err = try studio_option!(:axis_general, :font, "No Such Font 4711"); nothing catch e; e end
+    @test err isa ArgumentError && occursin("is installed where Makie looks for fonts", err.msg)
+    @test occursin("Makie's own fonts", err.msg) && occursin("give the path of its file", err.msg) &&
+          occursin("fc-list", err.msg)
+    dirs = PDEStudio.Makie.FreeTypeAbstraction.valid_fontpaths
+    @test isempty(dirs) || occursin(first(dirs), err.msg)
+    @test manager.ui[:axis_general][:font] == "default"
+    reset_plotter!()
+end
+
 ingroup("rendering") && @testset "Open stored runs: run files as one configuration, computing off (headless)" begin
     fresh_studio!()
     if !PDEStudio._HAS_CONFIG_FROM_FILES

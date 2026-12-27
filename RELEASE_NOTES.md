@@ -6,6 +6,10 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed pictures: a name given with `set_label!` or an External Series label that is math as a whole (`$\xi$`) is
+  drawn as math in the default axis and colourbar labels and the legend, as the `labels` options are; composed texts
+  stay text.
+
 ## 0.9.6 - 2026-12-26
 
 - New: `render_figure("fig.figure.toml")` composes a page of exported panel CSVs (a small TOML manifest gives the

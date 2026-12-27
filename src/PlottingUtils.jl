@@ -1253,6 +1253,8 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
     regular, bold = _plot_fonts()
     
     is_detached, halign, valign = _parse_legend_position()
+    # (an entry that is math as a whole, a method or series named `raw"$\theta=1$"`, is math; composed texts stay text)
+    entry_labels = Any[_math_label(l) for l in labels]
 
     if halign==:none && valign==:none; return; end
     leg_pos = layout_dict[:Legend]
@@ -1262,11 +1264,11 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
             orientation = (valign == :top || valign == :bottom) ? :horizontal : :vertical
             tw = orientation == :vertical
             th = !tw 
-            Legend(plot_layout[leg_pos...], plotted_objects, labels, final_title;
+            Legend(plot_layout[leg_pos...], plotted_objects, entry_labels, final_title;
                 orientation=orientation, tellheight=th, tellwidth=tw, merge=true, unique=true,
                 titlesize=font_size, labelsize=font_size, titlefont=bold, labelfont=regular)
         else
-            Legend(plot_layout[leg_pos...], plotted_objects, labels, final_title;
+            Legend(plot_layout[leg_pos...], plotted_objects, entry_labels, final_title;
                 orientation=:vertical, tellheight=false, tellwidth=false,
                 halign=halign, valign=valign, merge=true, unique=true,
                 titlesize=font_size, labelsize=font_size, titlefont=bold, labelfont=regular, margin=(10, 10, 10, 10)
@@ -1306,7 +1308,7 @@ function create_or_update_colorbar!(plot_layout::GridLayout, plot_object, color_
     
     ui_lbl = manager.ui[:labels]
     ui_gen = manager.ui[:axis_general]
-    final_label = ui_lbl[:colorbar_label] == "default" ? default_label : _math_label(ui_lbl[:colorbar_label])
+    final_label = _math_label(ui_lbl[:colorbar_label] == "default" ? default_label : ui_lbl[:colorbar_label])
     regular, _ = _plot_fonts()
     
     try
@@ -1623,8 +1625,9 @@ function set_axis_styles!(ax::Axis, def_x::String, def_y::String, def_title::Str
     lbl = manager.ui[:labels]
     x_ui, y_ui = _axis_ui(:x_axis), _axis_ui(:y_axis)
 
-    ax.xlabel = lbl[:x_label] == "default" ? def_x : _math_label(lbl[:x_label])
-    ax.ylabel = lbl[:y_label] == "default" ? def_y : _math_label(lbl[:y_label])
+    # (a default label that is math as a whole, e.g. a name `set_label!(:x, raw"$\xi$")`, is math as the options are)
+    ax.xlabel = _math_label(lbl[:x_label] == "default" ? def_x : lbl[:x_label])
+    ax.ylabel = _math_label(lbl[:y_label] == "default" ? def_y : lbl[:y_label])
     ax.title  = lbl[:title]   == "default" ? def_title : _math_label(lbl[:title])
     _set_axis_fonts!(ax)
     # (a grid of subplots shows the axis labels once per row and column: they are the same in every subplot)
@@ -1729,9 +1732,9 @@ function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String
     lbl = manager.ui[:labels]
     x_ui, y_ui, z_ui = _axis_ui(:x_axis), _axis_ui(:y_axis), _axis_ui(:z_axis)
 
-    ax.xlabel = lbl[:x_label] == "default" ? def_x : _math_label(lbl[:x_label])
-    ax.ylabel = lbl[:y_label] == "default" ? def_y : _math_label(lbl[:y_label])
-    ax.zlabel = lbl[:z_label] == "default" ? def_z : _math_label(lbl[:z_label])
+    ax.xlabel = _math_label(lbl[:x_label] == "default" ? def_x : lbl[:x_label])
+    ax.ylabel = _math_label(lbl[:y_label] == "default" ? def_y : lbl[:y_label])
+    ax.zlabel = _math_label(lbl[:z_label] == "default" ? def_z : lbl[:z_label])
     ax.title  = lbl[:title]   == "default" ? def_title : _math_label(lbl[:title])
     _set_axis_fonts!(ax)
 
@@ -1764,7 +1767,8 @@ end
 # A label of the `labels` scope whose whole text is enclosed in dollar signs (`"$\delta$"`, at least one character
 # between them) is math: it is drawn as a `LaTeXString`, whether it was given as one (`L"\delta"`), typed into the text
 # box or read from a CSV file or look preset (which store the text). Any other text, also one with dollar signs inside
-# it ("cost in $"), is drawn as text.
+# it ("cost in $"), is drawn as text. The same rule holds for the default axis and colourbar labels and the legend
+# entries (names given with `set_label!`, External Series labels); a composed text ("$\rho$ (Euler)") stays text.
 function _math_label(s)
     (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
     return length(s) >= 3 && startswith(s, '$') && endswith(s, '$') ? Makie.LaTeXStrings.LaTeXString(String(s)) : s
@@ -1782,6 +1786,16 @@ function _find_font(name::AbstractString)
     want = _font_key(name)
     exact = want == _font_key(f.family_name) || want == _font_key(f.family_name * " " * f.style_name)
     return exact ? (f, nothing) : (nothing, f)
+end
+
+# Where `_find_font` searches, for messages: the top font folders of FreeTypeAbstraction (their subfolders are searched
+# too) and Makie's own fonts
+function _font_search_places()
+    FT = Makie.FreeTypeAbstraction
+    dirs = isdefined(FT, :valid_fontpaths) ? String[d for d in FT.valid_fontpaths if d isa AbstractString] : String[]
+    top = filter(d -> !any(o -> o != d && startswith(d, rstrip(o, '/') * "/"), dirs), dirs)
+    folders = isempty(top) ? "the system's font folders" : "the folders " * join(top, ", ") * " with their subfolders"
+    return folders * " and Makie's own fonts"
 end
 
 const _FONT_CACHE = Dict{String, Any}()
@@ -1818,8 +1832,10 @@ function _resolve_font(name::AbstractString)
             regular, near = _find_font(key)
             if isnothing(regular)
                 hint = isnothing(near) ? "" : " (the closest installed font is \"$(near.family_name) $(near.style_name)\")"
-                return "font: no font named $(repr(key)) is installed on this machine$hint; give the exact name of an " *
-                       "installed font, the path of a font file, or \"default\""
+                return "font: no font named $(repr(key)) is installed where Makie looks for fonts ($(_font_search_places()))" *
+                       "$hint. A font that other programs find (through fontconfig, e.g. TeX Live's fonts) can be " *
+                       "elsewhere: give the path of its file (`fc-list` prints the paths of the fonts it knows), the " *
+                       "exact name of a font in those places, or \"default\""
             end
             bold, _ = _find_font(key * " Bold")
             (isnothing(bold) || bold.family_name != regular.family_name) && (bold = regular)
