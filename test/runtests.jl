@@ -7732,6 +7732,55 @@ ingroup("rendering") && @testset "Handover fixes A: tick labels, 3D ticks, aspec
         @test ax().ytickformat[]([0.5]) == ["1.0 - 5.0e-01"]
     end
 
+    @testset "equal aspect: export sizes and figure reports are the drawn plot areas, not the row's cell" begin
+        fresh_studio!()
+        figs = mktempdir(); set_figure_path!(figs)
+        cm(u) = u * 2.54 / 96
+        @eval Main hfa_aspect(p) = (x = collect(range(0.0, 2.0, length = 11)); y = collect(range(0.0, p[:h], length = 4));
+                                    create_sim_data((x, y), [a + b for a in x, b in y], p))
+        cc = SimulationConfig(create_param_dict(:sim_func_name => :hfa_aspect),
+                              create_method_dict(:a => create_param_dict(:h => 1.0), :b => create_param_dict(:h => 3.0)),
+                              [:a, :b])
+        launch_plotter(cc; style = :heatmap)
+        studio_set!(:compare_target => :methods, :compare_columns => 2, :compare_link => :decoupled)
+        studio_option!(:axis_general, :aspect, :equal)
+        out = studio_export("aspect_pair"; formats = [:png], axis_size = (6.0, 4.0, :cm))
+        (w1, h1), (w2, h2) = manager.last_export_axes
+        # (the short first plot is 6 × 3 cm beside a 6 × 9 cm one: before, both reported the row's 6 × 9 cm)
+        @test abs(cm(w1) - 6.0) < 0.02 && abs(cm(h1) - 3.0) < 0.02
+        @test abs(cm(w2) - 6.0) < 0.02 && abs(cm(h2) - 9.0) < 0.02
+        @test occursin("axis 6.00 × 3.00 cm", studio_state().status.text)
+        cp(only(filter(endswith(".png"), out)), joinpath(png_dir, "aspect-pair.png"); force = true)
+        # the rectangle is the one Makie draws (its scene, rounded to whole units)
+        axes = P._plot_axes()
+        @test all(a -> (r = P._drawn_plot_rect(a); v = a.scene.viewport[];
+                        all(abs.(r.widths .- v.widths) .<= 1.01) && all(abs.(r.origin .- v.origin) .<= 1.01)), axes)
+        # without an aspect: the layout cell, as before
+        studio_option!(:axis_general, :aspect, :auto)
+        @test all(a -> P._drawn_plot_rect(a) == a.layoutobservables.computedbbox[], P._plot_axes())
+        # a figure page reports the drawn plot area of its first axis: here the short one
+        studio_option!(:axis_general, :aspect, :equal)
+        paper = mktempdir()
+        studio_export(joinpath(paper, "pair"); formats = [:png], axis_size = (6.0, :cm))
+        reset_plotter!(); reset_manager!()
+        file = joinpath(paper, "pair.figure.toml")
+        write(file, """
+        [figure]
+        version = 1
+        width = 16
+        [[panel]]
+        id = "a"
+        csv = "pair.csv"
+        row = 1
+        col = 1
+        """)
+        files = render_figure(file; formats = [:png])
+        report = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+        e = only(report["panel"])
+        @test e["aspect"] == "equal" && isapprox(e["first_axis_box"][4] / e["first_axis_box"][3], 0.5; rtol = 1e-2)
+        reset_plotter!()
+    end
+
     reset_plotter!(); reset_manager!()
 end
 ingroup("figures-1") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin

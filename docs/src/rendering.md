@@ -178,7 +178,9 @@ button **›** of the row steps through `:auto` and `:equal`, or type one; from 
   `axis_size = (8, 6, :cm)` is exported 8 cm × 4 cm, and `render_figure` lays such a panel out at its true height
   before the page is scaled (the report gives the panel `aspect = "equal"`; its `first_axis_box` has the ratio of
   its `first_axis_limits`). Manual limits (`lims`) set the ratio as well. In a comparison grid whose subplots have
-  other limits each keeps the width and its own ratio, the row taking the tallest.
+  other limits each keeps the width and its own ratio, the row taking the tallest; the sizes the export reports (the
+  status line, `manager.last_export_axes`) and the report's `first_axis_box` are each plot area as drawn, not the
+  row's cell.
 * **The window fits the plot area into its cell**, so the picture is the same up to its scale; the colourbar keeps
   the cell's height there.
 * **Where it applies.** Only 2D plots with linear axes (heatmaps, contours, 2D particles and lines): 1D plots (x

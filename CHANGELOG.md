@@ -66,6 +66,9 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   `0.31622777`); the inset keeps the log labels of the main axis.
 - **Tick values are checked as the axis draws them**: a finite number beyond Float64 (`big"1e500"`) is refused like
   `Inf` instead of drawing a tick at infinity.
+- **Equal-aspect export sizes**: with `axis_general.aspect = :equal` in a comparison grid, `last_export_axes`, the
+  axis size in the status line and the render report's `first_axis_box` gave the size of the row's cell (as high as
+  the tallest plot) for every plot; they give the plot area as drawn now. Plots without an aspect are as before.
 
 ## 0.9.7 - 2026-12-27
 

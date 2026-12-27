@@ -2993,9 +2993,23 @@ end
 
 _plot_axes_of(layout::GridLayout) = Any[c.content for c in layout.content if c.content isa Union{Axis, Axis3}]
 
-# The plot areas of the axes as drawn (width, height in units)
-_drawn_axis_sizes(axes) = [(Float64(a.layoutobservables.computedbbox[].widths[1]),
-                            Float64(a.layoutobservables.computedbbox[].widths[2])) for a in axes]
+# The plot areas of the axes as drawn (width, height in units, `_drawn_plot_rect`)
+_drawn_axis_sizes(axes) = [(r = _drawn_plot_rect(a); (Float64(r.widths[1]), Float64(r.widths[2]))) for a in axes]
+
+# The plot area of an axis as drawn, in units of its figure from the bottom left: its layout cell, or for a 2D axis
+# with a fixed aspect (`axis_general.aspect = :equal`) the part of the cell it fills, centred in it as Makie places
+# its scene (not rounded to whole units like the scene's viewport). In a grid of subplots an equal-aspect axis can be
+# smaller than its cell: a row is as high as its tallest plot
+function _drawn_plot_rect(ax)
+    box = ax.layoutobservables.computedbbox[]
+    (ax isa Axis && !isnothing(ax.aspect[])) || return box
+    a, lims = ax.aspect[], ax.finallimits[]
+    r = a isa DataAspect ? abs(lims.widths[1] / lims.widths[2]) : a isa Makie.AxisAspect ? Float64(a.aspect) : Float64(a)
+    w, h = Float64.(box.widths)
+    (isfinite(r) && r > 0 && w > 0 && h > 0) || return box
+    mw, mh = w / h >= r ? (h * r, h) : (w, w / r)
+    return Makie.Rect2d(box.origin[1] + (w - mw) / 2, box.origin[2] + (h - mh) / 2, mw, mh)
+end
 
 """
     _draw_static_panel!(fig::Figure, layout::GridLayout, plot_layout::GridLayout) -> (listeners, axes)
