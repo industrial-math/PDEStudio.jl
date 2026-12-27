@@ -279,9 +279,13 @@ function _panel_store(bad!, name, dir, given)
     if !(given isa AbstractString) || isempty(strip(given))
         bad!("$name: save_path = $(_short(repr(given), 80)) must be a non-empty text (the folder of a store, holding " *
              "`data/` with the run files, relative to the manifest's folder)")
+    elseif occursin('\0', given)
+        bad!("$name: save_path = $(_short(repr(given), 80)) contains a NUL character (no path can)")
     elseif isabspath(given)
         bad!("$name: save_path = $(repr(given)) must be relative to the manifest's folder (so the tree can move with " *
              "its stores), e.g. \"../runs\"")
+    elseif !isnothing(_store_path_ambiguity(dir, given))
+        bad!("$name: save_path = $(repr(given)) " * _store_path_ambiguity(dir, given))
     else
         store = normpath(joinpath(dir, given))
         isdir(joinpath(store, "data")) && return dirname(joinpath(store, "data")), String(given)
@@ -290,6 +294,26 @@ function _panel_store(bad!, name, dir, given)
              " (give the folder the studio's save path pointed to when the panel's runs were made)")
     end
     return "", ""
+end
+
+# Why the folder `given` (relative to `dir`) is ambiguous, or `nothing`: rendering and verification resolve a panel's
+# `save_path` lexically (`normpath`: `a/../b` is `b`), the file system follows a link first (`sym/../b` is `b` beside
+# the link's target). A path with `..` whose two readings are different folders (or only one of them exists) is
+# refused, so the same rule holds everywhere; ordinary links and `../` up from the manifest's folder are fine.
+function _store_path_ambiguity(dir::AbstractString, given::AbstractString)
+    ".." in splitpath(given) || return nothing
+    literal, lexical = joinpath(dir, given), normpath(joinpath(dir, given))
+    real(f) = try
+        ispath(f) ? realpath(f) : nothing
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    rl, rn = real(literal), real(lexical)
+    rl == rn && return nothing
+    return "is ambiguous: `..` after a link leads to $(something(rl, "no folder")) on the file system, but to " *
+           "$lexical when read as a path (a link in it points elsewhere); give the path without going up through " *
+           "the link (e.g. relative to the manifest's folder directly)"
 end
 
 # A position in the page grid and its span (`key`, `spankey` of the table `e`), both whole numbers ≥ 1 that end at row

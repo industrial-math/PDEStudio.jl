@@ -99,7 +99,10 @@ A manifest is checked before anything is drawn, and refused (an `ArgumentError` 
   counts like a panel; one at an edge adds its own row or column),
 - absolute CSV paths (relative paths keep the folder movable; `../` is fine), missing CSV files, and CSV files that hold
   no configuration (a look only: the studio's *Load* accepts these, but a panel names its own configuration),
-- a panel `save_path` that is empty, not a text, absolute, missing, or no store (a folder without `data/`),
+- a panel `save_path` that is empty, not a text, holds a NUL character, is absolute, missing, or no store (a folder
+  without `data/`), or goes up (`..`) through a link to another folder than the path says (`sym/../runs` with `sym` a
+  link: the file system would read `runs` beside the link's target, the path names `runs` beside `sym`; give the
+  path without going up through the link),
 - a file name without the suffix `.figure.toml`,
 - the problems of `[[guide]]` tables listed under *Shared legends and colourbars*.
 
@@ -405,6 +408,13 @@ checked against it.
   without outputs, or panels other than those of the manifest it fingerprints (checked first, before any other file
   the report names is read). A CSV path written with `..` in the manifest (`../paper/heat.csv` beside it) is resolved
   against the folder the report recorded. Reports of version 2 (without output digests) are still verified.
+  In version 4 reports each panel's `store` must be recorded and be the folder its `save_path_in_manifest` names from
+  the recorded manifest folder (or the render's store for a panel without one), a panel lists each run file once, and
+  the manifest's `save_path` of every panel must be the report's `save_path_in_manifest` (both present or both
+  absent, the same folder): a report whose stores were redirected doesn't describe the manifest. The run files of a
+  panel's own store are looked up where its `save_path` leads from the manifest's folder now, as a render would read
+  them: a recorded path that now leads elsewhere (a tree moved away from a store named as `../old/runs`) is drift
+  ("not the file the panels read now"), also when the files there are unchanged.
 - **`render_figure(path; verify = report)`** (or `verify = true` for `<out>.render.toml`) runs that check first and
   fails before drawing on any drift; after drawing it checks once more against the same report (read once), and the
   input files the render used must be exactly those the report lists (a run file the report lists that the panels no

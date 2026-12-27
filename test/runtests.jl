@@ -10703,6 +10703,122 @@ ingroup("figures-2") && @testset "Figure handover fixes B: store binding, read-o
             @test !P._conversion_cache_on()
         end
     end
+
+    @testset "3, 4: v4 verification follows the manifest's stores; reports must agree with them" begin
+        set_save_path!(caller)
+        TOML = P.TOML
+        # 3. a moved tree whose panel store is named with a redundant `../old/` (unchanged report): the recorded path
+        #    reads runs/… beside the moved manifest, a render reads ../old/runs: the binding changed, verification fails
+        tree = joinpath(root, "t3"); old = joinpath(tree, "old"); mkpath(old)
+        cp(joinpath(paper, "px.csv"), joinpath(old, "px.csv")); cp(storeA, joinpath(old, "runs"))
+        write(joinpath(old, "move.figure.toml"), "[figure]\nversion = 1\nunit = \"pt\"\nwidth = 300\n\n[[panel]]\nid = \"a\"\n" *
+                                                  "csv = \"px.csv\"\nrow = 1\ncol = 1\nsave_path = \"../old/runs\"\n")
+        r3 = report(render_figure(joinpath(old, "move.figure.toml"); formats = [:png], digests = true))
+        @test only(filter(e -> e["role"] == "run", r3["digests"]["file"]))["path"] == joinpath("runs", "data", run)
+        new = joinpath(tree, "new"); cp(old, new)
+        m3 = joinpath(new, "move.figure.toml")
+        v = verify_figure(m3)
+        @test !v.ok && only(v.drift).role == "run" && occursin("now leads to $(joinpath(old, "runs", "data", run))", only(v.drift).observed)
+        mv(joinpath(old, "runs"), joinpath(tree, "runs.away"))
+        @test !verify_figure(m3).ok
+        res = render_figures([m3]; formats = [:png], digests = true, only_stale = true, io = devnull)
+        @test only(res.rows).status === :failed && occursin("no such folder", only(res.rows).error)
+        mv(joinpath(tree, "runs.away"), joinpath(old, "runs"))
+        @test verify_figure(joinpath(old, "move.figure.toml")).ok   # (the original tree still verifies)
+        # (the ordinary moved tree, the store inside it named without `..`: verified by content, with a note)
+        write(joinpath(old, "plain.figure.toml"), replace(read(joinpath(old, "move.figure.toml"), String), "../old/runs" => "runs"))
+        render_figure(joinpath(old, "plain.figure.toml"); formats = [:png], digests = true)
+        new2 = joinpath(tree, "new2"); cp(old, new2)
+        v = verify_figure(joinpath(new2, "plain.figure.toml"))
+        @test v.ok && any(occursin("now it is in", n) for n in v.notes)
+
+        # 4. the report's stores are checked against the manifest's: a report redirected to a copy of the store
+        m = manifest("one", [("a", "px.csv", 1, 1, "runsA")])
+        render_figure(m; formats = [:png], digests = true)
+        rfile = joinpath(paper, "one.render.toml")
+        good = TOML.parsefile(rfile)
+        edited(f) = (r = deepcopy(good); f(r); out = joinpath(mktempdir(), "one.render.toml"); open(io -> TOML.print(io, r), out, "w"); out)
+        cp(storeA, joinpath(paper, "copyA"))
+        red = edited() do r
+            p = only(r["panel"]); p["save_path_in_manifest"] = "copyA"; p["store"] = joinpath(paper, "copyA")
+            for e in r["digests"]["file"]; e["path"] = replace(e["path"], "runsA" => "copyA"); end
+        end
+        @test_throws "are not those of the manifest it fingerprints" verify_figure(m; report = red)
+        mv(storeA, storeA * ".away")
+        @test_throws "are not those of the manifest" verify_figure(m; report = red)
+        mv(storeA * ".away", storeA)
+        # an omitted override (the panel then reads the render's store, not the one recorded), a missing store, a run
+        # file listed twice
+        om = edited(r -> delete!(only(r["panel"]), "save_path_in_manifest"))
+        @test_throws "is not the render's store" verify_figure(m; report = om)
+        nostore = edited(r -> delete!(only(r["panel"]), "store"))
+        @test_throws "has no absolute `store`" verify_figure(m; report = nostore)
+        twice = edited(r -> (p = only(r["panel"]); push!(p["run_files"], copy(first(p["run_files"])))))
+        @test_throws "lists a run file twice" verify_figure(m; report = twice)
+        wrongstore = edited(r -> (only(r["panel"])["store"] = joinpath(paper, "copyA")))
+        @test_throws "its save_path_in_manifest from the manifest's folder" verify_figure(m; report = wrongstore)
+        # a panel reading the render's store, given an override in its report (made consistent within the report)
+        m0 = manifest("fallback", [("a", "px.csv", 1, 1, nothing)])
+        r0 = report(render_figure(m0; save_path = storeA, formats = [:png], digests = true))
+        @test r0["render"]["report_version"] == 3
+        fb = deepcopy(r0)
+        fb["render"]["report_version"] = 4
+        only(fb["panel"])["save_path_in_manifest"] = "runsA"
+        for e in fb["digests"]["file"]
+            e["role"] == "run" && (e["base"] = "manifest"; e["path"] = joinpath("runsA", "data", e["path"]))
+        end
+        fbf = joinpath(mktempdir(), "fallback.render.toml"); open(io -> TOML.print(io, fb), fbf, "w")
+        @test_throws "are not those of the manifest it fingerprints" verify_figure(m0; report = fbf, save_path = storeA)
+        # version 3 reports keep their own schema: no store needed
+        v3 = deepcopy(r0); delete!(only(v3["panel"]), "store")
+        v3f = joinpath(mktempdir(), "v3.render.toml"); open(io -> TOML.print(io, v3), v3f, "w")
+        @test verify_figure(m0; report = v3f, save_path = storeA).ok
+        @test verify_figure(m; report = rfile).ok
+    end
+
+    @testset "6, 8, 11: only the stores used are read; ambiguous and malformed store paths" begin
+        set_save_path!(caller)
+        # 6. every panel has its own store: an unreadable render store isn't read, also with digests
+        unused = mktempdir(); chmod(mkdir(joinpath(unused, "data")), 0o000)
+        m = manifest("unused", [("a", "px.csv", 1, 1, "runsA"), ("b", "px.csv", 1, 2, "runsA")])
+        try
+            for dig in (false, true)
+                @test isfile(first(render_figure(m; save_path = unused, formats = [:png], digests = dig)))
+            end
+        finally
+            chmod(joinpath(unused, "data"), 0o755)
+        end
+        # 8. `sym/../runsA` with sym -> runsB/data: the file system reads runsB/runsA, the path says runsA: refused when
+        #    the manifest is read; an ordinary link is fine, and so is `../`
+        cp(storeA, joinpath(storeB, "runsA")); write(joinpath(storeB, "runsA", "data", run), read(fileB))
+        symlink(joinpath(storeB, "data"), joinpath(paper, "sym"))
+        symlink(storeA, joinpath(paper, "link"))
+        amb = manifest("amb", [("a", "px.csv", 1, 1, "sym/../runsA")])
+        err = errtext(() -> render_figure(amb; formats = [:png]))
+        @test occursin("invalid figure manifest", err) && occursin("save_path = \"sym/../runsA\" is ambiguous", err) &&
+              occursin(joinpath(storeB, "runsA"), err)
+        @test !isfile(joinpath(paper, "amb.png"))
+        okm = manifest("linked", [("a", "px.csv", 1, 1, "link"), ("b", "px.csv", 1, 2, "../paper/runsA")])
+        rep = report(render_figure(okm; formats = [:png], digests = true))
+        @test all(e -> e["sha256"] == sha(fileA), filter(e -> e["role"] == "run", rep["digests"]["file"]))
+        @test verify_figure(okm).ok
+        # (and verification uses the same rule: a report whose manifest names the ambiguous path, made consistent)
+        r1 = P.TOML.parsefile(joinpath(paper, "one.render.toml"))
+        write(amb, replace(read(joinpath(paper, "one.figure.toml"), String), "\"runsA\"" => "\"sym/../runsA\""))
+        only(r1["panel"])["save_path_in_manifest"] = "sym/../runsA"
+        me = only(filter(e -> e["role"] == "manifest", r1["digests"]["file"]))
+        me["path"] = "amb.figure.toml"; me["sha256"] = sha(amb); me["bytes"] = filesize(amb)
+        ra = joinpath(mktempdir(), "amb.render.toml"); open(io -> P.TOML.print(io, r1), ra, "w")
+        v = verify_figure(amb; report = ra)
+        @test !v.ok && occursin("is ambiguous", only(v.drift).observed)
+        # 11. a NUL in a panel's save_path: one manifest error with the other problems, no raw C-string error
+        bad = manifest("nul", [("a", "px.csv", 1, 1, "runsA"), ("b", "missing.csv", 1, 2, nothing)])
+        write(bad, replace(read(bad, String), "\"runsA\"" => "\"runsA\\u0000\""))
+        @test P.TOML.parsefile(bad)["panel"][1]["save_path"] == "runsA\0"
+        err = errtext(() -> render_figure(bad; formats = [:png]))
+        @test occursin("invalid figure manifest", err) && occursin("contains a NUL character", err) &&
+              occursin("panel \"b\"", err) && !occursin("embedded NUL", err)
+    end
 end
 
 ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin

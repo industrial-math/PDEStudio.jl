@@ -40,7 +40,12 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   with `digests = true` the run files of such a panel are fingerprinted relative to the manifest's folder (`base =
   "manifest"`), so `verify_figure` finds them in a moved tree. Such reports have `report_version = 4` (older PDEStudio
   versions refuse them as newer); reports of figures without the key are unchanged (version 3). `render_figure`'s
-  `save_path` needn't be a store when every panel has its own.
+  `save_path` needn't be a store when every panel has its own. Verification looks up such a panel's run files where
+  its `save_path` leads from the manifest's folder now (a recorded path that now leads elsewhere is drift), and a
+  version 4 report must agree with the manifest's stores: each panel's `store` recorded, a `save_path` of the manifest
+  only where the report has `save_path_in_manifest` (the same folder), each run file once. A `save_path` holding a NUL
+  character, or one going up (`..`) through a link to another folder than the path says, is refused with the
+  manifest's other problems.
 
 ### Changed
 
