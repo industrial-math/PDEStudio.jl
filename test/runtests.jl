@@ -10819,6 +10819,89 @@ ingroup("figures-2") && @testset "Figure handover fixes B: store binding, read-o
         @test occursin("invalid figure manifest", err) && occursin("contains a NUL character", err) &&
               occursin("panel \"b\"", err) && !occursin("embedded NUL", err)
     end
+
+    @testset "5, 9: invisible clouds and a particle style the data doesn't offer are refused" begin
+        set_save_path!(storeA)
+        launch_plotter(t73_cfg(); style = :particles_2d)
+        studio_option!(:plot_style, :marker_size, 0.0); studio_export(joinpath(paper, "zero"); formats = [:png])
+        studio_option!(:plot_style, :marker_size, 8.0)
+        studio_option!(:plot_style, :color_map, [:transparent, :transparent]); studio_export(joinpath(paper, "trans"); formats = [:png])
+        # (a mixed cloud: the lowest values transparent, the others drawn)
+        studio_option!(:plot_style, :color_map, [:transparent, :red]); studio_export(joinpath(paper, "half"); formats = [:png])
+        reset_plotter!(); reset_manager!(); set_compute!(true)
+        set_save_path!(caller)
+        for name in ("zero", "trans")
+            err = errtext(() -> render_figure(manifest(name * "fig", [("a", "$name.csv", 1, 1, "runsA")]); formats = [:png]))
+            @test occursin("panel \"a\"", err) && occursin("nothing is plotted", err)
+            @test !isfile(joinpath(paper, "$(name)fig.png"))
+        end
+        @test isfile(first(render_figure(manifest("half", [("a", "half.csv", 1, 1, "runsA")]); formats = [:png])))
+        # 9. the 2D cloud's CSV edited to ask for a 3D particle style: the studio falls back to :particles_2d, a panel
+        #    fails; the CSV as exported draws
+        text = read(joinpath(paper, "px.csv"), String)
+        @test occursin("plot_style,:particles_2d", text)
+        write(joinpath(paper, "wrong.csv"), replace(text, "plot_style,:particles_2d" => "plot_style,:particles_3d"))
+        err = errtext(() -> render_figure(manifest("wrong", [("a", "wrong.csv", 1, 1, "runsA")]); formats = [:png]))
+        @test occursin("asks for the plot style :particles_3d", err) && occursin("would draw :particles_2d", err) &&
+              occursin("supported plot styles", err)
+        @test !isfile(joinpath(paper, "wrong.png"))
+        # (a CSV without the row: drawn as before, with the style the data gives)
+        write(joinpath(paper, "nostyle.csv"), join(filter(l -> !occursin("plot_style,", l), split(text, '\n')), '\n'))
+        @test isfile(first(render_figure(manifest("nostyle", [("a", "nostyle.csv", 1, 1, "runsA")]); formats = [:png])))
+    end
+
+    @testset "7: facing tick labels of panels after a collapsed guide are refused with a colgap hint" begin
+        set_save_path!(storeA)
+        launch_plotter(t73_cfg(); style = :particles_2d)
+        studio_option!(:axis_general, :aspect, :equal)
+        studio_option!(:x_axis_nd, :ticks, [0.0, 0.5, 1.0])
+        studio_option!(:x_axis_nd, :tick_labels, Dict(1.0 => "END OF INTERVAL"))
+        studio_export(joinpath(paper, "ticks"); formats = [:png])
+        reset_plotter!(); reset_manager!(); set_compute!(true)
+        set_save_path!(caller)
+        guide(collapse) = "\n[[guide]]\nid = \"bar\"\nkind = \"colorbar\"\nmembers = [\"a\", \"b\"]\nedge = \"right\"\ncollapse = $collapse\n"
+        panels = [("a", "ticks.csv", 1, 1, "runsA"), ("b", "ticks.csv", 1, 2, "runsA")]
+        m = manifest("ends", panels; guides = guide(true))
+        err = errtext(() -> render_figure(m; formats = [:png]))
+        @test occursin("texts of panels \"a\" and \"b\" overlap", err) && occursin("collapsed guide", err)
+        @test !isfile(joinpath(paper, "ends.png"))
+        hint = parse(Float64, match(r"colgap = ([0-9.e+-]+)", err).captures[1])
+        @test hint > 0
+        # the hint's gap, and keeping the guide's space, both separate the labels: no tick label of a meets one of b
+        # (each label's box on the page, taken here from the axes' tick label plots)
+        tickboxes(ax) = [(o = Makie.origin(bb); w = Makie.widths(bb); (o[1], o[2], o[1] + w[1], o[2] + w[2]))
+                         for el in (ax.xaxis.elements[:ticklabels], ax.yaxis.elements[:ticklabels])
+                         for bb in Makie.string_boundingboxes(el)]
+        meets(a, b) = min(a[3], b[3]) > max(a[1], b[1]) && min(a[4], b[4]) > max(a[2], b[2])
+        gaps = Float64[]
+        P._FIGURE_PAGE_HOOK[] = fig -> begin
+            axs = [b for b in P._layout_blocks(fig.layout) if b isa Axis]
+            ta, tb = tickboxes(axs[1]), tickboxes(axs[2])
+            push!(gaps, any(a -> any(b -> meets(a, b), tb), ta) ? -1.0 :
+                        minimum(b[1] for b in tb) < maximum(a[3] for a in ta) ? 0.5 : 1.0)
+        end
+        for (extra, g) in (("colgap = $hint", guide(true)), ("", guide(false)))
+            mm = manifest("ends", panels; extra = extra, guides = g)
+            @test isfile(first(render_figure(mm; formats = [:png])))
+            cp(joinpath(paper, "ends.png"), joinpath(paper, isempty(extra) ? "ends_kept.png" : "ends_gap.png"); force = true)
+        end
+        P._FIGURE_PAGE_HOOK[] = nothing
+        @test length(gaps) == 2 && all(>(0), gaps)
+        P._FIGURE_PAGE_HOOK[] = nothing
+    end
+
+    @testset "font identity: same family and style, other bytes, compare unequal" begin
+        FT = P.Makie.FreeTypeAbstraction
+        dir = mktempdir()
+        fa, fcopy, fz = joinpath(dir, "a.ttf"), joinpath(dir, "copy.ttf"), joinpath(dir, "z.ttf")
+        cp(P.Makie.assetpath("fonts", "DejaVuSans.ttf"), fa); cp(fa, fcopy)
+        write(fz, [read(fa); 0x00])                        # (one byte more: the same font to FreeType)
+        id(f) = P._guide_value(:labelfont, FT.FTFont(f))
+        @test FT.FTFont(fa).family_name == FT.FTFont(fz).family_name && FT.FTFont(fa).style_name == FT.FTFont(fz).style_name
+        @test P._same_value(id(fa), id(fcopy))
+        @test !P._same_value(id(fa), id(fz))
+    end
+    fresh_studio!()
 end
 
 ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin

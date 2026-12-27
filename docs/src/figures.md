@@ -151,7 +151,12 @@ The error lists the first 20 problems and counts the rest.
   (e.g. a transform whose values are all NaN, a missing axis choice, a comparison subplot that can't be drawn) fails
   the panel with the studio's reason; only the studio's data plots and External Series count, not reference slopes or
   other lines of the look, and so does an error logged while the panel is drawn (a legend or colourbar
-  that can't be built).
+  that can't be built). A particle cloud counts only with a marker that can be seen: a finite position, a marker size
+  above 0 and a colour that isn't transparent (also through the colour map: a map of transparent colours shows
+  nothing). A cloud whose markers have size 0, or whose colours are all transparent, is a plot with only axes.
+- **The plot style the CSV names.** The studio falls back to the first style the data offers when a CSV asks for
+  another (e.g. `:particles_3d` for 2D particles); a panel fails instead, naming both styles. A CSV without the
+  `plot_style` row is drawn with the style the data gives, as before.
 - **Each panel starts from your settings.** The window's mode, dimensions and number of parameter sliders, PDEStudio-
   Core's target module, statistic registry and conversion cache, the error field, computing and the blueprints
   confirmed in this session are taken when `render_figure` starts; every panel starts from them, and whatever its CSV
@@ -278,7 +283,10 @@ collapse = true         # optional: give the space of the members' hidden colour
   the page scale grows). The drawn copy at an edge keeps the gap the members' guides had to their plot areas (so a
   colourbar doesn't touch the plots, also with `colgap = 0`). A legend inside the plot area took no space, so collapsing it changes nothing. Without the
   key (or with `false`) the space is kept, as described above. If only some panels of a row are members, their plot
-  areas may no longer line up with those of the others.
+  areas may no longer line up with those of the others. Panels that come closer may bring facing texts together (a
+  long last x tick label reaching under the next panel's first one): texts of two panels that overlap on the page fail
+  the render (with any guides, not only collapsed ones), with a `colgap` (or `rowgap`) that separates them in the
+  repair hint.
 
 **When guides agree.** The checks read the guides as the panels drew them, not the options in the CSVs:
 

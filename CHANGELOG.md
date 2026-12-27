@@ -32,7 +32,9 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   particles show no value (no particle, or every value missing) fails like a plot with only axes. The render report
   records per panel `rasterize` (the export's resolution factor of rasterised plots in the PDF and SVG, 0 for vectors)
   and, when it is on, `raster_dpi`, the resolution of those images on the page (additive keys). 3D clouds and the
-  other styles are still refused.
+  other styles are still refused. A cloud whose markers have size 0 or whose colours are all transparent (also
+  through the colour map) fails the same way, and a panel whose CSV asks for a particle style the data doesn't offer
+  (`:particles_3d` for 2D particles) fails instead of falling back to another style.
 - **A store per figure panel.** `[[panel]] save_path = "…"` in a figure manifest takes that panel's runs from its own
   store instead of `render_figure`'s `save_path`, relative to the manifest's folder like `csv` (absolute paths, a
   missing folder and a folder without `data/` are refused when the manifest is read). A figure can so combine runs of
@@ -66,6 +68,10 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   after drawing use them. A blueprint that called `set_compute!(true)` or `enable_cache!(true)` let the render compute
   missing runs or append conversions to run files; both stay off now for the whole load (a dry run, no conversion
   cached), and the caller's settings come back afterwards as before.
+- **Figure pages refuse panels whose texts overlap.** Panels brought closer (a colourbar collapsed with `collapse =
+  true`, a small `colgap`) could draw a long tick label of one panel over the first tick label of the next; the page
+  passed because both lay inside it. Horizontal texts (tick labels, titles) of two panels that overlap now fail the
+  render with a `colgap` or `rowgap` that separates them.
 - **A digested figure reads only the stores its panels use.** `render_figure(...; digests = true)` took the time
   stamps of every run file of its `save_path` even when every panel has a store of its own, so an unreadable unused
   store failed the render; it now reads each store the panels use once. A run file listed under two bases (a panel's

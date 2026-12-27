@@ -1082,12 +1082,75 @@ function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
                    join(["$(side[i]) +$(pt[i]) pt" for i in 1:4 if edge[i] > 0], ", ") *
                    " (the page keeps its width, the panels are scaled to fit)")
     end
+    clash = _panel_text_clash(drawn)   # (texts of two panels on each other: e.g. facing end tick labels after a guide
+    if !isnothing(clash)               # collapsed and gave its space back)
+        i, j, ox, oy = clash
+        a, b = spec.panels[i], spec.panels[j]
+        side = (a.col + a.colspan - 1 < b.col || b.col + b.colspan - 1 < a.col) ? :col : :row
+        gap = side === :col ? spec.colgap : spec.rowgap
+        need = (side === :col ? ox : oy) * s / _LENGTH_UNITS[spec.unit]   # (the overlap in the manifest's unit)
+        hint = ceil(gap + 1.25 * need; sigdigits = 2)   # (a little more than the overlap: the page scale changes too)
+        collapsed = any(g -> g.collapse && (a.id in g.members || b.id in g.members), spec.guides)
+        error("figure $name: texts of panels \"$(a.id)\" and \"$(b.id)\" overlap on the page (e.g. their facing tick " *
+              "labels" * (collapsed ? ", after a collapsed guide gave its space back" : "") * "); nothing was " *
+              "written\n  repair: raise `$(side)gap` in the manifest's [figure] (e.g. $(side)gap = $hint, in " *
+              "$(spec.unit))" * (collapsed ? ", keep the guide's space (`collapse = false`)" : "") * ", or shorten " *
+              "the facing tick labels in the studio")
+    end
     over = _text_overhang(fig)   # (the final layout: text still over the edge, after the last step, fails)
     any(>(_EDGE_SLACK), over) &&
         error("figure $name: text of the page reaches over its edge by $(round(maximum(over); digits = 1)) units " *
               "even after widening the margin; nothing was written\n  repair: set `margin` in the manifest's " *
               "[figure] (e.g. margin = 0.2 cm), or shorten the outermost tick labels or titles in the studio")
     return s, W, ops
+end
+
+# The first two panels (indices in the manifest's order) whose horizontal texts (each tick label, title or label on
+# its own; rotated texts aren't compared) overlap by more than half a unit both ways, with the largest shift across
+# and along that separates their overlapping texts, in units; or `nothing`
+function _panel_text_clash(drawn)
+    boxes = [_string_boxes(_layout_blocks(target)) for (_, _, target) in drawn]
+    for i in eachindex(boxes), j in (i + 1):lastindex(boxes)
+        ox = oy = 0.0
+        for a in boxes[i], b in boxes[j]
+            x, y = min(a[3], b[3]) - max(a[1], b[1]), min(a[4], b[4]) - max(a[2], b[2])
+            # (the shift that separates the two boxes, the smaller of the two directions: a long label reaching over
+            # a short one needs more than the width they share)
+            x > 0.5 && y > 0.5 && (ox = max(ox, min(a[3] - b[1], b[3] - a[1])); oy = max(oy, min(a[4] - b[2], b[4] - a[2])))
+        end
+        ox > 0 && return (i, j, ox, oy)
+    end
+    return nothing
+end
+
+# Whether a text's rotation (an angle, a quaternion (x, y, z, w), or one per string) leaves it horizontal
+_unrotated(r) = r isa Real ? iszero(r) : r isa Makie.Quaternion ? all(x -> abs(x) < 1e-6, r.data[1:3]) :
+                r isa AbstractVector ? all(_unrotated, r) : false
+
+# The boxes [x0, y0, x1, y1] (units of the page figure) of each string of the visible, unrotated texts of `blocks`
+function _string_boxes(blocks)
+    out = NTuple{4, Float64}[]
+    for b in blocks
+        hasproperty(b, :blockscene) || continue
+        sc = b.blockscene
+        sc.visible[] || continue
+        for p in sc.plots
+            p isa Makie.Text && p.visible[] || continue
+            _unrotated(to_value(p.rotation)) || continue
+            bbs = try
+                Makie.string_boundingboxes(p)
+            catch e
+                e isa InterruptException && rethrow()
+                [Makie.boundingbox(p, :data)]
+            end
+            for bb in bbs
+                lo, w = Makie.origin(bb), Makie.widths(bb)
+                (w[1] > 0 && w[2] > 0 && all(isfinite, lo) && all(isfinite, w)) || continue
+                push!(out, (lo[1], lo[2], lo[1] + w[1], lo[2] + w[2]))
+            end
+        end
+    end
+    return out
 end
 
 const _EDGE_SLACK = 0.5   # (units a glyph box may reach over the page's edge: Makie's text boxes are float32 lengths)

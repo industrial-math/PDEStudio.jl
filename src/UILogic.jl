@@ -3215,28 +3215,62 @@ function _plot_shows_values(p)
     return any(x -> x isa Union{Real, Makie.VecTypes} ? all(isfinite, x) : true, v)
 end
 
-# Whether a scatter draws a marker that can be seen: a point at a finite position whose colour is visible (a value of
-# the colour map that is finite, or the colour of missing values when that isn't transparent; a colour of its own that
-# isn't transparent, as the categories give a value without one). A cloud with no particle, or whose values are all
-# missing, shows nothing.
+# Whether a scatter draws a marker that can be seen: a point at a finite position, with a marker of positive size,
+# whose colour is visible (a finite value whose colour in the colour map (or the clip colour beyond its range) isn't
+# transparent, or the colour of missing values when that isn't transparent; a colour of its own that isn't
+# transparent, as the categories give a value without one), and the plot not fully transparent. A cloud with no
+# particle, whose values are all missing, whose markers have size 0 or whose colours are all transparent shows nothing.
 function _scatter_shows_values(p)
-    pts, col, nanc = try
-        last(p.converted[]), to_value(p.color), Makie.to_color(to_value(p.nan_color))
+    pts, col, nanc, ms, cmap, cr = try
+        last(p.converted[]), to_value(p.color), Makie.to_color(to_value(p.nan_color)), to_value(p.markersize),
+        to_value(p.colormap), to_value(p.colorrange)
     catch e
         e isa InterruptException && rethrow()
         return true   # (a scatter whose values can't be read here: not counted as empty)
     end
     pts isa AbstractArray || return true
+    opt(k) = try
+        to_value(getproperty(p, k))
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    alpha = opt(:alpha)
+    alpha isa Real && !(alpha > 0) && return false
     placed(x) = x isa Union{Real, Makie.VecTypes} ? all(isfinite, x) : true
-    seen(c::Real) = isfinite(c) || Makie.alpha(nanc) > 0
-    seen(c) = try
+    sized(m) = m isa Real ? isfinite(m) && m > 0 : m isa Makie.VecTypes ? all(x -> isfinite(x) && x > 0, m) : true
+    persize = ms isa AbstractVector && length(ms) == length(pts)
+    persize || sized(ms) || return false
+    shown(i) = placed(pts[i]) && (!persize || sized(ms[i]))
+    visible(c) = try
         Makie.alpha(Makie.to_color(c)) > 0
     catch
         true
     end
-    col isa AbstractArray || return seen(col) && any(placed, pts)   # (one colour for all)
-    length(col) == length(pts) || return any(placed, pts)
-    return any(((x, c),) -> placed(x) && seen(c), zip(pts, col))
+    # (the colour a finite value gets: the colour map over the colour range, the clip colours beyond it)
+    cm = try
+        Makie.to_colormap(cmap)
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    finite = col isa AbstractArray ? [c for c in col if c isa Real && isfinite(c)] : Real[]
+    lo, hi = cr isa Union{Tuple, AbstractVector} && length(cr) == 2 && all(x -> x isa Real, cr) ? Float64.(Tuple(cr)) :
+             isempty(finite) ? (0.0, 1.0) : Float64.(extrema(finite))
+    lowclip, highclip = opt(:lowclip), opt(:highclip)
+    function mapped(v::Real)
+        (isnothing(cm) || isempty(cm)) && return true
+        v < lo && !(isnothing(lowclip) || lowclip isa Makie.Automatic) && return visible(lowclip)
+        v > hi && !(isnothing(highclip) || highclip isa Makie.Automatic) && return visible(highclip)
+        t = hi > lo ? clamp((v - lo) / (hi - lo), 0.0, 1.0) : 0.5
+        x = 1 + t * (length(cm) - 1)
+        return Makie.alpha(cm[floor(Int, x)]) > 0 || Makie.alpha(cm[ceil(Int, x)]) > 0
+    end
+    seen(c::Real) = isfinite(c) ? mapped(c) : Makie.alpha(nanc) > 0
+    seen(c) = visible(c)
+    col isa AbstractArray || return seen(col) && any(shown, eachindex(pts))   # (one colour for all)
+    length(col) == length(pts) || return any(shown, eachindex(pts))
+    return any(i -> shown(i) && seen(col[i]), eachindex(pts))
 end
 
 # The setting of computing the user has: while stored runs are shown, what the next configuration gets
@@ -3291,7 +3325,7 @@ function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString
         conv && enable_cache!(false)
         # (read-only and bound to the store of the caller's save path throughout: `_with_panel_guard`)
         return _with_panel_guard(get_save_path()) do
-            _load_panel_csv!(fig, target, file, requested, comparison, opened; kwargs...)
+            _load_panel_csv!(fig, target, file, requested, comparison, opened, _panel_style(parsed); kwargs...)
         end
     finally
         _ERROR_FIELD[] = errfield
@@ -3301,7 +3335,7 @@ function _render_panel_csv!(fig::Figure, target::GridLayout, csv::AbstractString
 end
 
 # The load and draw of `_render_panel_csv!`, inside its guard
-function _load_panel_csv!(fig, target, file, requested, comparison, opened; kwargs...)
+function _load_panel_csv!(fig, target, file, requested, comparison, opened, style; kwargs...)
     # (the field u − u_ref exists only with the session setting `set_error_field!`: set for this panel from its CSV,
     # on where the CSV shows the field, also as a compared field, or recorded the setting with all fields compared;
     # off otherwise, whatever the caller's session has)
@@ -3319,10 +3353,31 @@ function _load_panel_csv!(fig, target, file, requested, comparison, opened; kwar
                                  "shows are not in the store ($(joinpath(get_save_path(), "data"))) and can't be " *
                                  "shown: " * _short(join(gone, ", "), 200)))
     end
+    _check_panel_style(style)
     _check_panel_selections(requested)
     _check_panel_comparison(comparison)
     _panel_guard!()   # (before drawing: what the load's code switched)
     return _render_panel!(fig, target; kwargs...)
+end
+
+# The plot style a state CSV asks for (`Scene, Layout, plot_style`, the public name as written), or `nothing` in a file
+# without the row
+function _panel_style(parsed::Dict)
+    v = get(get(get(parsed, "Scene", Dict()), "Layout", Dict()), "plot_style", nothing)
+    return v isa Union{Symbol, AbstractString} && !isempty(lstrip(string(v), ':')) ? Symbol(lstrip(string(v), ':')) : nothing
+end
+
+# The style drawn must be the one the CSV asks for: the studio falls back to the first style the data offers (e.g. a
+# 3D particle style for 2D particles), a panel doesn't. Compared as plot types (`_base_style`: the particle names are
+# the scatter styles of the same name).
+function _check_panel_style(style)
+    isnothing(style) && return nothing
+    now = manager.widgets[:plot_style].selection[]
+    _base_style(style) === _base_style(now) && return nothing
+    offers = isempty(manager.allowed_styles) ? "" :
+             " (the data offers $(join(repr.(_public_style.(manager.allowed_styles)), ", ")))"
+    throw(ErrorException("panel not drawn: its CSV asks for the plot style :$style$offers, the studio would draw " *
+                         ":$(_public_style(now)) instead"))
 end
 
 # The menus whose choice decides what a panel shows (the data menus without the animation target), with the scope of
