@@ -33,6 +33,14 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   records per panel `rasterize` (the export's resolution factor of rasterised plots in the PDF and SVG, 0 for vectors)
   and, when it is on, `raster_dpi`, the resolution of those images on the page (additive keys). 3D clouds and the
   other styles are still refused.
+- **A store per figure panel.** `[[panel]] save_path = "…"` in a figure manifest takes that panel's runs from its own
+  store instead of `render_figure`'s `save_path`, relative to the manifest's folder like `csv` (absolute paths, a
+  missing folder and a folder without `data/` are refused when the manifest is read). A figure can so combine runs of
+  several stores, one store per panel. The render report records each panel's `store` (and `save_path_in_manifest`);
+  with `digests = true` the run files of such a panel are fingerprinted relative to the manifest's folder (`base =
+  "manifest"`), so `verify_figure` finds them in a moved tree. Such reports have `report_version = 4` (older PDEStudio
+  versions refuse them as newer); reports of figures without the key are unchanged (version 3). `render_figure`'s
+  `save_path` needn't be a store when every panel has its own.
 
 ### Changed
 

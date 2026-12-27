@@ -16,6 +16,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
   drawn as mixed text and math where that is safe (set in the math font), else as text.
 - Changed: External Series are drawn in the order added (legend, colours, markers), kept in the new look key
   `series_order`; files written before it draw their series alphabetically, as before.
+- New: figure panels can name their own store (`[[panel]] save_path`, relative to the manifest); reports of such
+  figures are `report_version = 4`, which older versions don't read.
 
 ## 0.9.7 - 2026-12-27
 

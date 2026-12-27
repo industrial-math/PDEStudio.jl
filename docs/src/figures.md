@@ -75,6 +75,8 @@ col = 1
 colspan = 2             # spans both columns (optional, default 1)
 rowspan = 1             # rows it spans (optional, default 1)
 tag = "(c)"
+save_path = "../runs-2d"   # the store of this panel's runs, relative to the manifest's folder (optional; default:
+                           # render_figure's save_path; see "Where the data comes from")
 ```
 
 **What a manifest may contain, and why not more.** A plot is reproducible from its state CSV alone: drag the CSV (with
@@ -97,6 +99,7 @@ A manifest is checked before anything is drawn, and refused (an `ArgumentError` 
   counts like a panel; one at an edge adds its own row or column),
 - absolute CSV paths (relative paths keep the folder movable; `../` is fine), missing CSV files, and CSV files that hold
   no configuration (a look only: the studio's *Load* accepts these, but a panel names its own configuration),
+- a panel `save_path` that is empty, not a text, absolute, missing, or no store (a folder without `data/`),
 - a file name without the suffix `.figure.toml`,
 - the problems of `[[guide]]` tables listed under *Shared legends and colourbars*.
 
@@ -110,6 +113,12 @@ The error lists the first 20 problems and counts the rest.
   render time: `save_path` of `render_figure`, by default the configured save path (`set_save_path!`). The save path
   recorded in a CSV is only informative. Point the studio and `render_figure` at the same store, so the figure shows
   what the studio shows.
+- **A store per panel** (optional): a panel with `save_path = "…"` in the manifest takes its runs from that store
+  instead, relative to the manifest's folder like `csv` (a figure that combines runs of several stores, one store per
+  panel; one panel still draws one configuration from one store). The store is checked when the manifest is read;
+  `render_figure`'s `save_path` then only serves the panels without one (and needn't be a store if every panel has
+  its own). Move such stores together with the manifest, or keep the relative path valid; the report records each
+  panel's `store` and, for these panels, `save_path_in_manifest`.
 - **Read-only:** `render_figure` computes nothing (computing is off: a missing run is an error) and its panels write
   nothing into the store (PDEStudioCore's conversion cache is off while the panels are drawn). The page's own files go
   where `out` (or the manifest) says, also into the store if you put them there: keep them out of stores and source
@@ -339,11 +348,13 @@ checked against it.
   `path`, relative to the manifest's folder (`base = "manifest"`: the manifest, the panel CSVs, the files of their
   blueprint bundles: `blueprint.csv`, the configuration's source and the files it includes as PDEStudioCore records
   them; a file the code reads otherwise (`read`, a data file, package code) is not an input of the figure) or to the
-  store's `data/` folder (`base = "store"`: the run files the panels actually resolved), or absolute (`base = "file"`: a
+  store's `data/` folder (`base = "store"`: the run files the panels actually resolved; those of a panel with its
+  own `save_path` are relative to the manifest's folder, `base = "manifest"`), or absolute (`base = "file"`: a
   font file a panel names in `axis_general.font`, fingerprinted before the panel is drawn; installed fonts by name and
   Makie's theme are not files of the figure and not fingerprinted). A font file a panel CSV names that is gone fails the
   panel (the studio would draw the default font), also when an earlier render of the session cached it. Every panel also gets `csv_sha256`, a `sha256` per run file, its blueprint's `files` and its
-  `font_files`. The report says `report_version = 3` and `digests = true` in `[render]`. The manifest is read once: the
+  `font_files`. The report says `report_version = 3` (4 when a panel has its own `save_path`; older PDEStudio
+  versions refuse such a report as newer) and `digests = true` in `[render]`. The manifest is read once: the
   bytes drawn are the bytes fingerprinted.
 - **What the digests cover.** One entry per file (by its normalized path; a file several panels use is listed once,
   read once before and once after drawing). A run file is hashed right after the first panel using it was drawn;
@@ -373,8 +384,8 @@ checked against it.
     repair: if the changes are intended, render again with `digests = true` (without `verify`); …
   ```
 
-  A missing file is `observed missing`. A tree moved to another folder (manifest, CSVs and blueprints together) is
-  compared by content and passes; the move, another store and other package versions are listed as `notes`, which
+  A missing file is `observed missing`. A tree moved to another folder (manifest, CSVs and blueprints together, and
+  the panels' own stores if their `save_path` points into it) is compared by content and passes; the move, another store and other package versions are listed as `notes`, which
   don't fail the check (the versions of PDEStudio, PDEStudioCore, Makie and CairoMakie are information: the digests
   check the files, not the code that draws them). A report without digests, or of a newer report version, is refused
   with an `ArgumentError`, and so is a malformed one, before any file it names is opened: a `report_version` that
