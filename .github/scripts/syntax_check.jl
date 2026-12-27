@@ -7,9 +7,10 @@
 #   * a top-level @testset of test/runtests.jl has the same name as another one,
 #   * a top-level testset of test/runtests.jl does not belong to exactly one test group of
 #     TEST_GROUPS (`ingroup("<group>") && @testset ...`; the testsets inside the shared UI
-#     testset each to one of UI_TEST_GROUPS), a group has no testset, or the `test-groups` list
-#     of .github/workflows/julia-ci.yml differs from TEST_GROUPS (a group missing there
-#     silently doesn't run in CI),
+#     testset each to one of UI_TEST_GROUPS), a group has no testset, or the `test-groups` lists
+#     of the workflows calling the shared Julia CI (.github/workflows/julia-ci.yml: the full
+#     groups on Julia 1.12, julia-ci-latest.yml: `smoke` on the latest release) together differ
+#     from TEST_GROUPS (a group in none of them silently doesn't run in CI),
 #   * a tracked text file (md, jl, toml, yml) contains merge conflict markers.
 # Uses only the standard library, so it runs in a bare Julia in a few seconds.
 
@@ -164,19 +165,29 @@ if haskey(parsed, "test/runtests.jl")
             for g in groups
                 haskey(members, g) || fail("test/runtests.jl: test group \"$g\" has no testset")
             end
-            ci = joinpath(ROOT, ".github", "workflows", "julia-ci.yml")
-            if isfile(ci)
-                m = match(r"^\s*test-groups:\s*'(\[.*\])'"m, read(ci, String))
-                if m === nothing
-                    fail(".github/workflows/julia-ci.yml: no `test-groups: '[...]'` line")
-                else
-                    listed = [x.captures[1] for x in eachmatch(r"\"([^\"]*)\"", m.captures[1])]
-                    for g in setdiff(groups, listed)
-                        fail(".github/workflows/julia-ci.yml: test group \"$g\" of TEST_GROUPS is missing in test-groups (it would not run in CI)")
+            # every workflow calling the shared Julia CI: each has one `test-groups: '[...]'` line, and together
+            # they list every group of TEST_GROUPS (a group may be in more than one)
+            wfdir = joinpath(ROOT, ".github", "workflows")
+            callers = isdir(wfdir) ? sort!([f for f in readdir(wfdir) if endswith(f, ".yml") &&
+                occursin(r"^\s*uses:\s*\S*/\.github/workflows/julia-ci\.yml@"m, read(joinpath(wfdir, f), String))]) : String[]
+            if !isempty(callers)
+                listed = Dict{String, Vector{String}}()   # group => the workflows listing it
+                for f in callers
+                    ms = collect(eachmatch(r"^\s*test-groups:\s*'(\[.*\])'"m, read(joinpath(wfdir, f), String)))
+                    if length(ms) != 1
+                        fail(".github/workflows/$f: $(isempty(ms) ? "no" : "more than one") `test-groups: '[...]'` line")
+                        continue
                     end
-                    for g in setdiff(listed, groups)
-                        fail(".github/workflows/julia-ci.yml: test-groups lists \"$g\", which is not in TEST_GROUPS")
+                    for x in eachmatch(r"\"([^\"]*)\"", only(ms).captures[1])
+                        push!(get!(listed, x.captures[1], String[]), f)
                     end
+                end
+                where = join(".github/workflows/" .* callers, ", ")
+                for g in setdiff(groups, keys(listed))
+                    fail("$where: test group \"$g\" of TEST_GROUPS is in no test-groups list (it would not run in CI)")
+                end
+                for g in setdiff(keys(listed), groups)
+                    fail(".github/workflows/$(first(listed[g])): test-groups lists \"$g\", which is not in TEST_GROUPS")
                 end
             end
             ntop = sum(length, values(members); init = 0)

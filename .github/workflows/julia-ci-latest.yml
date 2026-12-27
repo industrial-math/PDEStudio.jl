@@ -1,0 +1,40 @@
+name: CI (latest Julia)
+
+# A quick consistency check on the latest Julia release: only the `smoke` test group of test/runtests.jl (the package
+# loads, the agent API, state files, a figure and Makie plots; a few minutes). The full groups, the docs and the AI
+# signoff report run once, on the lowest supported Julia, in julia-ci.yml. A workflow of its own: the shared
+# workflow's `Tests` check accepts only one `Tests` job per workflow run. Its checks: `ci-latest / Tests` (the one to
+# require) and `ci-latest / Julia 1 - ubuntu-latest - smoke`.
+on:
+  push:
+    branches: ["main"]
+    tags: ["*"]
+  # every pull request, as in julia-ci.yml (not on "edited")
+  pull_request:
+
+concurrency:
+  # cancel intermediate runs of the same pull request
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ startsWith(github.ref, 'refs/pull/') }}
+
+# as in julia-ci.yml: a called workflow may not ask for more than its caller grants, also in a job that is skipped
+# (the docs job here)
+permissions:
+  actions: write         # julia-actions/cache removes outdated caches; the Tests check reads the jobs
+  contents: write        # (the docs job of the shared workflow, skipped here)
+  statuses: write
+  pull-requests: read
+
+jobs:
+  ci-latest:
+    uses: industrial-math/.github/.github/workflows/julia-ci.yml@main
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+    with:
+      julia-versions: '["1"]'                    # the latest release
+      xvfb: true                                 # as in julia-ci.yml (the smoke group itself runs without a display)
+      test-groups: '["smoke"]'
+      test-group-env: PDESTUDIO_TEST_GROUP
+      coverage: false                            # Codecov gets the coverage of the full groups (julia-ci.yml) only
+      docs: false                                # the docs and the AI signoff report are built in julia-ci.yml
+      aisignoff-report: false

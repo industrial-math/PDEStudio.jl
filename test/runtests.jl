@@ -18,11 +18,13 @@ using StaticArrays
 #   rendering  headless plot rendering (looks, transforms, axes, External Series) and the state files (TOML/CSV)
 #   figures-1  the figure layer: panel renderer seam, figure manifest, shared guides
 #   figures-2  the figure layer: digests and verification, hardening 1-4
-# CI runs one job per group (`test-groups` in .github/workflows/julia-ci.yml): a new group has to be added there too,
-# else it doesn't run in CI. Names match ^[a-z0-9][a-z0-9._-]*$ (the shared workflow's check).
-const TEST_GROUPS = ["helpers", "plots-1", "plots-2", "editors", "agent", "rendering", "figures-1", "figures-2", "browser"]
+#   smoke      one quick pass through every layer (load, agent API, state files, figure, Makie plots)
+# CI runs one job per group: every group but `smoke` on Julia 1.12 (`test-groups` in .github/workflows/julia-ci.yml)
+# and `smoke` on the latest release (.github/workflows/julia-ci-latest.yml). A new group has to be added to one of
+# them, else it doesn't run in CI (the syntax check fails then). Names match ^[a-z0-9][a-z0-9._-]*$ (the shared workflow's check).
+const TEST_GROUPS = ["helpers", "plots-1", "plots-2", "editors", "agent", "rendering", "figures-1", "figures-2", "smoke", "browser"]
 const UI_TEST_GROUPS = ["plots-1", "plots-2", "editors"]
-const HEADLESS_TEST_GROUPS = ["agent", "rendering", "figures-1", "figures-2"]
+const HEADLESS_TEST_GROUPS = ["agent", "rendering", "figures-1", "figures-2", "smoke"]
 const TEST_GROUP = get(ENV, "PDESTUDIO_TEST_GROUP", "")
 TEST_GROUP == "" || TEST_GROUP in TEST_GROUPS ||
     error("PDESTUDIO_TEST_GROUP=$(TEST_GROUP) is not a test group ($(join(TEST_GROUPS, ", ")))")
@@ -10632,4 +10634,71 @@ ingroup("rendering") && @testset "TOML review fixes: safe writes, nested types, 
 end
 
 # The studio in a real browser (needs node, playwright-core and Chromium; skipped otherwise, see the file)
+# ==============================================================================
+# --- SMOKE (headless): a quick consistency check of the whole stack ---
+# ==============================================================================
+# CI runs the full groups on the lowest supported Julia (1.12) and only this group on the latest release
+# (.github/workflows/julia-ci-latest.yml): a few minutes that catch a Julia, Makie or PDEStudioCore release breaking
+# the package. One pass through each layer, no detailed assertions (those are in the other groups).
+ingroup("smoke") && @testset "Smoke: load, agent round trip, figure, Makie plots (headless)" begin
+    P = PDEStudio
+    fresh_studio!()
+    paper = mktempdir()
+    # drawn, not blank: coloured pixels (the curves, a colour map; axes and text are grey), and for a colour map
+    # many colours
+    function drawn(f; colours = 1)
+        img = P.Makie.FileIO.load(f)
+        hue(c) = (c = P.Makie.RGB(c); max(c.r, c.g, c.b) - min(c.r, c.g, c.b) > 0.2)
+        return count(hue, img) > length(img) ÷ 500 && length(unique(filter(hue, img))) >= colours
+    end
+
+    # 1. the package loaded, and with it the check of the PDEStudioCore API it needs (src/PDEStudio.jl)
+    @test isdefined(PDEStudioCore, :StatsView) && hasfield(SimulationConfig, :varied) && isdefined(PDEStudioCore, :bundle_digest)
+    @test pkgversion(PDEStudio) isa VersionNumber && pkgversion(PDEStudioCore) isa VersionNumber
+
+    # 2. agent API: launch a tiny sweep, set options, export the state as CSV and TOML, reload both: the same state
+    config = SimulationConfig(create_param_dict(:N => 24, :cfl => 0.5, :sim_func_name => :advection_solver_1d),
+                              create_method_dict(:upwind => create_param_dict(:scheme => "upwind"),
+                                                 :lf => create_param_dict(:scheme => "lax_friedrichs")), [:upwind, :lf];
+                              varied = create_varied_dict(:cfl => [0.25, 0.5]), reference = :exact_advection_factory)
+    launch_plotter(config)
+    s = studio_state()
+    @test s.backend === :CairoMakie && s.status.level === :ok && s.style === :lines_1d
+    @test studio_set!(:cfl => 0.25).values[:cfl] == 0.25
+    set_label!(:x, "smoke x")
+    state() = (s = studio_state(); (cfl = only(c for c in studio_controls() if c.name === :cfl).value, style = s.style,
+                                    methods = s.config.active_methods, xlabel = P.manager.labels[:x]))
+    before = state()
+    files = Dict(fmt => (P.DEFAULT_STATE_FORMAT[] = fmt; studio_export(joinpath(paper, "smoke_$fmt"); formats = [:png]))
+                 for fmt in (:csv, :toml))
+    P.DEFAULT_STATE_FORMAT[] = TEST_STATE_FORMAT
+    @test basename.(files[:csv]) == ["smoke_csv.png", "smoke_csv.csv"] && basename.(files[:toml]) == ["smoke_toml.png", "smoke_toml.toml"]
+    @test drawn(files[:csv][1])
+    for fmt in (:csv, :toml)
+        reset_plotter!(); reset_manager!()
+        launch_plotter(); set_sim_config!(files[fmt][2]); studio_press!(:run)
+        @test state() == before
+    end
+
+    reset_plotter!()   # (render_figure draws in a studio of its own)
+
+    # 3. the figure layer: a one-panel manifest rendered to PNG with digests, then verified against its report
+    fig = joinpath(paper, "smoke.figure.toml")
+    write(fig, "[figure]\nversion = 1\nwidth = 9\n\n[[panel]]\nid = \"a\"\ncsv = \"smoke_csv.csv\"\nrow = 1\ncol = 1\n")
+    out = render_figure(fig; formats = [:png], digests = true)
+    png = only(filter(endswith(".png"), out))
+    @test isfile(png) && drawn(png) && any(endswith(".render.toml"), out)
+    v = verify_figure(fig)
+    @test v.ok && isempty(v.drift) && v.files >= 2
+
+    # 4. Makie: a heatmap and a lines panel drawn headless (CairoMakie), not blank
+    reset_plotter!(); reset_manager!()
+    for (cfg, style) in ((test_heat_2d(), :heatmap), (test_heat_1d(), :lines))
+        launch_plotter(cfg; style); studio_press!(:run)
+        @test studio_state().status.level === :ok
+        @test drawn(studio_snapshot(joinpath(paper, "smoke_$style.png")); colours = style === :heatmap ? 50 : 3)
+    end
+    reset_plotter!()
+end
+
 ingroup("browser") && include("browser/browser_tests.jl")
