@@ -594,8 +594,12 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
 - Settings: each panel starts from the caller's window settings (mode, dimensions, parameter sliders); the target
   module, statistic registry, conversion cache, error field, computing and confirmed blueprints are put back after
   every panel and at the end, also after an error or an interrupt (which is rethrown).
+- Plot styles: lines (1D), flat heatmaps, heatmap surfaces, and the 1D scatter, 2D scatter and scatter lines of
+  particles and tables (`:scatter_1d`, `:scatter_2d`, `:scatter_lines`); other styles are refused. A cloud whose
+  particles show no value is a plot with only axes. The report records per panel `rasterize` (the export's resolution
+  factor of rasterised plots in the PDF and SVG, 0 for vectors) and, when it is on, `raster_dpi` on the page.
 - Page width exact: one uniform scale for the whole page (Makie's unit is 1/96 inch); each panel keeps its own axis size
-  and fonts. The PNG is the page width at the manifest's `dpi` rounded to whole pixels, the PDF page is rounded to whole
+  and fonts (and pixel marker sizes: they scale with the page; markers in particle spacings are lengths of the data). The PNG is the page width at the manifest's `dpi` rounded to whole pixels, the PDF page is rounded to whole
   points (both are in the report), the SVG's size is given in CSS pixels (4/3 per point), rounded. Below the manifest's
   `min_scale` the render fails ("page scale X is below min_scale Y"); without that key a scale below 0.5 is warned
   about. Margins, gaps or tags that leave no room for the panels are an error.
@@ -714,7 +718,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             digests && foreach(f -> _fingerprint!(hasher, f), _csv_font_files(p.csv))
             # each panel starts from the caller's settings and gives back what its CSV or code changed (also after an
             # error or an interrupt): the next panel, and the caller, never see them
-            axes, run_files, style, compare = try
+            axes, run_files, style, compare, raster = try
                 try
                     _restore_window_settings!(session)
                     _use_store!(store)
@@ -723,7 +727,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                         launch_plotter()
                         drawn_axes = _render_panel_csv!(fig, target, p.csv)
                         (drawn_axes, _panel_run_files(store), string(manager.widgets[:plot_style].selection[]),
-                         _panel_compare())
+                         _panel_compare(), _panel_raster(drawn_axes))
                     end
                 finally
                     _restore_process_settings!(session)
@@ -738,7 +742,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             any(g -> p.id in g.members, spec.guides) && (guide_info[p.id] = _panel_guides(target))
             entry = Dict{String, Any}("id" => p.id, "csv" => p.csv, "csv_in_manifest" => p.given,
                                       "row" => p.row, "col" => p.col, "rowspan" => p.rowspan, "colspan" => p.colspan,
-                                      "tag" => p.tag, "style" => style,
+                                      "tag" => p.tag, "style" => style, "rasterize" => raster,
                                       "axes" => length(axes), "run_files" => run_files,
                                       "font_files" => _panel_font_files(), "warnings" => unique(collector.warnings))
             if !isnothing(compare)
@@ -778,6 +782,9 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             cp = _colour_plot(ax)
             cr = isnothing(cp) ? nothing : _plot_value(cp, :colorrange)
             cr isa Union{Tuple, AbstractVector} && (entry["color_range"] = Float64.(collect(cr)))
+            # (a rasterised plot is an image of `rasterize` pixels per panel unit in the PDF and SVG; one panel unit is
+            # s/96 inch on the page)
+            entry["rasterize"] > 0 && (entry["raster_dpi"] = 96 * entry["rasterize"] / s)
             if !isnothing(label)
                 tb = label.layoutobservables.computedbbox[]
                 entry["tag_box"] = Float64[tb.origin..., tb.widths...]
@@ -1324,13 +1331,32 @@ function _same_value(a, b)
     return all(i -> _same_value(getfield(a, i), getfield(b, i)), 1:nfields(a))
 end
 
-# The plot of an axis that carries the colour map (the heatmap or surface), or `nothing`
+# The resolution factor the data plots of a panel just drawn are rasterised with in vector images (the export's
+# `rasterize`: pixels per panel unit; 0 = drawn as vectors), the largest of its plots
+function _panel_raster(axes)
+    r = 0
+    for p in _panel_data_plots(axes)
+        v = try
+            to_value(p.rasterize)
+        catch e
+            e isa InterruptException && rethrow()
+            0
+        end
+        v isa Union{Bool, Integer} && (r = max(r, Int(v)))
+    end
+    return r
+end
+
+# The plot of an axis that carries the colour map (the heatmap or surface, or the scatter of a particle style coloured
+# by its values), or `nothing`. A scatter of one colour or of categorical colours (a colour per particle, no colour
+# map) carries none.
 function _colour_plot(ax)
     isnothing(ax) && return nothing
     plots = ax.scene.plots
-    i = findfirst(p -> p isa Union{Heatmap, Surface, Image}, plots)
+    i = findfirst(p -> p isa Union{Heatmap, Surface, Image} || _colour_mapped_scatter(p), plots)
     return isnothing(i) ? nothing : plots[i]
 end
+_colour_mapped_scatter(p) = p isa Scatter && (c = to_value(p.color); c isa AbstractArray{<:Real})
 _plot_value(p, k) = try
     _guide_value(k, to_value(getproperty(p, k)))
 catch

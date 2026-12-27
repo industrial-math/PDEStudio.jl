@@ -3069,9 +3069,10 @@ end
 
 # --- the private panel renderer (publication figures, phase 1: not exported, no public API yet) ---------------
 
-# The plot styles `_render_panel!` draws: the ones its fidelity tests cover (the agent test group, "Panel renderer
-# seam"). Others are refused until they are tested, rather than drawn in a way nobody checked.
-const _PANEL_STYLES = (:lines_1d, :heatmap_flat, :heatmap_surface)
+# The plot styles `_render_panel!` draws: the ones its fidelity tests cover (the figures-1 test group, "Panel renderer
+# seam" and "Particle styles in render_figure"). Others are refused until they are tested, rather than drawn in a way
+# nobody checked.
+const _PANEL_STYLES = (:lines_1d, :heatmap_flat, :heatmap_surface, :scatter_1d, :scatter_2d, :scatter_lines)
 
 """
     _render_panel!(fig::Figure, target::GridLayout; axis_size = <the export setting>) -> Vector{Any}
@@ -3188,6 +3189,7 @@ function _panel_data_plots(axes)
     return out
 end
 function _plot_shows_values(p)
+    p isa Scatter && return _scatter_shows_values(p)
     v = try
         last(p.converted[])   # (the values: the points of a line, the matrix of a heatmap or surface)
     catch e
@@ -3198,6 +3200,30 @@ function _plot_shows_values(p)
     isempty(v) && return false
     eltype(v) <: Real && return any(isfinite, v)
     return any(x -> x isa Union{Real, Makie.VecTypes} ? all(isfinite, x) : true, v)
+end
+
+# Whether a scatter draws a marker that can be seen: a point at a finite position whose colour is visible (a value of
+# the colour map that is finite, or the colour of missing values when that isn't transparent; a colour of its own that
+# isn't transparent, as the categories give a value without one). A cloud with no particle, or whose values are all
+# missing, shows nothing.
+function _scatter_shows_values(p)
+    pts, col, nanc = try
+        last(p.converted[]), to_value(p.color), Makie.to_color(to_value(p.nan_color))
+    catch e
+        e isa InterruptException && rethrow()
+        return true   # (a scatter whose values can't be read here: not counted as empty)
+    end
+    pts isa AbstractArray || return true
+    placed(x) = x isa Union{Real, Makie.VecTypes} ? all(isfinite, x) : true
+    seen(c::Real) = isfinite(c) || Makie.alpha(nanc) > 0
+    seen(c) = try
+        Makie.alpha(Makie.to_color(c)) > 0
+    catch
+        true
+    end
+    col isa AbstractArray || return seen(col) && any(placed, pts)   # (one colour for all)
+    length(col) == length(pts) || return any(placed, pts)
+    return any(((x, c),) -> placed(x) && seen(c), zip(pts, col))
 end
 
 # The setting of computing the user has: while stored runs are shown, what the next configuration gets
