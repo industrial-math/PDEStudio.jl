@@ -769,6 +769,7 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
     _same_scale(ax.xscale[], new_xscale) || (ax.xscale[] = new_xscale)
     _same_scale(ax.yscale[], new_yscale) || (ax.yscale[] = new_yscale)
     _set_ticks!(ax, ui_x, ui_y)
+    _set_aspect!(ax)   # (a log scale has no equal aspect: after the scales)
 
     return
 end
@@ -1747,6 +1748,56 @@ function set_axis_styles!(ax::Axis, def_x::String, def_y::String, def_title::Str
 
     # (after the formats: the ticks are drawn with them; the default format depends on the scale)
     _set_ticks!(ax, x_ui, y_ui)
+    _set_aspect!(ax)
+end
+
+# --- equal aspect of the 2D plots (`axis_general.aspect`) ---
+
+# Why the axis `ax` isn't drawn with an equal aspect although the look asks for it, or `nothing` (it is, or the look
+# doesn't ask): only 2D plots with linear x and y axes have one
+function _equal_aspect_reason(ax)
+    get(manager.ui[:axis_general], :aspect, :auto) === :equal || return nothing
+    ax isa Axis3 && return "a 3D plot keeps its box"
+    _ui_template_scope(:x_axis) === :x_axis_nd || return "a 1D plot has no common unit of x and the values"
+    (ax.xscale[] === identity && ax.yscale[] === identity) || return "a log or symlog axis has no common unit"
+    return nothing
+end
+_equal_aspect(ax) = ax isa Axis && get(manager.ui[:axis_general], :aspect, :auto) === :equal && isnothing(_equal_aspect_reason(ax))
+
+# Draws the axis with an equal aspect where the look asks for it and it applies (`DataAspect`: the plot area takes the
+# ratio of the drawn limits, fitted into its cell), else as Makie's default (the area fills its cell)
+function _set_aspect!(ax::Axis)
+    a = _equal_aspect(ax) ? DataAspect() : nothing
+    ax.aspect[] == a || (ax.aspect = a)
+    return nothing
+end
+_set_aspect!(ax) = nothing
+
+"""
+    _fit_equal_aspect!(axes)
+
+Gives the rows of a static figure (an export, a figure panel) with axes drawn at an equal aspect the height that the
+limits ask for: the axis width stays (the export's `axis_size`, else the window's Plot Width) and the height is
+`width · Δy / Δx` of the limits as drawn. A row of several subplots (a comparison with decoupled limits) takes the
+tallest; the others keep their width and ratio inside it (`DataAspect`), centred. Called when the limits are final.
+"""
+function _fit_equal_aspect!(axes)
+    heights = Dict{Tuple{Any, Int}, Float64}()
+    for ax in axes
+        (ax isa Axis && ax.aspect[] isa DataAspect) || continue
+        gc = ax.layoutobservables.gridcontent[]
+        isnothing(gc) && continue
+        w = _plot_size()[1]
+        lims = ax.finallimits[]
+        dx, dy = abs(lims.widths[1]), abs(lims.widths[2])
+        (isfinite(dx) && isfinite(dy) && dx > 0 && dy > 0) || continue
+        key = (gc.parent, first(gc.span.rows))
+        heights[key] = max(get(heights, key, 0.0), w * dy / dx)
+    end
+    for ((layout, row), h) in heights
+        rowsize!(layout, row, Fixed(h))
+    end
+    return nothing
 end
 
 # Makie's label margin of an `Axis3` (`protrusions`) and the label distances it is made for

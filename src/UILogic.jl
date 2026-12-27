@@ -1452,6 +1452,7 @@ function _invalid_ui_reason(key::Symbol, val)
         return "linear range of the symlog scale (a number > 0, or 0 for automatic: the smallest non-zero magnitude drawn)"
     key === :log_floor && !(val isa Real && !(val isa Bool) && isfinite(val) && val >= 0) &&
         return "floor of the log scale (a number > 0, or 0 for none)"
+    key === :aspect && !(val in ASPECT_MODES) && return "aspect of the 2D plots: :auto or :equal"
     key === :position && !(val in keys(_INSET_ALIGN)) && return "corner of the inset: :rt, :lt, :rb or :lb"
     key === :size && !(val isa Real && 0.1 <= val <= 0.9) && return "size of the inset: a fraction of the subplot from 0.1 to 0.9"
     key === :plot && !(val isa Integer && val >= 1) && return "subplot number (1, 2, …)"
@@ -1910,9 +1911,10 @@ function _row_action(cat, scope, target, key)
 end
 
 # The choices the button of a UI row steps through (`nothing`: the row has no fixed list): the display transforms of
-# the 1D curves, and the method of `:ratio_to` (none, or one of the drawn methods)
+# the 1D curves, the aspect of the 2D plots, and the method of `:ratio_to` (none, or one of the drawn methods)
 function _row_choices(key::Symbol)
     key === :transform && return collect(Symbol, CURVE_TRANSFORMS)
+    key === :aspect && return collect(Symbol, ASPECT_MODES)
     key === :transform_reference && return Symbol[:none; filter(!is_reference_method, manager.methods[]); filter(is_reference_method, manager.methods[])]
     return nothing
 end
@@ -2999,6 +3001,8 @@ function _draw_static_panel!(fig::Figure, layout::GridLayout, plot_layout::GridL
     obs = setup_render_lift!(fig, layout, Val(ptype_sym))
     try
         _copy_view_after_plot!(_plot_axes_of(plot_layout), _plot_axes_of(layout))
+        # (the limits are final: an equal aspect keeps the axis width, the height follows them)
+        _fit_equal_aspect!(_plot_axes_of(layout))
     catch
         foreach(off, obs)   # (the caller doesn't get them: they would draw into the figure with every plot step)
         rethrow()

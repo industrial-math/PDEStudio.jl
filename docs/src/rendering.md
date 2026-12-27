@@ -167,3 +167,24 @@ studio_option!(:y_axis_1d, :symlog, true)                        # or: 0 on a li
   `linthresh`, and the same for `x_axis_1d`) and in look presets, so loading the export draws the same figure. An
   export or look written before the options existed loads unchanged: no floor, no symlog.
 
+#### 7. Equal Aspect of 2D Plots
+By default a plot area fills its cell (*Plot Width × Plot Height*, or the export's `axis_size`), so a domain twice as
+wide as high is drawn squeezed into the cell's ratio. With `aspect = :equal` (*UI → Axis General → aspect*: the
+button **›** of the row steps through `:auto` and `:equal`, or type one; from a script
+`studio_option!(:axis_general, :aspect, :equal)`) one unit of x is as long as one unit of y:
+
+* **Exports and figure panels keep the axis width** (`axis_size`, else the window's *Plot Width*) and take the height
+  from the limits as drawn, `width · Δy / Δx`; a height given in `axis_size` is not used then. A 2 × 1 domain at
+  `axis_size = (8, 6, :cm)` is exported 8 cm × 4 cm, and `render_figure` lays such a panel out at its true height
+  before the page is scaled (the report gives the panel `aspect = "equal"`; its `first_axis_box` has the ratio of
+  its `first_axis_limits`). Manual limits (`lims`) set the ratio as well. In a comparison grid whose subplots have
+  other limits each keeps the width and its own ratio, the row taking the tallest.
+* **The window fits the plot area into its cell**, so the picture is the same up to its scale; the colourbar keeps
+  the cell's height there.
+* **Where it applies.** Only 2D plots with linear axes (heatmaps, contours, 2D particles and lines): 1D plots (x
+  against the values have no common unit), 3D plots (their box has its own aspect) and log or symlog axes are drawn as
+  with `:auto`; the option stays set, and `describe_studio` says why it isn't applied.
+  `studio_state().plots[i].aspect` says what is drawn (`:equal` or `:auto`).
+* **Stored in the look.** The state file of an export (`UI, axis_general, aspect`; in TOML `aspect = "equal"` under
+  `[ui.axis_general]`) and look presets keep it. An export written before the option existed is drawn without it, as
+  it was then.

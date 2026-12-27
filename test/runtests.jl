@@ -7245,6 +7245,120 @@ ingroup("rendering") && @testset "Open stored runs: run files as one configurati
     end
     reset_plotter!(); reset_manager!()
 end
+ingroup("rendering") && @testset "Equal aspect and custom ticks of the axes (R5, headless)" begin
+    # `axis_general.aspect = :equal` draws one unit of x as long as one unit of y in the 2D plots: exports and figure
+    # panels keep the axis width and take the height from the drawn limits (maintainer decision 9), the window fits
+    # the plot area into its cell. 1D plots, 3D plots and log axes are drawn as with :auto.
+    fresh_studio!()
+    P = PDEStudio
+    figs = mktempdir(); set_figure_path!(figs)
+    cm(u) = u * 2.54 / 96
+    @eval Main aspect_rect(p) = (xs = collect(range(p[:x0], p[:x0] + 2.0, length = 41)); ys = collect(range(1.0, 2.0, length = 21));
+                                 create_sim_data((xs, ys), [sin(3x) * cos(2y) + 2 for x in xs, y in ys], p))
+    rect = SimulationConfig(create_param_dict(:sim_func_name => :aspect_rect, :x0 => 0.0))
+    launch_plotter(rect; style = :heatmap)
+    ax() = first(P._plot_axes())
+    ratio(ax) = (l = ax.finallimits[]; abs(l.widths[2] / l.widths[1]))
+
+    @testset "aspect: the axis width stays, the height follows the limits" begin
+        @test manager.ui[:axis_general][:aspect] === :auto && studio_state().plots[1].aspect === :auto
+        @test isnothing(ax().aspect[])
+        studio_export("auto"; formats = [:png], axis_size = (8.0, 6.0, :cm))
+        w, h = only(manager.last_export_axes)
+        @test abs(cm(w) - 8.0) < 0.01 && abs(cm(h) - 6.0) < 0.01   # (as before: the box of axis_size)
+        studio_option!(:axis_general, :aspect, :equal)
+        @test ax().aspect[] isa P.Makie.DataAspect && studio_state().plots[1].aspect === :equal
+        @test isapprox(ratio(ax()), 0.5; rtol = 1e-6)
+        out = studio_export("equal"; formats = [:png], axis_size = (8.0, 6.0, :cm))
+        w, h = only(manager.last_export_axes)
+        @test abs(cm(w) - 8.0) < 0.01 && abs(h / w - 0.5) < 1e-3
+        @test occursin("axis 8.00 × 4.00 cm", studio_state().status.text)
+        # without axis_size: the window's Plot Width, the height from the limits
+        studio_export("equal_window"; formats = [:png])
+        w, h = only(manager.last_export_axes)
+        @test abs(w - manager.widgets[:plot_width].selection[]) < 0.5 && abs(h / w - 0.5) < 1e-3
+        @test occursin("aspect: equal", sprint(describe_studio))
+        # manual limits: the height follows them
+        studio_option!(:x_axis_nd, :lims, Any[0.0, 1.0])
+        studio_export("equal_lims"; formats = [:png], axis_size = (6.0, :cm))
+        w, h = only(manager.last_export_axes)
+        @test abs(h / w - 1.0) < 1e-3
+        studio_option!(:x_axis_nd, :lims, Any[])
+    end
+
+    @testset "aspect: refused values; 1D, 3D and log axes are drawn as with :auto, and say so" begin
+        for bad in (:square, "equal", true, 1.0)
+            @test_throws ArgumentError studio_option!(:axis_general, :aspect, bad)
+        end
+        @test manager.ui[:axis_general][:aspect] === :equal
+        studio_set!(:plot_style => :lines_1d)
+        @test isnothing(ax().aspect[]) && studio_state().plots[1].aspect === :auto
+        @test occursin("not applied: a 1D plot", sprint(describe_studio))
+        studio_set!(:plot_style => :heatmap_surface)
+        @test ax() isa P.Makie.Axis3 && occursin("not applied: a 3D plot", sprint(describe_studio))
+        # a log axis (positive coordinates: the heatmap keeps the log scale)
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :aspect_rect, :x0 => 1.0)); style = :heatmap)
+        studio_option!(:axis_general, :aspect, :equal)
+        @test ax().aspect[] isa P.Makie.DataAspect
+        studio_option!(:x_axis_nd, :log_scale, true)
+        @test ax().xscale[] === log10
+        @test isnothing(ax().aspect[]) && occursin("not applied: a log or symlog axis", sprint(describe_studio))
+        studio_option!(:x_axis_nd, :log_scale, false)
+        @test ax().aspect[] isa P.Makie.DataAspect
+        launch_plotter(rect; style = :heatmap)
+        studio_option!(:axis_general, :aspect, :equal)
+    end
+
+    @testset "aspect: the UI tab's row steps through :auto and :equal; typing sets one" begin
+        show_tab!(:ui)
+        show_editor_page!(:ui, :axis_general)
+        i = findfirst(==(:aspect), manager.editor_row_keys)
+        @test !isnothing(i)
+        btn = manager.widgets[Symbol("editor_row_", i, "_button")]
+        @test btn.label[] == "›"
+        btn.clicks[] += 1
+        @test manager.ui[:axis_general][:aspect] === :auto && isnothing(ax().aspect[])
+        btn.clicks[] += 1
+        @test manager.ui[:axis_general][:aspect] === :equal && ax().aspect[] isa P.Makie.DataAspect
+        text = manager.widgets[Symbol("editor_row_", i, "_text")]
+        Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+            text.stored_string[] = ":square"   # refused
+        end
+        @test manager.ui[:axis_general][:aspect] === :equal
+        text.stored_string[] = ":auto"
+        @test manager.ui[:axis_general][:aspect] === :auto
+        studio_option!(:axis_general, :aspect, :equal)
+    end
+
+    @testset "aspect: CSV and TOML reproduce it; files without the key draw as before" begin
+        csv = studio_export("rt_equal"; formats = [:png])[end]
+        @test endswith(csv, ".csv") && occursin("UI,axis_general,aspect,:equal", read(csv, String))
+        P.DEFAULT_STATE_FORMAT[] = :toml
+        toml = studio_export("rt_equal_toml"; formats = [:png])[end]
+        P.DEFAULT_STATE_FORMAT[] = TEST_STATE_FORMAT
+        t = P.TOML.parsefile(toml)
+        @test t["ui"]["axis_general"]["aspect"] == "equal" && !haskey(get(get(t, "types", Dict()), "ui", Dict()), "axis_general")
+        for f in (csv, toml)
+            studio_option!(:axis_general, :aspect, :auto)
+            P.load_and_apply_csv!(f)
+            studio_press!(:run)
+            @test manager.ui[:axis_general][:aspect] === :equal && ax().aspect[] isa P.Makie.DataAspect
+        end
+        # a CSV of 0.9.7 (no aspect row): an export is the whole view, drawn as it was then (without), also here
+        old = joinpath(dirname(csv), "old_aspect.csv")
+        write(old, join(filter(l -> !startswith(l, "UI,axis_general,aspect,"), readlines(csv)), "\n") * "\n")
+        P.load_and_apply_csv!(old)
+        studio_press!(:run)
+        @test manager.ui[:axis_general][:aspect] === :auto && isnothing(ax().aspect[])
+        # a look preset keeps it; an older look without the key leaves it as it is (looks change what they list)
+        studio_option!(:axis_general, :aspect, :equal)
+        save_plot_preset("aspect_look")
+        studio_option!(:axis_general, :aspect, :auto)
+        set_plot_preset!(:aspect_look)
+        @test manager.ui[:axis_general][:aspect] === :equal
+    end
+    reset_plotter!(); reset_manager!()
+end
 ingroup("figures-1") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin
     # Phase 1 of the publication figures (plans/2026-12-25-review-publication-plan.md §5): the private
     # `_render_panel!` / `_render_panel_csv!` draw what the export draws into a layout of another figure.
@@ -8228,6 +8342,49 @@ ingroup("figures-1") && @testset "Shared guides with font files: fonts compared 
     @test occursin(repr(normpath(abspath(fa))), err) && occursin(repr(normpath(abspath(fb))), err)
     @test occursin("DejaVu Sans", err) && occursin("Noto Sans", err) && !occursin("…\" vs", err)
     @test !isfile(joinpath(paper, "other.png"))
+    fresh_studio!()
+end
+
+ingroup("figures-1") && @testset "Figure panels with an equal aspect (R5, headless)" begin
+    # a panel drawn with `axis_general.aspect = :equal` is laid out with its true height before the page is fitted:
+    # its plot area has the ratio of its limits, the report says `aspect = "equal"`; a panel without it is as before
+    P = PDEStudio
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    @eval Main aspect_page(p) = (xs = collect(range(0.0, 2.0, length = 41)); ys = collect(range(0.0, 1.0, length = 21));
+                                 create_sim_data((xs, ys), [sin(3x) * cos(2y) for x in xs, y in ys], p))
+    launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :aspect_page)); style = :heatmap)
+    studio_export(joinpath(paper, "auto"); formats = [:png])
+    studio_option!(:axis_general, :aspect, :equal)
+    studio_export(joinpath(paper, "equal"); formats = [:png])
+    reset_plotter!(); reset_manager!()
+    file = joinpath(paper, "aspect.figure.toml")
+    write(file, """
+    [figure]
+    version = 1
+    width = 16
+    [[panel]]
+    id = "a"
+    csv = "equal.csv"
+    row = 1
+    col = 1
+    [[panel]]
+    id = "b"
+    csv = "auto.csv"
+    row = 1
+    col = 2
+    """)
+    files = render_figure(file; formats = [:png])
+    report = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    a, b = report["panel"]
+    box_ratio(e) = e["first_axis_box"][4] / e["first_axis_box"][3]
+    lims_ratio(e) = (l = e["first_axis_limits"]; (l[4] - l[2]) / (l[3] - l[1]))
+    @test a["aspect"] == "equal" && isapprox(box_ratio(a), lims_ratio(a); rtol = 1e-3) && isapprox(box_ratio(a), 0.5; rtol = 1e-3)
+    @test !haskey(b, "aspect") && !isapprox(box_ratio(b), lims_ratio(b); rtol = 0.05)
+    # the same width on the page: the axis width is kept, only the height follows
+    @test isapprox(a["first_axis_box"][3], b["first_axis_box"][3]; rtol = 1e-3)
     fresh_studio!()
 end
 

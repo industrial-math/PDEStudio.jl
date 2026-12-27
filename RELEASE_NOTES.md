@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- New: `studio_option!(:axis_general, :aspect, :equal)` (or *UI → Axis General → aspect*) draws 2D plots with equal
+  units on x and y; exports keep the axis width and take the height from the limits. Old state files draw as before.
+
 ## 0.9.7 - 2026-12-27
 
 - Fixed: a long legend at the top or bottom is wrapped into rows instead of being cut off (window and exports);

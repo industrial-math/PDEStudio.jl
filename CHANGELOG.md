@@ -4,6 +4,18 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Equal aspect of 2D plots.** The look option `axis_general.aspect` (`:auto`, the default, or `:equal`; a row with
+  a **›** button on *UI → Axis General*, `studio_option!(:axis_general, :aspect, :equal)`) draws one unit of x as long
+  as one unit of y in heatmaps, contours and 2D particle plots. Exports and `render_figure` panels keep the axis
+  width (`axis_size`, else the window's Plot Width) and take the height from the drawn limits (a height in
+  `axis_size` is not used then); in a comparison grid with other limits per subplot each keeps its own ratio. The
+  window fits the plot area into its cell. 1D and 3D plots and log or symlog axes are drawn as with `:auto`
+  (`describe_studio` says why). `studio_state().plots[i].aspect` reports what is drawn, the render report gives such a
+  panel `aspect = "equal"` (additive). The option is stored in state files and looks (additive key); an export written
+  before it is drawn without it.
+
 ## 0.9.7 - 2026-12-27
 
 ### Fixed

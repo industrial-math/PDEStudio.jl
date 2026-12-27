@@ -326,7 +326,8 @@ function _axis_view(i, ax)
                 azimuth = round(mod(rad2deg(ax.azimuth[]), 360.0), digits = 2),
                 elevation = round(rad2deg(ax.elevation[]), digits = 2))
     end
-    return (plot = i, xlims = lims[1], ylims = lims[2], scales = (x = _scale_state(ax.xscale[], :x_axis), y = _scale_state(ax.yscale[], :y_axis)))
+    return (plot = i, xlims = lims[1], ylims = lims[2], scales = (x = _scale_state(ax.xscale[], :x_axis), y = _scale_state(ax.yscale[], :y_axis)),
+            aspect = ax.aspect[] isa DataAspect ? :equal : :auto)
 end
 
 # The scale an axis draws with: `kind` (`:linear`, `:log`, `:symlog`), the linear range of a symlog scale
@@ -749,6 +750,11 @@ function describe_studio(io::IO = stdout)
                          "azimuth $(p.azimuth)°, elevation $(p.elevation)°" :
                          "x ∈ $(_fmt_lims(p.xlims)), y ∈ $(_fmt_lims(p.ylims))"
         println(io, "  plot $(p.plot): \"$(p.title)\" [$(p.xlabel) | $(p.ylabel)$(p.is_3d ? " | " * p.zlabel : "")] $lims")
+        # (an equal aspect asked for: drawn, or why not)
+        no_aspect = _equal_aspect_reason(_plot_axes()[p.plot])
+        isnothing(no_aspect) || println(io, "    aspect: equal asked for (axis_general.aspect), not applied: ", no_aspect)
+        !p.is_3d && p.aspect === :equal &&
+            println(io, "    aspect: equal (one unit of x as long as one of y; exports keep the axis width, the height follows)")
         if !p.is_3d
             for (a, sc) in pairs(p.scales)
                 sc.kind === :symlog && println(io, "    $a axis: symlog, linear for |$a| ≤ $(_fmt_value(sc.linthresh)), logarithmic beyond")
@@ -1366,8 +1372,9 @@ _press!(name::Symbol) = (manager.widgets[_STUDIO_BUTTONS[name][1]].clicks[] += 1
 The options of the look (the *UI* tab), by scope: `:plot_style` (colours, colormap, line width, levels, …),
 `:labels` (title and axis labels; a label enclosed in dollar signs, `"\$\\delta\$"` or `L"\\delta"`, is drawn as math),
 `:axis_general` (font sizes, and `font`: the font of all text of the plots, `"default"`, the exact name of an
-installed font such as `"Liberation Serif"`, or the path of a font file; an unknown one is refused), and
-`colorbar_gap` (the space between a 3D plot and its colourbar), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
+installed font such as `"Liberation Serif"`, or the path of a font file; an unknown one is refused),
+`colorbar_gap` (the space between a 3D plot and its colourbar) and `aspect` (`:auto`, or `:equal`: one unit of x as
+long as one unit of y in the 2D plots, see [`studio_option!`](@ref)), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
 plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, limits, ticks, …), `:hud` and
 `:outliers_extrema`. `:y_axis_1d` also has `transform`, the display transform of the 1D curves (`:none`, `:abs`,
 `:change`, `:relative_change`, `:abs_relative_change`, `:diff`, `:ratio_to`; see `PDEStudio.CURVE_TRANSFORMS`), and
@@ -1403,6 +1410,11 @@ status line. `studio_option!(:y_axis_1d, :transform, :abs_relative_change)` draw
 report; the data is not changed. `studio_option!(:y_axis_1d, :log_floor, 1e-16)` draws the zeros of a log axis at
 1e-16 (an exactly conserved quantity stays visible), `studio_option!(:y_axis_1d, :symlog, true)` switches to a symlog
 scale (and `log_scale` off; switching `log_scale` on switches `symlog` off).
+`studio_option!(:axis_general, :aspect, :equal)` draws the 2D plots (heatmaps, contours, 2D particles) with one unit
+of x as long as one unit of y: exports and figure panels keep the axis width (`axis_size`, else the window's Plot
+Width) and take the height from the drawn limits, the window fits the plot area into its cell. 1D and 3D plots and
+log or symlog axes are drawn as with `:auto` ([`describe_studio`](@ref) says why); `studio_state().plots[i].aspect`
+says what is drawn.
 """
 function studio_option!(scope::Symbol, key::Symbol, value)
     _studio_window()

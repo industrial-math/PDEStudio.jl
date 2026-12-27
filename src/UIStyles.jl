@@ -7,6 +7,8 @@ const COLORBAR_SUPPORTED_PLOTS = (:heatmap_flat, :scatter_1d, :scatter_2d, :scat
 const REPLOT_OPTIONS = (:use_color_map, :line_direction, :method_index, :padding, :log_scale, :dashed_lines, :levels, :rasterization_enabled, :rasterization_quality, :legend_label, :data, :markers, :labels, :transform, :transform_reference,
                          :font, :marker_unit, :categorical, :clip_axis, :clip_value, :clip_side, :clip_thickness, :symlog, :linthresh, :log_floor)
 const LAYOUT_OPTIONS = (:plot_style, :compare_target, :compare_columns, :compare_values, :compare_link, :line_target, :line_values, :legend_base, :legend_add, :plot_width, :plot_height)
+# The values of `axis_general.aspect`: the plot area fills its cell, or x and y drawn at the same scale (2D plots)
+const ASPECT_MODES = (:auto, :equal)
 const PLOT_AXIS_OPTIONS = (:x_axis, :y_axis, :z_axis, :u_axis, :component)
 const EXPLORATION_OPTIONS = (:anim_target, :component)
 
@@ -264,6 +266,11 @@ function create_master_ui_dict()
         # the font of all text of the plots (labels, ticks, legend, title, colourbar): "default" (Makie's TeX Gyre
         # Heros), a font name installed on the machine ("Liberation Serif") or the path of a font file (`_plot_fonts`)
         :font           => "default",
+        # the aspect of the 2D plots (heatmaps, contours, 2D particles and lines): :auto (the plot area fills its
+        # cell) or :equal (one unit of x as long as one unit of y). In exports and figure panels the axis width is kept
+        # and the height follows the drawn limits; in the window the plot area is fitted into its cell. Not applied to
+        # 1D plots, 3D plots and log or symlog axes (`_equal_aspect_reason`)
+        :aspect         => :auto,
     )
     
     master[:labels] = Dict{Symbol, Any}(
