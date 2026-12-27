@@ -243,7 +243,8 @@ function _note_uneven_resampling!(params::ParamDict, info, res::Tuple, dim_keys:
     path = info.path
     key = string(path, '#', mtime(path))
     uneven = get!(manager.stored_uneven_axes, key) do
-        raw = load_sim_data(params, Val(:raw))
+        # (only for the warning: data that can't be read here is loaded, or reported, as before)
+        raw = try load_sim_data(params, Val(:raw)) catch e; _is_interrupt(e) && rethrow(); nothing end
         raw isa ESimData ? Bool[_is_uneven_axis(ax) for ax in raw.axes] : Bool[]
     end
     for d in finer
