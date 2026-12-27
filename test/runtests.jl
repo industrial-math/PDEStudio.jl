@@ -5810,6 +5810,96 @@ ingroup("rendering") && @testset "Run file lists of any type, External Series wi
     reset_plotter!()
 end
 
+ingroup("rendering") && @testset "External Series in the order added: series_order, old files alphabetical (B5, headless)" begin
+    # B5: the series were drawn alphabetically (`data` is a Dict); they follow the order added now, kept in the look key
+    # `series_order`. Files written before it have no `series_order` and draw alphabetically, as then.
+    fresh_studio!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    launch_plotter(test_advection_1d(); style = :lines_1d)
+    studio_set!(:x_axis => :x, :u_axis => :Solution)
+    ui() = manager.ui[:series]
+    shown() = first.(PDEStudio._shown_series())
+    legend() = filter(in(Set(keys(ui()[:data]))), PDEStudio._collect_legend_elements(manager.ui[:plot_style])[2])
+    series_colors() = [p.color[] for p in first(PDEStudio._plot_axes()).scene.plots
+                       if haskey(p, :label) && p.label[] == "External Series" && p isa Makie.ScatterLines]
+    xs = [0.1, 0.5, 0.9]
+    add!(name, y) = studio_add_series!(name, xs, y; style = :markers_lines)
+
+    # 1. legend, colours and markers in the order added; the same label again keeps its place
+    add!("zeta", [0.2, 0.4, 0.6]); add!("alpha", [0.6, 0.4, 0.2]); add!("mid", [0.0, 0.1, 0.0])
+    @test ui()[:series_order] == ["zeta", "alpha", "mid"]
+    @test shown() == ["zeta", "alpha", "mid"] && legend() == ["zeta", "alpha", "mid"]
+    k0 = length(manager.methods[])
+    colors = manager.ui[:plot_style][:colors]
+    @test series_colors() == [Makie.to_color(colors[mod1(k0 + j, end)]) for j in 1:3]
+    add!("alpha", [0.5, 0.4, 0.3])
+    @test shown() == ["zeta", "alpha", "mid"] && ui()[:data]["alpha"][1] == (0.1, 0.5)
+
+    # 2. the option: typed lists reorder; unlisted labels follow alphabetically, unknown ones are ignored
+    studio_option!(:series, :series_order, ["mid", "zeta"])
+    @test shown() == ["mid", "zeta", "alpha"] && legend() == ["mid", "zeta", "alpha"]
+    studio_option!(:series, :series_order, Any[:alpha, "gone", "alpha"])
+    @test shown() == ["alpha", "mid", "zeta"]
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_order, "zeta"))
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_order, [1, 2]))
+    @test isnothing(PDEStudio._invalid_ui_reason(:series_order, String[]))
+    @test_throws ArgumentError studio_option!(:series, :series_order, Dict("a" => 1))
+    # a series added after a reorder goes to the end, the shown order kept as a list of all labels
+    add!("beta", [0.3, 0.3, 0.3])
+    @test ui()[:series_order] == ["alpha", "mid", "zeta", "beta"] && shown()[end] == "beta"
+    # the window: the row on UI → External Series, typed into
+    show_tab!(:ui); show_editor_page!(:ui, :series)
+    i = findfirst(==(:series_order), manager.editor_row_keys)
+    @test !isnothing(i)
+    manager.widgets[Symbol("editor_row_", i, "_text")].stored_string[] = "[\"beta\", \"zeta\"]"; yield()
+    @test shown() == ["beta", "zeta", "alpha", "mid"]
+    @test_logs (:warn, r"not a valid order of series") match_mode = :any (manager.widgets[Symbol("editor_row_", i, "_text")].stored_string[] = "42"; yield())
+    @test shown() == ["beta", "zeta", "alpha", "mid"]
+    # clearing empties the order; the next session starts anew
+    studio_clear_series!()
+    @test isempty(ui()[:series_order])
+    add!("zeta", [0.2, 0.4, 0.6]); add!("alpha", [0.6, 0.4, 0.2]); add!("mid", [0.0, 0.1, 0.0])
+    @test shown() == ["zeta", "alpha", "mid"]
+
+    # 3. round trip through CSV and TOML: the order, legend and picture come back
+    dir = mktempdir()
+    shot(name) = Makie.FileIO.load(only(filter(endswith(".png"), quiet(() -> studio_export(joinpath(dir, name); formats = [:png])))))
+    img = shot("new")
+    for fmt in (:csv, :toml)
+        @test PDEStudio.save_params_to_csv("rt", dir, Dict("Save Type" => "Test"); format = fmt)
+        set_plot_preset!()
+        @test isempty(ui()[:data]) && isempty(ui()[:series_order])
+        PDEStudio.load_and_apply_csv!(joinpath(dir, "rt.$fmt"))
+        studio_press!(:run)
+        @test ui()[:series_order] == ["zeta", "alpha", "mid"] && legend() == ["zeta", "alpha", "mid"]
+        @test shot("rt_$fmt") == img
+    end
+    @test any(==("series_order = [\"zeta\", \"alpha\", \"mid\"]"), readlines(joinpath(dir, "rt.toml")))
+
+    # 4. a file written before the key (the rows of 0.9.6: no series_order) draws alphabetically, also into a studio
+    #    that holds another order of the same labels; a series added then goes after them
+    PDEStudio.save_params_to_csv("cur", dir, Dict("Save Type" => "Test"); format = :csv)
+    PDEStudio.save_params_to_csv("cur", dir, Dict("Save Type" => "Test"); format = :toml)
+    write(joinpath(dir, "old.csv"), join(filter(l -> !startswith(l, "UI,series,series_order,"), readlines(joinpath(dir, "cur.csv"))), "\n") * "\n")
+    write(joinpath(dir, "old.toml"), join(filter(l -> !startswith(l, "series_order ="), readlines(joinpath(dir, "cur.toml"))), "\n") * "\n")
+    for fmt in (:csv, :toml)
+        @test !occursin("series_order", read(joinpath(dir, "old.$fmt"), String))
+        studio_option!(:series, :series_order, ["mid", "zeta", "alpha"])   # (the studio's order before the load)
+        PDEStudio.load_and_apply_csv!(joinpath(dir, "old.$fmt"))
+        studio_press!(:run)
+        @test isempty(ui()[:series_order]) && shown() == ["alpha", "mid", "zeta"] && legend() == ["alpha", "mid", "zeta"]
+        @test series_colors() == [Makie.to_color(colors[mod1(k0 + j, end)]) for j in 1:3]
+    end
+    add!("beta", [0.3, 0.3, 0.3])
+    @test shown() == ["alpha", "mid", "zeta", "beta"]
+    # 5. changed axes replace the series and their order
+    studio_set!(:u_axis => :Solution, :x_axis => :t)
+    quiet(() -> add!("t1", [1.0, 2.0, 3.0]))
+    @test ui()[:series_order] == ["t1"]
+    studio_clear_series!()
+    reset_plotter!()
+end
+
 ingroup("rendering") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
     fresh_studio!()
     # A solution whose mass drifts by a known amount: M(t) = M(0)(1 + a t²); `:conserved` keeps it exactly

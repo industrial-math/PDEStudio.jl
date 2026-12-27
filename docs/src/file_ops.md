@@ -516,7 +516,10 @@ refused before anything is written), and no state writer overwrites an existing 
     of each line as before. Rows with a missing or non-numeric value in a column read are left out. The same page
     has `series_styles` (a series' own look: `Dict("paper" => Dict(:style => :markers, :marker => :rect,
     :marker_size => 12))`, with `:style` one of `:lines`, `:markers`, `:markers_lines`, and `:line_style`,
-    `:line_width` optional) and `series_errors` (`Dict("paper" => [(down, up), …])`, one pair per point). Scripts
+    `:line_width` optional), `series_errors` (`Dict("paper" => [(down, up), …])`, one pair per point) and
+    `series_order` (the labels in the order the series were added, `["paper", "fit"]`: legend entries, colours and
+    markers follow it; series it doesn't list come after, alphabetically, so a look written before the key draws them
+    alphabetically as before; to reorder, type the list). Scripts
     use `studio_add_series!(label, x, y; style, marker, errors, …)` or `studio_add_series!(path; x = :t, y = :CD_cv,
     errors = :err, group = :case)`. The points are copied into the look: an exported state CSV dropped into the
     studio draws the series again without the table.

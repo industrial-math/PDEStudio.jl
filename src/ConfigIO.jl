@@ -1009,6 +1009,10 @@ function load_and_apply_csv!(parsed::Dict, raw = nothing; config = nothing, sour
             set_ui_opt!(scope, key, val)
         end
     end
+    # External Series from a file without `series_order` (written before it): drawn alphabetically, as then, not in
+    # the order of series the studio held before that happen to share labels
+    series_rows = get(get(parsed, "UI", Dict()), "series", Dict())
+    haskey(series_rows, "data") && !haskey(series_rows, "series_order") && set_ui_opt!(:series, :series_order, String[])
     # A look written before the particle pictures (marker unit, categorical colours, clip) draws as it was drawn:
     # options of `plot_style` it doesn't name get their defaults instead of keeping the current ones
     style_scopes = [d for (sc, d) in get(parsed, "UI", Dict()) if _ui_template_scope(Symbol(sc)) === :plot_style]
