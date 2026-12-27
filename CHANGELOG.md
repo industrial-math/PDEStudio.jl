@@ -4,6 +4,8 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.9.7 - 2026-12-27
+
 ### Fixed
 
 - **Legends above or below the plots wrap instead of running off the figure.** A detached legend at the top or bottom
