@@ -6,6 +6,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+## 0.9.7 - 2026-12-27
+
 - Fixed: a long legend at the top or bottom is wrapped into rows instead of being cut off (window and exports);
   exports with such a legend get taller (or wider), the axes keep their size.
 
