@@ -4,7 +4,22 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- **Shared guides: `collapse = true` gives the hidden guides' space back.** An optional key of a `[[guide]]` table
+  of a figure manifest: the members' own legends or colourbars are taken out of their panels' layouts, and a row or
+  column they had to themselves (a detached legend's, a colourbar's) is removed with its gap, so no empty band is left
+  above, below or beside the plot areas. Plot areas keep their size and limits but move. The default (`false`, or no
+  key) keeps the space as before; the render report's guide entry gets `collapse = true` and no `removed_boxes`.
+
 ### Fixed
+
+- **Text cut at the page edge in `render_figure`.** With the manifest's default `margin = 0`, the half of the last x
+  tick label that overhangs the plot area (Makie's layout doesn't count it), or the glyphs of an outer axis label,
+  reached over the page's edge and were cut ("45" drawn as "4"). Text over an edge now widens the page margin on that
+  side by as much; the page keeps its width and the panels are scaled to fit, and the report's operations list it.
+  Pages whose texts lie inside the page are unchanged; most pages with `margin = 0` change slightly (a few points of
+  margin, a slightly smaller page scale).
 
 - **Shared guides of panels with a font file.** A `[[guide]]` of panels whose font is given by a file
   (`axis_general.font` = a path) was always refused ("disagree in glyph of entry 1"): the file is read again for each
