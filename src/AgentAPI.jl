@@ -1700,8 +1700,8 @@ All of it is the UI scope `series` (`data`: `Dict("label" => [(x, u), …])`, `s
 CSV dropped into the studio draws the series again. In the window, **Load** or a drop of a CSV file that isn't a
 studio CSV adds it the same way, named after the file: the columns named by the options `csv_x`, `csv_y`,
 `csv_errors` (`"e"` or `"low, high"`) and `csv_group` of that page, the first two numbers of each line where they
-are empty. Without an open studio `studio_add_series!` throws an `ArgumentError` (the series belong to the axes it
-shows); `studio_clear_series!` works without one.
+are empty. Without an open studio, or in a studio with no data plotted yet (no configuration bound), `studio_add_series!`
+throws an `ArgumentError` (the series belong to the axes it shows); `studio_clear_series!` works without one.
 """
 function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y::AbstractVector{<:Real}; color = nothing,
                             style = nothing, marker = nothing, marker_size = nothing, line_style = nothing,
@@ -1732,9 +1732,17 @@ function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y:
         haskey(ui, key) || (ui[key] = Dict{String, Any}())
     end
     x_sel = haskey(manager.widgets, :x_axis) ? something(_menu_value(:x_axis), :none) : :none
-    vertical = something(_series_vertical(), :none)   # (the dependent field of a 1D plot, the y variable of a 2D one)
-    vertical === :none && haskey(manager.widgets, :plot_style) &&
-        throw(ArgumentError("studio_add_series!: a 3D plot has no plane for the series; choose a 1D or 2D style first"))
+    shown = _series_vertical()   # (the dependent field of a 1D plot, the y variable of a 2D one; `nothing` in 3D)
+    if haskey(manager.widgets, :plot_style)
+        isnothing(shown) &&
+            throw(ArgumentError("studio_add_series!: a 3D plot has no plane for the series; choose a 1D or 2D style first"))
+        # (a 1D or 2D style with no variable chosen yet: no configuration is bound, so there are no axes to draw on)
+        shown === :none &&
+            throw(ArgumentError("studio_add_series!: no data is plotted yet, so the series has no axes to belong to: " *
+                                "bind a configuration first (`launch_plotter(config)`, `set_sim_config!(config)` and " *
+                                "*Run Simulation*), then choose the x axis and the vertical variable (`studio_set!`)"))
+    end
+    vertical = something(shown, :none)
     if !isempty(ui[:data]) && (ui[:x_axis] !== x_sel || ui[:y_axis] !== vertical)
         @warn "The External Series were added for $(ui[:x_axis]) / $(ui[:y_axis]); the plot now shows $x_sel / $vertical: " *
               "they are replaced."

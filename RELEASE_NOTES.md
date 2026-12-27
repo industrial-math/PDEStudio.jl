@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Fixed: `launch_plotter(files)` and `set_sim_config!(files)` take any vector of paths (e.g.
+  `filter(!isnothing, s.files)`); a `nothing` entry is refused with a clear message.
+
 ## 0.9.6 - 2026-12-26
 
 - New: `render_figure("fig.figure.toml")` composes a page of exported panel CSVs (a small TOML manifest gives the
