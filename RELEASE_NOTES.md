@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed: External Series are drawn in the order added (legend, colours, markers), kept in the new look key
+  `series_order`; files written before it draw their series alphabetically, as before.
+
 ## 0.9.7 - 2026-12-27
 
 - Fixed: a long legend at the top or bottom is wrapped into rows instead of being cut off (window and exports);

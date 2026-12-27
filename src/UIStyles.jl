@@ -307,7 +307,9 @@ function create_master_ui_dict()
     # colour (label => a colour, or the name of a method, whose colour it takes), `series_styles` its own look (label =>
     # Dict(:style => :lines | :markers | :markers_lines, :marker, :marker_size, :line_style, :line_width), each optional:
     # the scope's options below otherwise), `series_errors` its error bars (label => [(down, up), …], one per point,
-    # the lengths below and above the value). `csv_x`, `csv_y`, `csv_errors` (one column, or two: "low, high") and
+    # the lengths below and above the value), `series_order` the order of legend entries, colours and markers (the
+    # labels as added; labels it doesn't list follow alphabetically, so a look written before the key draws as then).
+    # `csv_x`, `csv_y`, `csv_errors` (one column, or two: "low, high") and
     # `csv_group` name the columns of a CSV with a header that Load / a drop reads (empty: the first two numbers).
     master[:series] = Dict{Symbol, Any}(
         :visible     => true,
@@ -315,6 +317,7 @@ function create_master_ui_dict()
         :series_colors => Dict{String, Any}(),
         :series_styles => Dict{String, Any}(),
         :series_errors => Dict{String, Any}(),
+        :series_order => String[],
         :csv_x       => "",
         :csv_y       => "",
         :csv_errors  => "",
