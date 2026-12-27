@@ -60,8 +60,15 @@ begins and ends with a dollar sign as text, add a space at one end. A `LaTeXStri
 (`L"error $\epsilon$"`) is drawn as math in the window but read back from a CSV as text: write the whole label as
 math instead (`L"$\mathrm{error}\ \epsilon$"`). The same rule holds for the names the plot shows by default: a
 name given with `set_label!` (a dimension, field, component or method: `set_label!(:x, raw"$\xi$")`) or the label of
-an External Series is math in the default axis and colourbar labels and in the legend when it is math as a whole;
-texts composed of a name and more (`$\rho$ (Euler)`, the titles `name = value`) stay text.
+an External Series is math in the default axis and colourbar labels and in the legend when it is math as a whole.
+Texts the studio composes of such names and more (the titles `$t$ = 0.25`, a transformed label `|$\rho$|`, a legend
+entry `$\rho$ (paper)`) are drawn as mixed text and math, but only when nothing can go wrong: every part in dollar
+signs must be a name that is math as a whole (given with `set_label!`, `set_value_label!` or an External Series
+label), the text around them must not contain the characters TeX reads as commands (`\ { } _ ^ ~`, e.g. a method
+`mood_u2`), and the math engine must lay the text out; otherwise the text is drawn as it is, dollar signs included.
+The text parts of a mixed text are set in the math font (Computer Modern, not bold in titles), as Makie draws any
+`LaTeXString`. The options above keep the whole-text rule: `$5 to $10` typed as a label is text. A name the math
+engine can't lay out (`$\frac{1$`) is drawn as text instead of failing the plot.
 
 **Font.** `font` on *Axis General* is the font of all text of the plots: axis and tick labels, title, legend,
 colourbar and insets, in the window and in exports. `default` is Makie's TeX Gyre Heros; otherwise give the exact
