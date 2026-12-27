@@ -65,8 +65,10 @@ Registers a custom display name for a backend Symbol: a method (`set_label!(:rk4
 (`set_label!(:Grid_Ns__1, "N")` instead of the automatic "Grid Ns[1]"), a statistic or a dimension. It is used in
 menus, axis labels, titles, legends and slider labels. Labels only change what is displayed; files always store the
 backend names. A label that is math as a whole (`set_label!(:x, raw"\$\\xi\$")`) is drawn as math in the default
-axis and colourbar labels and in the legend, as the `labels` options are; texts composed of it and more (titles
-`name = value`, "`\$\\rho\$` (Euler)") stay text.
+axis and colourbar labels and in the legend, as the `labels` options are. Texts the studio composes of such names
+and more (titles `name = value`, a transformed label "|`\$\\rho\$`|", legend entries) are drawn as mixed text and math
+when that is safe (each part in dollar signs is such a name, no TeX characters `\\ { } _ ^ ~` in the text around
+them), else as text; the text parts are then set in the math font.
 """
 function set_label!(sym::Symbol, label::AbstractString)
     return manager.labels[sym] = String(label)

@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed pictures: titles, labels and legend entries composed of names that are math as a whole (`$t$ = 0.25`) are
+  drawn as mixed text and math where that is safe (set in the math font), else as text.
+
 ## 0.9.7 - 2026-12-27
 
 - Fixed: a long legend at the top or bottom is wrapped into rows instead of being cut off (window and exports);

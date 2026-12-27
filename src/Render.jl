@@ -939,9 +939,9 @@ function _draw_category_legend!(plot_layout::GridLayout, i::Int, field)
     _no_marker(mrk) && (mrk = :circle)
     elems = [Makie.MarkerElement(color = pal[k], marker = mrk, markersize = Float32(ui_gen[:ticklabel_size])) for k in eachindex(levels)]
     labels = String[_category_label(field, v) for v in levels]
-    title = _math_label(ui_lbl[:colorbar_label] == "default" ? frontend_key(field) : ui_lbl[:colorbar_label])
+    title = ui_lbl[:colorbar_label] == "default" ? _composed_math_label(frontend_key(field)) : _math_label(ui_lbl[:colorbar_label])
     try
-        leg = Legend(plot_layout[(shared ? cb_list[1] : cb_list[i])...], elems, Any[_math_label(l) for l in labels], title;
+        leg = Legend(plot_layout[(shared ? cb_list[1] : cb_list[i])...], elems, Any[_composed_math_label(l) for l in labels], title;
                      labelsize = ui_gen[:ticklabel_size], titlesize = ui_gen[:label_size], framevisible = false,
                      tellheight = false, tellwidth = true, valign = :center, nbanks = length(levels) > 10 ? 2 : 1)
         push!(manager.category_legends, leg)
