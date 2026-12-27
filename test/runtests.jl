@@ -5595,6 +5595,107 @@ ingroup("rendering") && @testset "Bug hunt 2026-12-08: plot rendering (headless)
     @test occursin("upwind", csv) && !occursin("Exact", csv)
 end
 
+ingroup("rendering") && @testset "Grids at their own points: the display resolution as a limit (B4, headless)" begin
+    fresh_studio!()
+    P = PDEStudio
+    @eval Main grid_own_table(p) = create_sim_data(collect(Float64, p[:xs]), collect(Float64, p[:ys]), p)
+    @eval Main grid_own_square(p) = (g = collect(range(0.0, 1.0, length = p[:n]));
+                                     create_sim_data((g, g), [sin(3x) * cos(2y) + (x > 0.5) for x in g, y in g], p))
+    @eval Main grid_own_uneven(p) = (xs = [(i / (p[:n] - 1))^2 for i in 0:p[:n]-1]; create_sim_data(xs, sin.(3 .* xs), p))
+    logs_of(f) = first(Test.collect_test_logs(f; min_level = Base.CoreLogging.Info))
+    has_log(logs, r) = any(l -> occursin(r, string(l.message)), logs)
+    only_cache() = only(values(manager.caches[1]))
+    xs = [0.0, 0.005, 0.05, 0.5, 2.0, 100.0]
+    table = SimulationConfig(create_param_dict(:sim_func_name => :grid_own_table, :xs => xs,
+                                               :ys => [1.0, 0.9995, 0.994, 0.94, 0.77, 0.05]))
+    square(n) = SimulationConfig(create_param_dict(:sim_func_name => :grid_own_square, :n => n))
+
+    # 1. The handover's table (six uneven points) is drawn at its six points without set_resolution!
+    logs = logs_of(() -> launch_plotter(table; style = :scatter_lines))
+    @test only_cache().obs_x[] == xs && !has_log(logs, r"Resampling")
+    @test isempty(manager.resolution_set) && P.get_resolution(:x) == 100   # (the setting is unchanged: a limit)
+
+    # 2. A 31 × 31 grid loads as 31 × 31 (no "Resampling" Info), and its run file stays byte for byte as it was, with
+    #    the conversion cache off and on
+    cfg = square(31)
+    run_all_simulations(cfg)
+    files = filter(endswith(".jld2"), readdir(joinpath(get_save_path(), "data"); join = true))
+    stored = Dict(f => read(f) for f in files)
+    set_compute!(false)
+    for cache in (false, true)
+        enable_cache!(cache)
+        logs = logs_of(() -> launch_plotter(cfg; style = :heatmap))
+        d = only(values(studio_data(1).methods))
+        @test size(d.u) == (31, 31) && length(d.x) == 31 && !has_log(logs, r"Resampling")
+        @test all(f -> read(f) == stored[f], files)
+    end
+    enable_cache!(false); set_compute!(true)
+
+    # 3. A resolution set by the user wins: set_resolution!(:x, 200) still resamples (also above the grid's points)
+    set_resolution!(:x, 200)
+    @test :x in manager.resolution_set
+    logs = logs_of(() -> launch_plotter(cfg; style = :heatmap))
+    @test size(only(values(studio_data(1).methods)).u) == (200, 31) && has_log(logs, r"Resampling")
+    reset_manager!()
+    @test isempty(manager.resolution_set)
+
+    # 4. A finer uneven axis is still resampled to even points, with one warning for the whole load (two runs)
+    @test P._is_uneven_axis([0.0, 0.1, 0.4, 1.0]) && !P._is_uneven_axis(collect(range(0.0, 3.0, length = 300)))
+    @test !P._is_uneven_axis([0.0, 1.0]) && !P._is_uneven_axis(Float32.(collect(range(0, 1, length = 1000))))
+    uneven = SimulationConfig(create_param_dict(:sim_func_name => :grid_own_uneven),
+                              create_method_dict(:a => create_param_dict(:n => 300), :b => create_param_dict(:n => 320)),
+                              [:a, :b])
+    logs = logs_of(() -> launch_plotter(uneven; style = :lines))
+    warns = filter(l -> l.level == Base.CoreLogging.Warn && occursin("uneven", string(l.message)), logs)
+    @test length(warns) == 1
+    @test occursin("x: 300 uneven points → 100 even ones", string(only(warns).message)) &&
+          occursin("x: 320 uneven points", string(only(warns).message)) &&
+          occursin("set_resolution!(:x, n)", string(only(warns).message))
+    @test all(c -> length(c.obs_x[]) == 100, values(manager.caches[1]))
+    @test studio_state().status.level === :warn && occursin("uneven", studio_state().status.text)
+    # (shown again: the data comes from the plot cache, nothing warns; an even fine grid never warns)
+    logs = logs_of(() -> studio_set!(:plot_style => :scatter_lines))
+    @test !has_log(logs, r"uneven")
+    logs = logs_of(() -> launch_plotter(square(150); style = :heatmap))
+    @test !has_log(logs, r"uneven") && size(only(values(studio_data(1).methods)).u) == (100, 100)
+
+    # 5. State files: the data resolutions set are a row of their own, so an export loads as it was drawn; a file
+    #    without the row (written by 0.9.6 or earlier: every Resolution_Base row) keeps its resolutions exactly
+    for fmt in (:csv, :toml)
+        reset_manager!()
+        launch_plotter(cfg; style = :heatmap)
+        dir = mktempdir()
+        @test P.save_params_to_csv("own", dir, Dict{String, Any}(); format = fmt)
+        file = joinpath(dir, "own." * string(fmt))
+        @test occursin("resolution_set", read(file, String))
+        set_resolution!(:y, 7)                                  # (a session setting the file replaces)
+        P.load_and_apply_csv!(file)
+        @test isempty(manager.resolution_set)
+        launch_plotter(cfg; style = :heatmap)
+        @test size(only(values(studio_data(1).methods)).u) == (31, 31)
+        set_resolution!(:x, 40)
+        @test P.save_params_to_csv("set", dir, Dict{String, Any}(); format = fmt)
+        reset_manager!()
+        P.load_and_apply_csv!(joinpath(dir, "set." * string(fmt)))
+        @test manager.resolution_set == Set([:x]) && P.get_resolution(:x) == 40
+    end
+    reset_manager!()
+    old = joinpath(mktempdir(), "old.csv")   # (the Config rows a 0.9.6 export writes)
+    write(old, "Category,Scope,Parameter,Value\nConfig,Dimensions,allowed_dims,\"(:x, :y, :z, :t)\"\n" *
+               "Config,Dimensions,max_params,2\nConfig,Resolution_Base,t,50\nConfig,Resolution_Base,x,100\n" *
+               "Config,Resolution_Base,y,100\nConfig,Resolution_Base,z,100\n")
+    P.load_and_apply_csv!(old)
+    @test manager.resolution_set == Set([:t, :x, :y, :z])
+    launch_plotter(cfg; style = :heatmap)
+    @test size(only(values(studio_data(1).methods)).u) == (100, 100)   # (drawn as 0.9.6 drew it)
+    reset_manager!()
+    bad = joinpath(mktempdir(), "bad.csv")
+    write(bad, "Category,Scope,Parameter,Value\nConfig,Dimensions,resolution_set,3\nConfig,Resolution_Base,x,60\n")
+    @test_logs (:warn, r"Ignoring the Dimensions row resolution_set") match_mode = :any P.load_and_apply_csv!(bad)
+    @test manager.resolution_set == Set([:x])
+    reset_manager!()
+end
+
 ingroup("rendering") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
     fresh_studio!()
     # A solution whose mass drifts by a known amount: M(t) = M(0)(1 + a t²); `:conserved` keeps it exactly

@@ -170,7 +170,7 @@ const _TOML_TEMPLATES = Dict{NTuple{3, String}, Any}(
     ("Scene", "Layout", "compare_link") => :none, ("Scene", "Layout", "legend_base") => :none,
     ("Scene", "Layout", "legend_add") => :none, ("Scene", "Layout", "line_target") => :none,
     ("Scene", "Exploration", "anim_target") => :none,
-    ("Config", "Dimensions", "allowed_dims") => (:x,),
+    ("Config", "Dimensions", "allowed_dims") => (:x,), ("Config", "Dimensions", "resolution_set") => (:x,),
     ("Simulation", "Config", "methods") => Symbol[], ("Simulation", "Config", "defaults") => Symbol[],
     ("Metadata", "General", "statistics") => String[], ("Metadata", "General", "run_files") => String[],
     ("Metadata", "General", "code_outside_sources") => String[], ("Metadata", "General", "opened_files") => String[],

@@ -928,20 +928,42 @@ function _warn_unknown_scopes(parsed::Dict)
     return nothing
 end
 
+# Which data resolutions of a loaded state file are set (used exactly) and which are limits (coarser grids at their
+# own points): the file's `Config, Dimensions, resolution_set` row says it. A file without it (written before the row
+# existed, or by hand) sets every `Resolution_Base` row it has (`base_set`), so it draws as it did.
+function _apply_resolution_set!(listed, base_set::Vector{Symbol})
+    if isnothing(listed)
+        union!(manager.resolution_set, base_set)
+        return nothing
+    end
+    dims = listed isa Union{Tuple, AbstractVector} ? collect(listed) : listed isa Union{Symbol, AbstractString} ? [listed] : nothing
+    if isnothing(dims) || !all(d -> d isa Union{Symbol, AbstractString} && !isempty(string(d)), dims)
+        @warn "Ignoring the Dimensions row resolution_set = $(repr(listed)): a list of dimensions such as (:x, :t)."
+        union!(manager.resolution_set, base_set)
+        return nothing
+    end
+    empty!(manager.resolution_set)
+    union!(manager.resolution_set, Symbol.(dims))
+    return nothing
+end
+
 function load_and_apply_csv!(parsed::Dict, raw = nothing; config = nothing, sources = String[], blueprint = nothing)
     @info "Applying parsed CSV configuration..."
     _warn_unknown_scopes(parsed)
     cfg = get(parsed, "Config", Dict())
+    base_set = Symbol[]
     for (scope, target) in (("Resolution_Base", manager.resolution_base), ("Resolution_Ref", manager.resolution_ref))
         for (k, v) in get(cfg, scope, Dict())
             n = v isa Real && !(v isa Bool) && isinteger(v) && 1 <= v <= MAX_RESOLUTION ? Int(v) : nothing
             if _valid_resolution(n)
                 target[Symbol(k)] = n
+                scope == "Resolution_Base" && push!(base_set, Symbol(k))
             else
                 @warn "Ignoring the $scope row $k = $(repr(v)): a resolution is a number of points from 1 to $(MAX_RESOLUTION)."
             end
         end
     end
+    _apply_resolution_set!(get(get(cfg, "Dimensions", Dict()), "resolution_set", nothing), base_set)
 
     # --- 1. SIMULATION ---
     if !isnothing(config)
@@ -1540,6 +1562,8 @@ function save_params_to_csv(base_filename::AbstractString, save_dir::AbstractStr
         isnothing(config) || _add_simulation_rows!(rows, config)
         add_row!(rows, "Config", "Dimensions", "allowed_dims", manager.allowed_dims)
         add_row!(rows, "Config", "Dimensions", "max_params", manager.max_params)
+        # (the data resolutions set; the others are limits: coarser grids at their own points)
+        add_row!(rows, "Config", "Dimensions", "resolution_set", Tuple(sort!(collect(manager.resolution_set))))
         for (dim, res) in _sorted_pairs(manager.resolution_base)
             add_row!(rows, "Config", "Resolution_Base", dim, res)
         end
