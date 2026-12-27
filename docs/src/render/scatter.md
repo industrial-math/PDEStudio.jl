@@ -50,8 +50,10 @@ written before them loads with their defaults.
     size. The spacing is PDEStudioCore's `domain.spacing`: for particles the equivalent spacing `(V/N)^(1/DS)` of the
     box of the particle positions and the largest particle count (for a lattice a little less than the lattice
     distance, since the box ends at the outer particles), for a grid the geometric mean of its node distances. The size
-    is the marker's drawn extent: at `1` (`studio_option!(:plot_style, :marker_size, 1.0)`) a circle is one spacing
-    in diameter and squares (`:rect`) one spacing wide, so the markers of a lattice about touch. Markers in data space
+    is the marker's drawn extent for Makie's built-in marker shapes (symbols such as `:circle`, `:rect`, `:utriangle`,
+    `:cross`): at `1` (`studio_option!(:plot_style, :marker_size, 1.0)`) a circle is one spacing in diameter and
+    squares (`:rect`) one spacing wide, so the markers of a lattice about touch. A character marker (`'o'`) is sized
+    as a glyph of that font size and draws smaller than one spacing. Markers in data space
     are ellipses on an axis whose x and y scales differ, and in 3D they get smaller with the distance from the camera.
     With a sweep over the particle count each run uses its own spacing.
 *   **Categorical colours (`:categorical`):** `true` gives each distinct value of the shown field (e.g. the integer
