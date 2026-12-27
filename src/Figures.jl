@@ -954,11 +954,8 @@ function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
         changed = false
         for (g, b) in legends
             across = g.edge in (:top, :bottom) ? 1 : 2           # (the legend's length along its edge)
-            room = b.layoutobservables.suggestedbbox[].widths[across]
-            need = b.layoutobservables.computedbbox[].widths[across]
-            need <= room + 0.5 && continue
-            n = sum(e -> length(last(e)), b.entrygroups[]; init = 0)
-            b.nbanks[] >= max(n, 1) && _legend_misfit(name, g, need, room)
+            _legend_overflows(b, across) || continue
+            b.nbanks[] >= max(_legend_entry_count(b), 1) && _legend_misfit(name, g, _legend_need_room(b, across)...)
             b.nbanks[] = Int(b.nbanks[]) + 1
             changed = true
         end
@@ -982,9 +979,7 @@ function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
     end
     for (g, b) in legends   # (the final layout: a legend still too long, after the last step, fails too)
         across = g.edge in (:top, :bottom) ? 1 : 2
-        room = b.layoutobservables.suggestedbbox[].widths[across]
-        need = b.layoutobservables.computedbbox[].widths[across]
-        need <= room + 0.5 || _legend_misfit(name, g, need, room)
+        _legend_overflows(b, across) && _legend_misfit(name, g, _legend_need_room(b, across)...)
     end
     for (g, b) in legends
         k = Int(b.nbanks[])

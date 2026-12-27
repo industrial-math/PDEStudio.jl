@@ -5327,6 +5327,36 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         PDEStudio.set_ui_opt!(:labels, :y_label, "default"); PDEStudio.set_ui_opt!(:labels, :x_label, "default")
     end
 
+    # B9: a legend above the plots in the window wraps to the plots' width and stays inside the plot area of the
+    # window (beside the controls, not over them), through the legend menus
+    ingroup("plots-1") && @testset "Legend above the plots wraps in the window (B9)" begin
+        reset_plotter!()
+        fig = launch_plotter(test_heat_1d(); style = :lines_1d)
+        display(fig)
+        click_menu!(manager.widgets[:legend_base], :top); click_menu!(manager.widgets[:legend_add], :detached)
+        studio_set!(:plot_width => 1000)
+        leg() = only(filter(b -> b isa Legend, manager.master_fig.content))
+        box(x) = x.layoutobservables.computedbbox[]
+        within(a, b) = minimum(a)[1] >= minimum(b)[1] - 0.5 && maximum(a)[1] <= maximum(b)[1] + 0.5
+        lay() = PDEStudio.Makie.GridLayoutBase.gridcontent(leg()).parent
+        @test leg().nbanks[] == 1
+        for (i, l) in enumerate(["a long series label number one", "a long series label number two", "a third long label"])
+            studio_add_series!(l, [0.0, 0.5, 1.0], [0.1, 0.2, 0.1] .* i; style = :markers)
+        end
+        for w in (1000, 400, 150)
+            studio_set!(:plot_width => w)
+            @test within(box(leg()), box(lay())) && maximum(box(leg()))[1] <= size(manager.master_fig.scene)[1] + 0.5
+        end
+        @test leg().nbanks[] == 7
+        png = joinpath(mktempdir(), "legend_wrap_window.png"); save(png, manager.master_fig)
+        @test isfile(png)
+        studio_set!(:plot_width => 1000)                                 # (wide again: fewer rows)
+        @test 2 <= leg().nbanks[] < 7
+        studio_clear_series!()
+        click_menu!(manager.widgets[:legend_base], :none)
+        reset_plotter!()
+    end
+
     # Particle pictures (R6 a–c) through the widgets: the 3D Scatter page of the UI tab lists the marker unit, the
     # categories and the clip, and typing into its rows redraws (the headless testset at the end checks the API)
     ingroup("plots-2") && @testset "Particle pictures on the 3D Scatter page" begin
@@ -6117,7 +6147,8 @@ ingroup("rendering") && @testset "Particle pictures: markers in spacings, catego
     @test ps()[:marker_unit] === :px && sc().markerspace[] === :pixel && msz() == 8
     studio_option!(:plot_style, :marker_unit, :spacing)
     studio_option!(:plot_style, :marker_size, 1.0)
-    @test sc().markerspace[] === :data && msz() ≈ spacing(12)
+    circ = 0.705f0   # (Makie's :circle is 0.705 of `markersize` wide: size 1 in spacings is a circle one spacing across)
+    @test sc().markerspace[] === :data && msz() ≈ spacing(12) / circ
     # the markers are in data units: the same size in data at two export sizes, twice the pixels on twice the axis
     function marker_px(w)
         studio_set!(:plot_width => w, :plot_height => w)
@@ -6126,11 +6157,11 @@ ingroup("rendering") && @testset "Particle pictures: markers in spacings, catego
         return msz(), msz() * ax.scene.viewport[].widths[1] / ax.finallimits[].widths[1]
     end
     (d1, p1), (d2, p2) = marker_px(300), marker_px(600)
-    @test d1 == d2 ≈ spacing(12) && isapprox(p2 / p1, 2; rtol = 0.05)
+    @test d1 == d2 ≈ spacing(12) / circ && isapprox(p2 / p1, 2; rtol = 0.05)
     studio_option!(:plot_style, :marker_size, 0.5)
-    @test msz() ≈ 0.5 * spacing(12)   # (an option change: the look step)
+    @test msz() ≈ 0.5 * spacing(12) / circ   # (an option change: the look step)
     studio_set!(:K => 6)                           # another run: its spacing
-    @test msz() ≈ 0.5 * spacing(6)
+    @test msz() ≈ 0.5 * spacing(6) / circ
     @test_throws ArgumentError studio_option!(:plot_style, :marker_unit, :mm)
     studio_option!(:plot_style, :marker_unit, :px)
     @test sc().markerspace[] === :pixel && msz() == 0.5
@@ -6225,6 +6256,128 @@ ingroup("rendering") && @testset "Particle pictures: markers in spacings, catego
     studio_clear_clip!()
     reset_plotter!()
     reset_manager!()   # (the look files above set UI options, e.g. the title `clipped`: later testsets start fresh)
+end
+
+ingroup("rendering") && @testset "Markers in spacings: size 1 is the drawn extent (B10, headless)" begin
+    # `marker_unit = :spacing` passed `marker_size · spacing` to Makie, whose `:circle` is only 0.705 of `markersize`
+    # across (`:rect` 0.63): circles of size 1 covered about half the lattice. The size is the marker's drawn extent now.
+    fresh_studio!()
+    @eval Main function ms_lattice_2d(p)
+        K = p[:K]; g = range(0.5 / K, 1 - 0.5 / K, length = K)
+        x0 = vec([SVector(a, b) for a in g, b in g])
+        return create_sim_data([x0], [[SVector(q[1] + q[2]) for q in x0]], [0.0], p)
+    end
+    cfg = SimulationConfig(create_param_dict(:K => 10, :sim_func_name => :ms_lattice_2d),
+                           create_method_dict(:a => create_param_dict()), [:a])
+    h = (1 - 1 / 10) / 10            # (the spacing PDEStudioCore gives this lattice)
+    ext = PDEStudio._marker_extent
+    @test isapprox(ext(:circle), 0.705; atol = 1e-3) && isapprox(ext(:rect), 0.6314; atol = 1e-3)
+    @test ext('o') == 1.0 && ext(:no_such_marker) == 1.0   # (no bounding box: the size as given)
+    launch_plotter(cfg; style = :particles_2d)
+    sc() = manager.caches[1][:a].primitives[:scatter_2d]
+    msz() = (m = sc().markersize[]; m isa Real ? m : first(m))
+    ps() = manager.ui[:plot_style]
+    drawn() = msz() * ext(ps()[:markers][1])               # the drawn extent in data units
+    @test sc().markerspace[] === :pixel && msz() == 8        # (pixels: unchanged)
+    studio_option!(:plot_style, :marker_unit, :spacing)
+    studio_option!(:plot_style, :marker_size, 1.0)
+    @test sc().markerspace[] === :data && ps()[:markers][1] === :circle && isapprox(drawn(), h; rtol = 1e-5)
+    # the extent of each marker: squares of size 1 tile the lattice (an option change, the look step)
+    studio_option!(:plot_style, :markers, Any[:rect, :circle])
+    @test isapprox(drawn(), h; rtol = 1e-5) && isapprox(msz(), h / ext(:rect); rtol = 1e-5)
+    studio_option!(:plot_style, :marker_size, 0.5)
+    @test isapprox(drawn(), 0.5h; rtol = 1e-5)
+    # in the picture: a circle of size 1 is one spacing across (the rows through the centres: runs of coloured pixels
+    # as long as the diameter, their starts one lattice distance 1/K apart; spacing / distance = 1 - 1/K)
+    studio_option!(:plot_style, :markers, Any[:circle, :rect]); studio_option!(:plot_style, :marker_size, 1.0)
+    studio_set!(:plot_width => 400, :plot_height => 400)
+    img = PDEStudio.Makie.FileIO.load(studio_snapshot(joinpath(mktempdir(), "m.png")))
+    coloured(c) = (r = (Float64(c.r), Float64(c.g), Float64(c.b)); maximum(r) - minimum(r) > 0.15)
+    function runs(row)   # (start, length) of each run of coloured pixels
+        out = Tuple{Int, Int}[]; k = 0
+        for (n, c) in enumerate(row)
+            if coloured(c)
+                k == 0 && push!(out, (n, 0)); k += 1; out[end] = (out[end][1], k)
+            else
+                k = 0
+            end
+        end
+        return out
+    end
+    rows = [runs(view(img, j, :)) for j in axes(img, 1)]
+    dpx = maximum(r -> isempty(r) ? 0 : maximum(last, r), rows)
+    centre = rows[findfirst(r -> count(x -> last(x) >= dpx - 1, r) >= 5, rows)]
+    starts = [first(x) for x in centre if last(x) >= dpx - 1]
+    pitch = sum(diff(starts)) / (length(starts) - 1)
+    @test isapprox(dpx / pitch, 1 - 1 / 10; rtol = 0.06)     # (0.63 before: 0.705 of it)
+    # a look written before (the same keys) loads and draws in the new meaning
+    dir = mktempdir(); old = joinpath(dir, "old_look.csv")
+    write(old, "Category,Scope,Parameter,Value\nUI,plot_style,marker_unit,:spacing\nUI,plot_style,marker_size,1.0\n")
+    studio_option!(:plot_style, :marker_unit, :px)
+    PDEStudio.load_and_apply_csv!(old); manager.triggers[:Layout][] += 1   # (as a look preset is applied)
+    @test sc().markerspace[] === :data && isapprox(drawn(), h; rtol = 1e-5)
+    reset_plotter!()
+    reset_manager!()
+end
+
+ingroup("rendering") && @testset "Legends above or below the plots wrap to their width (B9, headless)" begin
+    # A detached legend at the top or bottom is one row of entries whose cell (the plots' columns) doesn't make room
+    # for it: a long one ran off both sides of the window and the export. It is wrapped into more rows now, and one too
+    # wide even with one entry per row pads the plot layout on the side where it reaches past the labels.
+    fresh_studio!()
+    P = PDEStudio
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    studio_set!(:legend_base => :top, :legend_add => :detached, :plot_width => 1000)
+    fig() = manager.master_fig
+    leg() = only(filter(b -> b isa Legend, fig().content))
+    lay() = P.Makie.GridLayoutBase.gridcontent(leg()).parent
+    fits(l = leg()) = !P._legend_overflows(l, 1)
+    inside(l = leg()) = (b = l.layoutobservables.computedbbox[]; minimum(b)[1] >= -0.5 && maximum(b)[1] <= size(fig().scene)[1] + 0.5)
+    am0 = lay().alignmode[]
+    # 1. a legend that fits stays one row, its layout untouched
+    @test leg().orientation[] === :horizontal && leg().nbanks[] == 1 && fits() && lay().alignmode[] == am0
+    # 2. long entries: wrapped into the fewest rows that fit the plots' width
+    for (i, l) in enumerate(["a long series label number one", "a long series label number two", "a third long label"])
+        studio_add_series!(l, [0.0, 0.5, 1.0], [0.1, 0.2, 0.1] .* i; style = :markers)
+    end
+    n = P._legend_entry_count(leg())
+    @test n == 7
+    k = Int(leg().nbanks[])
+    @test 2 <= k < n && fits() && inside() && lay().alignmode[] == am0
+    leg().nbanks[] = k - 1                                             # (one row fewer doesn't fit)
+    @test !fits()
+    leg().nbanks[] = k
+    # 3. narrow plots: one entry per row is still too wide; the layout is padded, the legend lies inside the figure
+    studio_set!(:plot_width => 150)
+    @test leg().nbanks[] == n && !fits() && inside() && haskey(P._WIDENED_LAYOUTS, lay())
+    w_axis = PDEStudio._plot_axes()[1].layoutobservables.computedbbox[].widths[1]
+    @test isapprox(w_axis, 150; atol = 1)                              # (the axis keeps its width)
+    # 4. wide plots again: back to fewer rows, the padding goes; without a legend nothing stays behind
+    studio_set!(:plot_width => 1000)
+    @test leg().nbanks[] == k && fits() && lay().alignmode[] == am0 && !haskey(P._WIDENED_LAYOUTS, lay())
+    studio_set!(:plot_width => 150)
+    gl = lay()
+    studio_set!(:legend_base => :none)
+    @test !any(b -> b isa Legend, fig().content) && gl.alignmode[] == am0 && !haskey(P._WIDENED_LAYOUTS, gl)
+    # 5. the export (the handover's case: the publication preset, an axis of 6 cm): the legend's frame lies inside the
+    #    image, clear of its left and right edges, in more than one row; the same at the bottom
+    set_plot_preset!(:publication)
+    for (pos, name) in ((:top, "top"), (:bottom, "bottom"))
+        studio_set!(:legend_base => pos, :legend_add => :detached)
+        f = studio_export(joinpath(mktempdir(), "legend_$name"); formats = [:png], axis_size = (6.0, 4.0, :cm))[1]
+        img = P.Makie.FileIO.load(f)
+        dark(c) = Float64(c.r) + Float64(c.g) + Float64(c.b) < 0.6
+        rows = pos === :top ? (1:size(img, 1) ÷ 3) : (2size(img, 1) ÷ 3:size(img, 1))   # (the legend's part)
+        cols = [j for j in axes(img, 2) if any(i -> dark(img[i, j]), rows)]
+        @test first(cols) > 10 && last(cols) < size(img, 2) - 10
+    end
+    # (the window afterwards: as before the export)
+    studio_set!(:plot_width => 1000)
+    studio_clear_series!()
+    @test leg().nbanks[] == 1 && lay().alignmode[] == am0
+    set_plot_preset!()
+    reset_plotter!()
+    reset_manager!()
 end
 
 ingroup("rendering") && @testset "3D axis labels and colourbar gap (headless)" begin

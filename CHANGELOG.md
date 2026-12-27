@@ -4,6 +4,24 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Legends above or below the plots wrap instead of running off the figure.** A detached legend at the top or bottom
+  was one row of entries whose cell (the plots' columns) doesn't make room for it, so a long legend (long series
+  labels, a narrow axis as in the `:publication` preset) was cut off on both sides in the window and the export. It
+  is wrapped into the fewest rows that fit the plots' width, once the figure is sized and whenever the plot width
+  changes; one too wide even with one entry per row widens the figure on the side where it reaches past the axis
+  labels. The axes keep their size, and a legend that fits in one row is drawn as before. Figure pages are
+  unchanged (their shared legends wrap as before, through the same helper).
+
+### Changed
+
+- **Markers in particle spacings: size 1 is the marker's drawn extent.** With `marker_unit = :spacing`, `marker_size`
+  was passed to Makie as `size · spacing`, but Makie draws `:circle` only 0.705 of `markersize` across (`:rect` 0.63),
+  so circles of size 1 covered about half of a lattice. The size is now divided by the width of the marker's own
+  bounding box (every built-in marker; a character marker is drawn as given): at `1` a circle is one spacing in
+  diameter and squares tile the lattice, as the docs say. Pictures made with `:spacing` since 0.9.5 get markers
+  1/0.705 ≈ 1.42 times larger (circles); set `marker_size` to about 0.7 for the old picture. Pixel markers are unchanged.
 ### Changed
 
 - **Grid data at its own points.** The display resolution of a space axis (100 by default) is now a limit unless it

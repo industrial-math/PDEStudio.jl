@@ -3548,7 +3548,7 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             export_fig = Figure()
             export_layout = export_fig[1, 1] = GridLayout()
             export_obs, export_axes = _draw_static_panel!(export_fig, export_layout, plot_layout)
-            resize_to_layout!(export_fig)
+            _resize_to_settled_layout!(export_fig)
             # (the sizes of the exported axes, as drawn: the plot areas of the subplots, in units)
             manager.last_export_axes = _drawn_axis_sizes(export_axes)
             # (a figure whose plots could not be drawn is not written: the status line of the plot step says why)

@@ -1223,6 +1223,84 @@ function _parse_legend_position(target = manager.compare_state[1])
     return (is_detached, halign, valign)
 end
 
+# --- wrapping a legend into rows (columns) of entries ---
+# A legend whose cell doesn't make room for its length (a horizontal legend with `tellwidth = false` above or below the
+# plots, a shared legend at an edge of a figure page) is wrapped into more banks (rows of a horizontal legend, columns
+# of a vertical one) until it fits. `across` is the legend's long side: 1 (width) or 2 (height).
+
+# The number of entries of `leg`
+_legend_entry_count(leg) = sum(e -> length(last(e)), leg.entrygroups[]; init = 0)
+
+# The length `leg` needs along `across` and the room its cell gives it
+_legend_need_room(leg, across::Int) = (leg.layoutobservables.computedbbox[].widths[across],
+                                       leg.layoutobservables.suggestedbbox[].widths[across])
+
+# Whether `leg` is longer than its cell along `across` (half a unit of slack)
+_legend_overflows(leg, across::Int) = ((need, room) = _legend_need_room(leg, across); need > room + 0.5)
+
+# Wraps `leg` into the fewest banks with which it fits its cell along `across` (from one, a bank at a time; at most one
+# entry per bank, where it stays if even that doesn't fit). Returns the banks.
+function _wrap_legend!(leg, across::Int)
+    n = max(_legend_entry_count(leg), 1)
+    leg.nbanks[] == 1 || (leg.nbanks[] = 1)
+    k = 1
+    while k < n && _legend_overflows(leg, across)
+        k += 1
+        leg.nbanks[] = k
+    end
+    return k
+end
+
+# The horizontal legends above or below the plots, which `_resize_to_settled_layout!` keeps wrapped to the width of
+# their cell (weak: a legend deleted with its plot drops out), and the plot layouts widened for one of them (with the
+# alignment they had)
+const _WRAPPED_LEGENDS = WeakKeyDict{Any, Nothing}()
+const _WIDENED_LAYOUTS = WeakKeyDict{Any, Any}()
+
+# (a layout doesn't listen to its alignment: it is laid out again here)
+_set_alignmode!(gl, am) = (gl.alignmode[] = am; Makie.GridLayoutBase.update!(gl); gl)
+
+# Wraps the horizontal legend `leg` to the width of its cell (the plots' columns, of fixed width). One too wide even
+# with one entry per row overhangs its cell on both sides: where it reaches out of its layout (beyond the plots'
+# labels), the layout is padded as far, so the figure (window or export, sized by the layout) makes room and it is
+# never cut off. Whether anything changed.
+function _rewrap_legend!(leg)
+    gl = Makie.GridLayoutBase.gridcontent(leg).parent
+    before = (Int(leg.nbanks[]), gl.alignmode[])
+    haskey(_WIDENED_LAYOUTS, gl) && _set_alignmode!(gl, pop!(_WIDENED_LAYOUTS, gl))
+    _wrap_legend!(leg, 1)
+    if _legend_overflows(leg, 1)
+        need, room = _legend_need_room(leg, 1)
+        over = (need - room) / 2                           # (centred over its cell, the plots' columns)
+        G = Makie.GridLayoutBase
+        pad_l = max(0.0, over - G.compute_effective_protrusion_inside(gl, G.Left()))   # (beyond the plots' labels)
+        pad_r = max(0.0, over - G.compute_effective_protrusion_inside(gl, G.Right()))
+        if pad_l > 0.5 || pad_r > 0.5
+            am = gl.alignmode[]
+            _WIDENED_LAYOUTS[gl] = am
+            pads = am isa Outside ? am.padding : Makie.GridLayoutBase.RectSides{Float32}(0, 0, 0, 0)
+            _set_alignmode!(gl, Outside(pads.left + pad_l, pads.right + pad_r, pads.bottom, pads.top))
+        end
+    end
+    return (Int(leg.nbanks[]), gl.alignmode[]) != before
+end
+
+# `resize_to_layout!`, then the legends above or below the plots wrapped to the width they got (a step of its own, not
+# a listener: the layout doesn't take changes made while it is being solved), until nothing changes. The window and
+# the export figure are sized by the layout, so the plots' width is known only after the first resize.
+function _resize_to_settled_layout!(fig)
+    for _ in 1:4
+        resize_to_layout!(fig)
+        legends = [leg for leg in keys(_WRAPPED_LEGENDS) if any(b -> b === leg, fig.content)]
+        changed = false
+        for leg in legends
+            changed |= _rewrap_legend!(leg)
+        end
+        changed || break
+    end
+    return fig
+end
+
 """
     create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vector, labels::Vector)
 
@@ -1233,6 +1311,8 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
     for c in copy(plot_layout.content)
         if c.content isa Makie.Legend; delete!(c.content); end
     end
+    # (the room made for the old legend, `_rewrap_legend!`, goes with it)
+    haskey(_WIDENED_LAYOUTS, plot_layout) && _set_alignmode!(plot_layout, pop!(_WIDENED_LAYOUTS, plot_layout))
     
     if isempty(plotted_objects) || isempty(labels); return; end
     
@@ -1264,9 +1344,12 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
             orientation = (valign == :top || valign == :bottom) ? :horizontal : :vertical
             tw = orientation == :vertical
             th = !tw 
-            Legend(plot_layout[leg_pos...], plotted_objects, entry_labels, final_title;
+            leg = Legend(plot_layout[leg_pos...], plotted_objects, entry_labels, final_title;
                 orientation=orientation, tellheight=th, tellwidth=tw, merge=true, unique=true,
                 titlesize=font_size, labelsize=font_size, titlefont=bold, labelfont=regular)
+            # (a row above or below the plots doesn't make room for itself: wrapped to their width once the figure is
+            # sized, `_resize_to_settled_layout!`, in the window and in exports)
+            orientation === :horizontal && (_WRAPPED_LEGENDS[leg] = nothing)
         else
             Legend(plot_layout[leg_pos...], plotted_objects, entry_labels, final_title;
                 orientation=:vertical, tellheight=false, tellwidth=false,

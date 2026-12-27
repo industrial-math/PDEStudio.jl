@@ -515,7 +515,7 @@ function _handle_ui_trigger!(::Val{T}, master_fig, plot_layout, axes, has_colorb
     
     # Block dynamic resizing if backend is recording
     if !manager.is_exporting
-        resize_to_layout!(master_fig)
+        _resize_to_settled_layout!(master_fig)
     end
     
     _enforce_camera_lock!(axes)

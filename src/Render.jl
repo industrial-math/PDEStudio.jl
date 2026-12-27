@@ -780,7 +780,8 @@ end
 # Options of `plot_style` for the 2D and 3D scatter styles (`PARTICLE_PICTURE_STYLES`):
 # - `marker_unit = :spacing` draws `marker_size` in units of the particle spacing of the drawn run (its
 #   `domain.spacing`: the equivalent particle spacing `(V/N)^(1/DS)` of particle data, the node distance of a grid) in
-#   data space, so the picture is the same at every export size; `:px` (default) in pixels.
+#   data space, so the picture is the same at every export size (size 1: the marker's drawn extent is one spacing);
+#   `:px` (default) in pixels.
 # - `categorical = true` gives each distinct value of the shown field one colour of the colormap and a legend entry
 #   (named by `set_value_label!(field, value => name)`) in place of the colorbar; at most `MAX_CATEGORIES` values.
 # - `clip_axis`/`clip_value`/`clip_side`/`clip_thickness` (`studio_clip!`): the 3D particles drawn are those on one
@@ -818,12 +819,24 @@ function _record_spacing!(i, data, methods, vals)
     return nothing
 end
 
-# Marker size and `markerspace` of the particle styles in subplot `i`
+# The extent of `marker` drawn at `markersize = 1`: the larger side of its own bounding box (Makie draws `:circle` with a
+# diameter of 0.705, `:rect` with a side of 0.63); 1 for a marker without one (a character, an image)
+function _marker_extent(marker)
+    w = try
+        maximum(Makie.widths(Makie.bbox(Makie.to_spritemarker(marker))))
+    catch
+        1.0
+    end
+    return (isfinite(w) && w > 0) ? Float64(w) : 1.0
+end
+
+# Marker size and `markerspace` of the particle styles in subplot `i`; in spacings a size of 1 is a marker whose drawn
+# extent is one spacing (a circle of one spacing in diameter, squares that tile the lattice)
 function _particle_marker(ui_app, i::Int)
     ms = Float32(ui_app[:marker_size])
     _marker_in_spacings(ui_app) || return ms, :pixel
     h = get(manager.marker_spacing, i, NaN)
-    return Float32(ms * (isfinite(h) ? h : 1.0)), :data
+    return Float32(ms * (isfinite(h) ? h : 1.0) / _marker_extent(ui_app[:markers][1])), :data
 end
 
 # --- categorical colours ---

@@ -663,7 +663,7 @@ function launch_plotter(config::Union{Nothing, SimulationConfig} = nothing; styl
     manager.master_fig = master_fig
 
     setup_plot_window!(master_fig, plot_layout)
-    resize_to_layout!(master_fig)
+    _resize_to_settled_layout!(master_fig)
     if !isnothing(config)
         set_sim_config!(config)
         manager.launch_run = launch_run   # (what the status line reports after the window's first run)
