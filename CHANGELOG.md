@@ -4,6 +4,15 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Markers in particle spacings: size 1 is the marker's drawn extent.** With `marker_unit = :spacing`, `marker_size`
+  was passed to Makie as `size · spacing`, but Makie draws `:circle` only 0.705 of `markersize` across (`:rect` 0.63),
+  so circles of size 1 covered about half of a lattice. The size is now divided by the width of the marker's own
+  bounding box (every built-in marker; a character marker is drawn as given): at `1` a circle is one spacing in
+  diameter and squares tile the lattice, as the docs say. Pictures made with `:spacing` since 0.9.5 get markers
+  1/0.705 ≈ 1.42 times larger (circles); set `marker_size` to about 0.7 for the old picture. Pixel markers are unchanged.
+
 ## 0.9.6 - 2026-12-26
 
 ### Added

@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed: with `marker_unit = :spacing` a `marker_size` of 1 is now a marker one spacing across (circles about 1.42
+  times larger than in 0.9.5–0.9.6); use about 0.7 to keep an old picture.
+
 ## 0.9.6 - 2026-12-26
 
 - New: `render_figure("fig.figure.toml")` composes a page of exported panel CSVs (a small TOML manifest gives the

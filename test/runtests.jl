@@ -5934,7 +5934,8 @@ ingroup("rendering") && @testset "Particle pictures: markers in spacings, catego
     @test ps()[:marker_unit] === :px && sc().markerspace[] === :pixel && msz() == 8
     studio_option!(:plot_style, :marker_unit, :spacing)
     studio_option!(:plot_style, :marker_size, 1.0)
-    @test sc().markerspace[] === :data && msz() ≈ spacing(12)
+    circ = 0.705f0   # (Makie's :circle is 0.705 of `markersize` wide: size 1 in spacings is a circle one spacing across)
+    @test sc().markerspace[] === :data && msz() ≈ spacing(12) / circ
     # the markers are in data units: the same size in data at two export sizes, twice the pixels on twice the axis
     function marker_px(w)
         studio_set!(:plot_width => w, :plot_height => w)
@@ -5943,11 +5944,11 @@ ingroup("rendering") && @testset "Particle pictures: markers in spacings, catego
         return msz(), msz() * ax.scene.viewport[].widths[1] / ax.finallimits[].widths[1]
     end
     (d1, p1), (d2, p2) = marker_px(300), marker_px(600)
-    @test d1 == d2 ≈ spacing(12) && isapprox(p2 / p1, 2; rtol = 0.05)
+    @test d1 == d2 ≈ spacing(12) / circ && isapprox(p2 / p1, 2; rtol = 0.05)
     studio_option!(:plot_style, :marker_size, 0.5)
-    @test msz() ≈ 0.5 * spacing(12)   # (an option change: the look step)
+    @test msz() ≈ 0.5 * spacing(12) / circ   # (an option change: the look step)
     studio_set!(:K => 6)                           # another run: its spacing
-    @test msz() ≈ 0.5 * spacing(6)
+    @test msz() ≈ 0.5 * spacing(6) / circ
     @test_throws ArgumentError studio_option!(:plot_style, :marker_unit, :mm)
     studio_option!(:plot_style, :marker_unit, :px)
     @test sc().markerspace[] === :pixel && msz() == 0.5
@@ -6042,6 +6043,68 @@ ingroup("rendering") && @testset "Particle pictures: markers in spacings, catego
     studio_clear_clip!()
     reset_plotter!()
     reset_manager!()   # (the look files above set UI options, e.g. the title `clipped`: later testsets start fresh)
+end
+
+ingroup("rendering") && @testset "Markers in spacings: size 1 is the drawn extent (B10, headless)" begin
+    # `marker_unit = :spacing` passed `marker_size · spacing` to Makie, whose `:circle` is only 0.705 of `markersize`
+    # across (`:rect` 0.63): circles of size 1 covered about half the lattice. The size is the marker's drawn extent now.
+    fresh_studio!()
+    @eval Main function ms_lattice_2d(p)
+        K = p[:K]; g = range(0.5 / K, 1 - 0.5 / K, length = K)
+        x0 = vec([SVector(a, b) for a in g, b in g])
+        return create_sim_data([x0], [[SVector(q[1] + q[2]) for q in x0]], [0.0], p)
+    end
+    cfg = SimulationConfig(create_param_dict(:K => 10, :sim_func_name => :ms_lattice_2d),
+                           create_method_dict(:a => create_param_dict()), [:a])
+    h = (1 - 1 / 10) / 10            # (the spacing PDEStudioCore gives this lattice)
+    ext = PDEStudio._marker_extent
+    @test isapprox(ext(:circle), 0.705; atol = 1e-3) && isapprox(ext(:rect), 0.6314; atol = 1e-3)
+    @test ext('o') == 1.0 && ext(:no_such_marker) == 1.0   # (no bounding box: the size as given)
+    launch_plotter(cfg; style = :particles_2d)
+    sc() = manager.caches[1][:a].primitives[:scatter_2d]
+    msz() = (m = sc().markersize[]; m isa Real ? m : first(m))
+    ps() = manager.ui[:plot_style]
+    drawn() = msz() * ext(ps()[:markers][1])               # the drawn extent in data units
+    @test sc().markerspace[] === :pixel && msz() == 8        # (pixels: unchanged)
+    studio_option!(:plot_style, :marker_unit, :spacing)
+    studio_option!(:plot_style, :marker_size, 1.0)
+    @test sc().markerspace[] === :data && ps()[:markers][1] === :circle && isapprox(drawn(), h; rtol = 1e-5)
+    # the extent of each marker: squares of size 1 tile the lattice (an option change, the look step)
+    studio_option!(:plot_style, :markers, Any[:rect, :circle])
+    @test isapprox(drawn(), h; rtol = 1e-5) && isapprox(msz(), h / ext(:rect); rtol = 1e-5)
+    studio_option!(:plot_style, :marker_size, 0.5)
+    @test isapprox(drawn(), 0.5h; rtol = 1e-5)
+    # in the picture: a circle of size 1 is one spacing across (the rows through the centres: runs of coloured pixels
+    # as long as the diameter, their starts one lattice distance 1/K apart; spacing / distance = 1 - 1/K)
+    studio_option!(:plot_style, :markers, Any[:circle, :rect]); studio_option!(:plot_style, :marker_size, 1.0)
+    studio_set!(:plot_width => 400, :plot_height => 400)
+    img = PDEStudio.Makie.FileIO.load(studio_snapshot(joinpath(mktempdir(), "m.png")))
+    coloured(c) = (r = (Float64(c.r), Float64(c.g), Float64(c.b)); maximum(r) - minimum(r) > 0.15)
+    function runs(row)   # (start, length) of each run of coloured pixels
+        out = Tuple{Int, Int}[]; k = 0
+        for (n, c) in enumerate(row)
+            if coloured(c)
+                k == 0 && push!(out, (n, 0)); k += 1; out[end] = (out[end][1], k)
+            else
+                k = 0
+            end
+        end
+        return out
+    end
+    rows = [runs(view(img, j, :)) for j in axes(img, 1)]
+    dpx = maximum(r -> isempty(r) ? 0 : maximum(last, r), rows)
+    centre = rows[findfirst(r -> count(x -> last(x) >= dpx - 1, r) >= 5, rows)]
+    starts = [first(x) for x in centre if last(x) >= dpx - 1]
+    pitch = sum(diff(starts)) / (length(starts) - 1)
+    @test isapprox(dpx / pitch, 1 - 1 / 10; rtol = 0.06)     # (0.63 before: 0.705 of it)
+    # a look written before (the same keys) loads and draws in the new meaning
+    dir = mktempdir(); old = joinpath(dir, "old_look.csv")
+    write(old, "Category,Scope,Parameter,Value\nUI,plot_style,marker_unit,:spacing\nUI,plot_style,marker_size,1.0\n")
+    studio_option!(:plot_style, :marker_unit, :px)
+    PDEStudio.load_and_apply_csv!(old); manager.triggers[:Layout][] += 1   # (as a look preset is applied)
+    @test sc().markerspace[] === :data && isapprox(drawn(), h; rtol = 1e-5)
+    reset_plotter!()
+    reset_manager!()
 end
 
 ingroup("rendering") && @testset "3D axis labels and colourbar gap (headless)" begin
