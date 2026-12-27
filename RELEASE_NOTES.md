@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Fixed: a long legend at the top or bottom is wrapped into rows instead of being cut off (window and exports);
+  exports with such a legend get taller (or wider), the axes keep their size.
+
 - Changed: with `marker_unit = :spacing` a `marker_size` of 1 is now a marker one spacing across (circles about 1.42
   times larger than in 0.9.5–0.9.6); use about 0.7 to keep an old picture.
 

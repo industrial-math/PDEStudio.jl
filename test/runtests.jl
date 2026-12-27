@@ -5325,6 +5325,36 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         PDEStudio.set_ui_opt!(:labels, :y_label, "default"); PDEStudio.set_ui_opt!(:labels, :x_label, "default")
     end
 
+    # B9: a legend above the plots in the window wraps to the plots' width and stays inside the plot area of the
+    # window (beside the controls, not over them), through the legend menus
+    ingroup("plots-1") && @testset "Legend above the plots wraps in the window (B9)" begin
+        reset_plotter!()
+        fig = launch_plotter(test_heat_1d(); style = :lines_1d)
+        display(fig)
+        click_menu!(manager.widgets[:legend_base], :top); click_menu!(manager.widgets[:legend_add], :detached)
+        studio_set!(:plot_width => 1000)
+        leg() = only(filter(b -> b isa Legend, manager.master_fig.content))
+        box(x) = x.layoutobservables.computedbbox[]
+        within(a, b) = minimum(a)[1] >= minimum(b)[1] - 0.5 && maximum(a)[1] <= maximum(b)[1] + 0.5
+        lay() = PDEStudio.Makie.GridLayoutBase.gridcontent(leg()).parent
+        @test leg().nbanks[] == 1
+        for (i, l) in enumerate(["a long series label number one", "a long series label number two", "a third long label"])
+            studio_add_series!(l, [0.0, 0.5, 1.0], [0.1, 0.2, 0.1] .* i; style = :markers)
+        end
+        for w in (1000, 400, 150)
+            studio_set!(:plot_width => w)
+            @test within(box(leg()), box(lay())) && maximum(box(leg()))[1] <= size(manager.master_fig.scene)[1] + 0.5
+        end
+        @test leg().nbanks[] == 7
+        png = joinpath(mktempdir(), "legend_wrap_window.png"); save(png, manager.master_fig)
+        @test isfile(png)
+        studio_set!(:plot_width => 1000)                                 # (wide again: fewer rows)
+        @test 2 <= leg().nbanks[] < 7
+        studio_clear_series!()
+        click_menu!(manager.widgets[:legend_base], :none)
+        reset_plotter!()
+    end
+
     # Particle pictures (R6 a–c) through the widgets: the 3D Scatter page of the UI tab lists the marker unit, the
     # categories and the clip, and typing into its rows redraws (the headless testset at the end checks the API)
     ingroup("plots-2") && @testset "Particle pictures on the 3D Scatter page" begin
@@ -6103,6 +6133,66 @@ ingroup("rendering") && @testset "Markers in spacings: size 1 is the drawn exten
     studio_option!(:plot_style, :marker_unit, :px)
     PDEStudio.load_and_apply_csv!(old); manager.triggers[:Layout][] += 1   # (as a look preset is applied)
     @test sc().markerspace[] === :data && isapprox(drawn(), h; rtol = 1e-5)
+    reset_plotter!()
+    reset_manager!()
+end
+
+ingroup("rendering") && @testset "Legends above or below the plots wrap to their width (B9, headless)" begin
+    # A detached legend at the top or bottom is one row of entries whose cell (the plots' columns) doesn't make room
+    # for it: a long one ran off both sides of the window and the export. It is wrapped into more rows now, and one too
+    # wide even with one entry per row pads the plot layout on the side where it reaches past the labels.
+    fresh_studio!()
+    P = PDEStudio
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    studio_set!(:legend_base => :top, :legend_add => :detached, :plot_width => 1000)
+    fig() = manager.master_fig
+    leg() = only(filter(b -> b isa Legend, fig().content))
+    lay() = P.Makie.GridLayoutBase.gridcontent(leg()).parent
+    fits(l = leg()) = !P._legend_overflows(l, 1)
+    inside(l = leg()) = (b = l.layoutobservables.computedbbox[]; minimum(b)[1] >= -0.5 && maximum(b)[1] <= size(fig().scene)[1] + 0.5)
+    am0 = lay().alignmode[]
+    # 1. a legend that fits stays one row, its layout untouched
+    @test leg().orientation[] === :horizontal && leg().nbanks[] == 1 && fits() && lay().alignmode[] == am0
+    # 2. long entries: wrapped into the fewest rows that fit the plots' width
+    for (i, l) in enumerate(["a long series label number one", "a long series label number two", "a third long label"])
+        studio_add_series!(l, [0.0, 0.5, 1.0], [0.1, 0.2, 0.1] .* i; style = :markers)
+    end
+    n = P._legend_entry_count(leg())
+    @test n == 7
+    k = Int(leg().nbanks[])
+    @test 2 <= k < n && fits() && inside() && lay().alignmode[] == am0
+    leg().nbanks[] = k - 1                                             # (one row fewer doesn't fit)
+    @test !fits()
+    leg().nbanks[] = k
+    # 3. narrow plots: one entry per row is still too wide; the layout is padded, the legend lies inside the figure
+    studio_set!(:plot_width => 150)
+    @test leg().nbanks[] == n && !fits() && inside() && haskey(P._WIDENED_LAYOUTS, lay())
+    w_axis = PDEStudio._plot_axes()[1].layoutobservables.computedbbox[].widths[1]
+    @test isapprox(w_axis, 150; atol = 1)                              # (the axis keeps its width)
+    # 4. wide plots again: back to fewer rows, the padding goes; without a legend nothing stays behind
+    studio_set!(:plot_width => 1000)
+    @test leg().nbanks[] == k && fits() && lay().alignmode[] == am0 && !haskey(P._WIDENED_LAYOUTS, lay())
+    studio_set!(:plot_width => 150)
+    gl = lay()
+    studio_set!(:legend_base => :none)
+    @test !any(b -> b isa Legend, fig().content) && gl.alignmode[] == am0 && !haskey(P._WIDENED_LAYOUTS, gl)
+    # 5. the export (the handover's case: the publication preset, an axis of 6 cm): the legend's frame lies inside the
+    #    image, clear of its left and right edges, in more than one row; the same at the bottom
+    set_plot_preset!(:publication)
+    for (pos, name) in ((:top, "top"), (:bottom, "bottom"))
+        studio_set!(:legend_base => pos, :legend_add => :detached)
+        f = studio_export(joinpath(mktempdir(), "legend_$name"); formats = [:png], axis_size = (6.0, 4.0, :cm))[1]
+        img = P.Makie.FileIO.load(f)
+        dark(c) = Float64(c.r) + Float64(c.g) + Float64(c.b) < 0.6
+        rows = pos === :top ? (1:size(img, 1) ÷ 3) : (2size(img, 1) ÷ 3:size(img, 1))   # (the legend's part)
+        cols = [j for j in axes(img, 2) if any(i -> dark(img[i, j]), rows)]
+        @test first(cols) > 10 && last(cols) < size(img, 2) - 10
+    end
+    # (the window afterwards: as before the export)
+    studio_set!(:plot_width => 1000)
+    studio_clear_series!()
+    @test leg().nbanks[] == 1 && lay().alignmode[] == am0
+    set_plot_preset!()
     reset_plotter!()
     reset_manager!()
 end

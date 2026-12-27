@@ -4,6 +4,16 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **Legends above or below the plots wrap instead of running off the figure.** A detached legend at the top or bottom
+  was one row of entries whose cell (the plots' columns) doesn't make room for it, so a long legend (long series
+  labels, a narrow axis as in the `:publication` preset) was cut off on both sides in the window and the export. It
+  is wrapped into the fewest rows that fit the plots' width, once the figure is sized and whenever the plot width
+  changes; one too wide even with one entry per row widens the figure on the side where it reaches past the axis
+  labels. The axes keep their size, and a legend that fits in one row is drawn as before. Figure pages are
+  unchanged (their shared legends wrap as before, through the same helper).
+
 ### Changed
 
 - **Markers in particle spacings: size 1 is the marker's drawn extent.** With `marker_unit = :spacing`, `marker_size`
