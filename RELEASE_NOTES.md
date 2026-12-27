@@ -10,6 +10,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
   units on x and y; exports keep the axis width and take the height from the limits. Old state files draw as before.
 - New: the axis options `ticks` and `tick_labels` set tick values and relabel some of them (e.g. `Dict(1000 => "∞")`
   for Kn = ∞ run at a stand-in value). Old state files draw automatic ticks as before.
+- New: `render_figure` draws panels in the 1D scatter, 2D scatter and scatter lines styles (particles and tables);
+  clouds can share a colourbar. The render report gains `rasterize` (and `raster_dpi`) per panel.
 - Changed pictures: titles, labels and legend entries composed of names that are math as a whole (`$t$ = 0.25`) are
   drawn as mixed text and math where that is safe (set in the math font), else as text.
 - Changed: External Series are drawn in the order added (legend, colours, markers), kept in the new look key

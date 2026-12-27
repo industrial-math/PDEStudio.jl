@@ -23,6 +23,17 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   are stored in state files and looks (additive keys; TOML writes `tick_labels` as `[value, text]` pairs, `[]` when
   empty, and adds a `[types]` entry for dictionaries with integer keys);
   an export written before them draws automatic ticks.
+- **Particle and table styles in `render_figure`.** Figure panels may now be drawn in the 1D scatter (`:scatter_1d`),
+  2D scatter (`:scatter_2d`, also with markers in particle spacings or categorical colours) and scatter lines
+  (`:scatter_lines`: particles, or a table of points, joined by lines) styles, exactly as the studio's export draws
+  them (byte for byte alone, frozen, read-only store; tested like the line and heatmap panels). A cloud coloured by
+  its values carries the colour map: its panel reports `color_range`, and clouds with the same quantity, range and
+  map can share a colourbar (`[[guide]] kind = "colorbar"`); a categorical legend is still not shared. A cloud whose
+  particles show no value (no particle, or every value missing) fails like a plot with only axes. The render report
+  records per panel `rasterize` (the export's resolution factor of rasterised plots in the PDF and SVG, 0 for vectors)
+  and, when it is on, `raster_dpi`, the resolution of those images on the page (additive keys). 3D clouds and the
+  other styles are still refused.
+
 ### Changed
 
 - **Composed texts with math names are drawn as mixed text and math** (maintainer decision 8). Titles
