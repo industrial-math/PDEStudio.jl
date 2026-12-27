@@ -1453,10 +1453,9 @@ function _invalid_ui_reason(key::Symbol, val)
     key === :log_floor && !(val isa Real && !(val isa Bool) && isfinite(val) && val >= 0) &&
         return "floor of the log scale (a number > 0, or 0 for none)"
     key === :aspect && !(val in ASPECT_MODES) && return "aspect of the 2D plots: :auto or :equal"
-    key === :ticks && !(val isa Union{AbstractVector, Tuple} && all(v -> v isa Real && !(v isa Bool) && isfinite(v), val)) &&
+    key === :ticks && !(val isa Union{AbstractVector, Tuple} && all(_finite_tick, val)) &&
         return "list of tick values: [] (automatic) or finite numbers, e.g. [0.01, 0.1, 1, 1000]"
-    key === :tick_labels && !(val isa AbstractDict && all(kv -> first(kv) isa Real && !(first(kv) isa Bool) &&
-                                                                isfinite(first(kv)) && last(kv) isa AbstractString, val)) &&
+    key === :tick_labels && !(val isa AbstractDict && all(kv -> _finite_tick(first(kv)) && last(kv) isa AbstractString, val)) &&
         return "texts of tick values: Dict(value => \"text\"), e.g. Dict(1000 => \"∞\") (math in dollar signs; empty: none)"
     key === :position && !(val in keys(_INSET_ALIGN)) && return "corner of the inset: :rt, :lt, :rb or :lb"
     key === :size && !(val isa Real && 0.1 <= val <= 0.9) && return "size of the inset: a fraction of the subplot from 0.1 to 0.9"

@@ -208,9 +208,13 @@ studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => raw"$\infty$"))
 ```
 
 * **The other ticks keep their labels**: the axis's format (Makie's, the powers of ten of a log axis, `≤` at a log
-  floor, the symlog labels, a `tick_format` or `scale_offset`). `tick_labels` alone relabels the automatic ticks where
-  one meets a value (equal up to round-off); `ticks` alone sets the values with the usual labels. A log axis leaves
-  out ticks that aren't positive. Insets take the texts of the main axis. `describe_studio` lists both.
+  floor, the symlog labels, a `tick_format` or `scale_offset`; on 3D axes too). `tick_labels` alone relabels the
+  automatic ticks where one meets a value: each value labels its nearest tick if it is equal to it up to round-off
+  (relative to the value and to the spacing of the ticks around it, so neighbouring ticks of a wide log or symlog
+  range never take each other's texts), every value its own tick; `ticks` alone sets the values with the usual
+  labels. Tick values must be finite as 64-bit floats. A log axis leaves out ticks that aren't positive; a 3D axis
+  draws those inside its current limits. Insets take the texts of the main axis (a log inset keeps the log labels of
+  its other ticks). `describe_studio` lists both.
 * **In the UI tab** type a list (`[0.01, 1000]`) or a dictionary (`Dict(1000 => "∞")`; for math escape the dollar
   signs as the row shows them, `Dict(1000 => "\$\\infty\$")`). `[]` and `Dict()` go back to automatic.
 * **Stored in the look**, in state CSV and TOML files (`UI, x_axis_1d, ticks` and `tick_labels`; in TOML a list and

@@ -7585,7 +7585,7 @@ ingroup("rendering") && @testset "Equal aspect and custom ticks of the axes (R5,
         @test ax().xticks[] == [0.0, 1.0, 2.0] && ax().xtickformat[]([0.0, 2.0]) == Any["0", "L"]
         studio_set!(:plot_style => :heatmap_surface)
         studio_option!(:z_axis_3d, :tick_labels, Dict(2 => "two"))
-        @test ax() isa P.Makie.Axis3 && ax().xticks[] == [0.0, 1.0, 2.0] && ax().ztickformat[] isa P._TickLabels
+        @test ax() isa P.Makie.Axis3 && ax().xticks[] == P._LimitedTicks([0.0, 1.0, 2.0]) && ax().ztickformat[] isa P._TickLabels
         @test ax().xtickformat[]([1.0, 2.0])[2] == "L"
         studio_option!(:z_axis_3d, :tick_labels, Dict{Float64, String}())
         @test ax().ztickformat[] === P.Makie.automatic
@@ -7643,6 +7643,95 @@ ingroup("rendering") && @testset "Equal aspect and custom ticks of the axes (R5,
         @test isempty(manager.ui[:x_axis_nd][:ticks]) && isempty(manager.ui[:y_axis_nd][:tick_labels])
         @test ax().xticks[] === P.Makie.automatic && ax().xtickformat[] === P.Makie.automatic
     end
+    reset_plotter!(); reset_manager!()
+end
+ingroup("rendering") && @testset "Handover fixes A: tick labels, 3D ticks, aspect sizes, labels, own grids (headless)" begin
+    # Regressions of the handover review A (plans/2026-12-27-hunt-A.md): every check fails without its fix.
+    fresh_studio!()
+    P = PDEStudio
+    ax() = first(P._plot_axes())
+    png_dir = mktempdir()   # (the pictures drawn: looked at when the fixes were made)
+    labels_of(base, d, vals) = P._with_tick_labels(base, Dict{Symbol, Any}(:tick_labels => d))(vals)
+
+    @testset "tick labels: every value on its own nearest tick, also in wide log and symlog ranges" begin
+        # (the loop over ticks and values stopped at the first match, and the tolerance grew with the largest tick)
+        @test labels_of(P.Makie.automatic, Dict(1 => "first", 2 => "second", 3 => "third"), [1.0, 2.0, 3.0]) ==
+              Any["first", "second", "third"]
+        sym = [-1e-6, 0.0, 1e-6, 1e6]
+        out = labels_of(P._symlog_labels, Dict(0 => "zero only"), sym)
+        @test out[2] == "zero only" && out[[1, 3, 4]] == P._symlog_labels(sym)[[1, 3, 4]]
+        logv = [0.01, 0.1, 1.0, 1e9]
+        out = labels_of(P._log10_labels, Dict(0.1 => "tenth", 1e9 => "∞"), logv)
+        @test out[2] == "tenth" && out[4] == "∞" && out[[1, 3]] == P._log10_labels(logv)[[1, 3]]
+        # round-off still matches (a zero tick of a linear range), a value between ticks matches none
+        @test labels_of(P.Makie.automatic, Dict(0 => "zero"), [-0.5, 1e-17, 0.5])[2] == "zero"
+        @test labels_of(P.Makie.automatic, Dict(0.25 => "q"), [0.0, 0.5, 1.0]) == Any["0.0", "0.5", "1.0"]
+        # in the studio: a symlog axis and a log axis with ticks of one's own
+        @eval Main hfa_wide(p) = create_sim_data([0.01, 0.1, 1.0, 1e3, 1e9], [2.0, 4.0, 5.0, 4.0, 2.0], p)
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :hfa_wide)); style = :lines)
+        studio_option!(:x_axis_1d, :log_scale, true)
+        studio_option!(:x_axis_1d, :ticks, logv)
+        studio_option!(:x_axis_1d, :tick_labels, Dict(0.1 => "tenth"))
+        out = ax().xtickformat[](ax().xticks[])
+        @test out[2] == "tenth" && repr(out[1]) == repr(P._log10_labels(logv)[1])
+        studio_option!(:x_axis_1d, :log_scale, false)
+        studio_option!(:x_axis_1d, :symlog, true)
+        studio_option!(:x_axis_1d, :ticks, sym)
+        studio_option!(:x_axis_1d, :tick_labels, Dict(0 => "zero only"))
+        @test ax().xtickformat[](ax().xticks[])[1:2] == Any[P._symlog_labels(sym)[1], "zero only"]
+        studio_option!(:x_axis_1d, :symlog, false)
+
+        # an inset of a log axis with one text keeps the log labels of its other ticks (Makie's automatic formatter,
+        # wrapped, wrote them as decimals)
+        studio_option!(:x_axis_1d, :log_scale, true)
+        studio_option!(:x_axis_1d, :ticks, Any[])
+        studio_option!(:x_axis_1d, :tick_labels, Dict(1.0 => "one unit"))
+        studio_inset!((0.1, 10.0), (3.0, 5.5))
+        ia = only(only(values(manager.inset_axes)))
+        out = ia.xtickformat[]([0.1, 1.0, 10.0])
+        @test out[2] == "one unit" && out[[1, 3]] == P._log10_labels([0.1, 10.0])
+        studio_clear_insets!()
+
+        # tick values are checked as the Float64 the axis draws: a finite BigFloat beyond it is refused
+        @test_throws ArgumentError studio_option!(:x_axis_1d, :ticks, [big"1e500"])
+        @test_throws ArgumentError studio_option!(:x_axis_1d, :tick_labels, Dict(big"1e500" => "big"))
+        @test P._custom_ticks(Dict{Symbol, Any}(:ticks => Any[big"1e500", 1.0]), identity) == [1.0]
+        @test P._tick_label_pairs(Dict{Symbol, Any}(:tick_labels => Dict(big"1e500" => "big"))) == Pair{Float64, Any}[]
+    end
+
+    @testset "3D ticks: only those inside the limits, also after a view change; the tick format as in 2D" begin
+        @eval Main hfa_rect(p) = (x = [1.0, 2.0, 3.0]; y = [1.0, 1.5, 2.0];
+                                  create_sim_data((x, y), [a + b for a in x, b in y], p))
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :hfa_rect)); style = :heatmap_surface)
+        @test ax() isa P.Makie.Axis3
+        drawn(axis) = (l = ax().finallimits[]; i = axis; first(P.Makie.get_ticks(getproperty(ax(), (:xticks, :yticks, :zticks)[i])[],
+                       identity, getproperty(ax(), (:xtickformat, :ytickformat, :ztickformat)[i])[],
+                       l.origin[i], l.origin[i] + l.widths[i])))
+        studio_option!(:x_axis_nd, :ticks, [0.65, 1.0, 2.0, 3.0, 3.35])
+        lims = ax().finallimits[]
+        @test lims.origin[1] > 0.65 && lims.origin[1] + lims.widths[1] < 3.35
+        @test drawn(1) == [1.0, 2.0, 3.0]
+        @test isfile(studio_snapshot(joinpath(png_dir, "ticks3d.png")))   # (drawn without error)
+        studio_option!(:x_axis_nd, :lims, Any[0.5, 3.5])           # (a later view change: recomputed)
+        @test drawn(1) == [0.65, 1.0, 2.0, 3.0, 3.35]
+        studio_option!(:x_axis_nd, :lims, Any[1.5, 2.5])
+        @test drawn(1) == [2.0]
+        studio_option!(:x_axis_nd, :lims, Any[])
+        # the base format of the scope (`tick_format`, `scale_offset`) composes with the texts, as on a 2D axis
+        studio_option!(:x_axis_nd, :ticks, [1.0, 1.5, 2.0])
+        studio_option!(:x_axis_nd, :tick_format, "{:.2f}")
+        studio_option!(:x_axis_nd, :tick_labels, Dict(2 => "two"))
+        @test ax().xtickformat[]([1.0, 1.5, 2.0]) == Any["1.00", "1.50", "two"]
+        studio_option!(:x_axis_nd, :tick_labels, Dict{Float64, String}())
+        @test ax().xtickformat[] == "{:.2f}"
+        studio_option!(:z_axis_3d, :scale_offset, 2.0)
+        @test ax().ztickformat[]([2.5]) == ["2.0 + 5.0e-01"]
+        studio_option!(:y_axis_nd, :scale_offset, 1.0)
+        @test ax().ytickformat[]([0.5]) == ["1.0 - 5.0e-01"]   # (the vertical axes say the sign, as in 2D)
+        studio_set!(:plot_style => :heatmap)
+        @test ax().ytickformat[]([0.5]) == ["1.0 - 5.0e-01"]
+    end
+
     reset_plotter!(); reset_manager!()
 end
 ingroup("figures-1") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin
