@@ -69,6 +69,8 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 - **Equal-aspect export sizes**: with `axis_general.aspect = :equal` in a comparison grid, `last_export_axes`, the
   axis size in the status line and the render report's `first_axis_box` gave the size of the row's cell (as high as
   the tallest plot) for every plot; they give the plot area as drawn now. Plots without an aspect are as before.
+- **An explicit `LaTeXString` the math engine can't lay out** (`studio_option!(:labels, :title, L"…")` with a malformed
+  formula) is drawn as text instead of failing the redraw, as a plain text already was.
 
 ## 0.9.7 - 2026-12-27
 

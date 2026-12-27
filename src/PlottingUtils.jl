@@ -2040,12 +2040,23 @@ end
 # entries (names given with `set_label!`, External Series labels); composed texts follow `_composed_math_label`.
 # A text the math engine can't lay out (`raw"$\frac{1$"`) is drawn as text instead of failing the plot.
 function _math_label(s)
-    (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
+    s isa Makie.LaTeXStrings.LaTeXString && return _checked_latex(s)
+    s isa AbstractString || return s
     _is_whole_math(s) || return s
     return lock(_COMPOSED_MATH_LOCK) do
         get!(_COMPOSED_MATH_CACHE, (String(s), UInt(0))) do
             length(_COMPOSED_MATH_CACHE) >= 512 && empty!(_COMPOSED_MATH_CACHE)
             _laid_out(Makie.LaTeXStrings.LaTeXString(String(s)), s)
+        end
+    end
+end
+# A `LaTeXString` given as one (`L"…"`, `studio_option!(:labels, :title, LaTeXString(…))`): itself if the math engine
+# lays it out, else its text (as a malformed plain text is drawn), so that it can't fail the plot either
+function _checked_latex(s::Makie.LaTeXStrings.LaTeXString)
+    return lock(_COMPOSED_MATH_LOCK) do
+        get!(_COMPOSED_MATH_CACHE, (String(s), UInt(1))) do
+            length(_COMPOSED_MATH_CACHE) >= 512 && empty!(_COMPOSED_MATH_CACHE)
+            _laid_out(s, String(s))
         end
     end
 end
@@ -2071,7 +2082,8 @@ _is_whole_math(s::AbstractString) = length(s) >= 3 && startswith(s, '$') && ends
 # "Euler, $\theta$ = 1" and an External Series label alike). The text parts are set in the math engine's font, as
 # Makie draws a `LaTeXString`.
 function _composed_math_label(s)
-    (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
+    s isa Makie.LaTeXStrings.LaTeXString && return _checked_latex(s)
+    s isa AbstractString || return s
     _is_whole_math(s) && return _math_label(s)
     occursin('$', s) || return s
     names = _math_names()

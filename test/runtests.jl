@@ -7781,6 +7781,22 @@ ingroup("rendering") && @testset "Handover fixes A: tick labels, 3D ticks, aspec
         reset_plotter!()
     end
 
+    @testset "explicit LaTeXStrings are checked like plain texts" begin
+        fresh_studio!()
+        @eval Main hfa_line(p) = create_sim_data([0.0, 0.1, 0.3, 1.0], [1.0, 2.0, 4.0, 3.0], p)
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :hfa_line)); style = :lines)
+        bad = P.Makie.LaTeXStrings.LaTeXString(raw"$\frac{1$")
+        logs = first(Test.collect_test_logs(() -> studio_option!(:labels, :title, bad); min_level = Base.CoreLogging.Warn))
+        @test isempty(logs)
+        @test ax().title[] == raw"$\frac{1$" && !(ax().title[] isa P.Makie.LaTeXStrings.LaTeXString)
+        good = P.Makie.LaTeXStrings.latexstring(raw"\frac{1}{2}")
+        studio_option!(:labels, :title, good)
+        @test ax().title[] isa P.Makie.LaTeXStrings.LaTeXString
+        @test P._composed_math_label(bad) == raw"$\frac{1$" && P._composed_math_label(good) === good
+        studio_option!(:labels, :title, bad)
+        @test isfile(studio_snapshot(joinpath(png_dir, "title.png")))
+    end
+
     reset_plotter!(); reset_manager!()
 end
 ingroup("figures-1") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin
