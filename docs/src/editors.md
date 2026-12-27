@@ -58,7 +58,10 @@ to `studio_option!(:labels, :x_label, L"\delta")` or read from an export's state
 `$\delta$`). Any other text is drawn as it is, also one with dollar signs inside it (`cost in $`). To show a text that
 begins and ends with a dollar sign as text, add a space at one end. A `LaTeXString` that mixes text and math
 (`L"error $\epsilon$"`) is drawn as math in the window but read back from a CSV as text: write the whole label as
-math instead (`L"$\mathrm{error}\ \epsilon$"`).
+math instead (`L"$\mathrm{error}\ \epsilon$"`). The same rule holds for the names the plot shows by default: a
+name given with `set_label!` (a dimension, field, component or method: `set_label!(:x, raw"$\xi$")`) or the label of
+an External Series is math in the default axis and colourbar labels and in the legend when it is math as a whole;
+texts composed of a name and more (`$\rho$ (Euler)`, the titles `name = value`) stay text.
 
 **Font.** `font` on *Axis General* is the font of all text of the plots: axis and tick labels, title, legend,
 colourbar and insets, in the window and in exports. `default` is Makie's TeX Gyre Heros; otherwise give the exact
@@ -66,7 +69,8 @@ name of an installed font (`Liberation Serif`, `Noto Sans`; case and spaces don'
 (`.ttf`, `.otf`). Titles use the bold variant (`<name> Bold`) when it is installed. Makie looks for fonts in the
 system's font folders (`/usr/share/fonts`, `~/.local/share/fonts`, …) and its own fonts, which is not always what
 `fc-list` lists (e.g. TeX Live's fonts). A name that is not installed is refused with a message naming the closest
-installed font, also when a CSV or look preset names it (a warning; the font stays as it was): it is never replaced
+installed font and the folders it searched, and says to give the path of the font file (`fc-list` prints the paths of
+the fonts fontconfig knows), also when a CSV or look preset names it (a warning; the font stays as it was): it is never replaced
 by another font. So the font must be installed on the machine that draws and exports the figure; a font file in the
 project folder, given by its path, travels with the project. Math labels keep the math font (New Computer Modern).
 *   **Plot styles:** one page per plot type with the options that type uses (colours, colormap, line width, markers, levels, …). The options are shared between the plot types that use them (e.g. one colormap for all colormap plots).

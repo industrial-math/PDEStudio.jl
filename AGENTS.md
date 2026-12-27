@@ -117,8 +117,9 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   per-panel look overrides to it; new keys need a new manifest version or an optional key with a test.
 - Shared guides (`[[guide]]`, phase 3, `_share_guides!` in `src/Figures.jl`) are a page operation: after all panels are
   drawn, the members' guides are compared as drawn (`_panel_guides` right after each panel, while the studio still
-  holds it; `_guide_signature`), then hidden (`blockscene.visible`, their layout space stays) and a copy of the first
-  member's is drawn in the page grid. Never change a panel's ranges, colour maps or styles there, and never fall back
+  holds it; `_guide_signature`), then hidden (`blockscene.visible`, their layout space stays; with `[[guide]]
+  collapse = true`, `_collapse_guide!` takes them out of the panel's layout and removes the row or column they had
+  alone) and a copy of the first member's is drawn in the page grid. Never change a panel's ranges, colour maps or styles there, and never fall back
   to unshared guides silently; the legend's entry identities come from `manager.legend_ids`.
 - Digests, verification and batches (phase 4, `src/FigureVerify.jl`): `digests = true` fingerprints the input files
   (SHA-256 of the bytes, one report entry per normalized path although a file is read more than once, paths relative to
@@ -142,7 +143,9 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
 - Page fitting (`_fit_page!` in `src/Figures.jl`, after `_page_scale!`): a shared legend at an edge is laid out with
   `tellwidth`/`tellheight` off, so it gets `nbanks` raised until it fits the cells it spans (else an error), and a tag
   whose text overlaps any text of the page (`_text_boxes`, from the blocks' `blockscene` text plots) is lifted above its
-  panel's top protrusion (else an error). Both are listed in `render.operations`. Never let a page be written with a
+  panel's top protrusion (else an error); text reaching over the page's edge (`_text_overhang`: Makie doesn't count the
+  sideways overhang of end tick labels) widens the margin on that side (the `edge` argument of `_layout_page!`, in
+  panel units; else an error). All are listed in `render.operations`. Never let a page be written with a
   guide or tag that doesn't fit.
 - Correctness gates (`_render_panel_csv!`, `_render_panel!`): a panel fails rather than differ from its CSV. The
   CSV's choices in the data menus (`_PANEL_SELECTIONS`) must be the effective selections after the run
