@@ -12,7 +12,7 @@ Bonito (served from a compute node); CairoMakie is used for exports.
 julia --project -e 'using Pkg; Pkg.test()'                 # full suite (needs the X display; the container has Xvfb on :99)
 julia --project=test -e 'using Pkg; Pkg.instantiate()'      # once
 julia -t 8 --project=test test/runtests.jl                  # same suite, faster to iterate
-PDESTUDIO_TEST_GROUP=editors julia --project=test test/runtests.jl   # one test group (helpers, plots-1, plots-2, editors, agent, rendering, figures-1, figures-2, browser)
+PDESTUDIO_TEST_GROUP=editors julia --project=test test/runtests.jl   # one test group (helpers, plots-1, plots-2, editors, agent, rendering, figures-1, figures-2, smoke, browser)
 julia --project=docs docs/make.jl                           # docs (instantiate docs env first)
 pipx run aisignoff report --html docs/src/assets/aisignoff.html --with-source  # optional, before make.jl: the AI Signoff Report page (CI does it)
 (cd test/browser && npm ci)                                 # once: playwright-core for the browser tests
@@ -23,7 +23,8 @@ as test groups in parallel child processes (`PDESTUDIO_TEST_JOBS`, default: CPU 
 number of groups; `1` runs everything in one process). Every top-level `@testset`, and each new `@testset` in the
 UI testset, needs an `ingroup("<group>") &&` in front (keep the groups balanced); every UI group runs the shared
 setup first. The headless groups (`HEADLESS_TEST_GROUPS`: `agent` for the agent API and the UI logic behind it,
-`rendering` for headless plot rendering and the state files, `figures-1` and `figures-2` for the figure layer) run
+`rendering` for headless plot rendering and the state files, `figures-1` and `figures-2` for the figure layer,
+`smoke` for one quick pass through every layer) run
 without a display: they don't load GLMakie and remove `DISPLAY` and `WAYLAND_DISPLAY` themselves, also when started on
 their own with a display. A group should take at most about 5 minutes alone; split one that grows beyond that.
 
@@ -35,17 +36,25 @@ mode, dimensions, compute and error-field settings and the file dialog. A new to
 and sets up everything else it needs itself; new global state goes into `fresh_studio!`, not into a testset that
 happens to run earlier.
 
-CI (`.github/workflows/julia-ci.yml`, the organisation's `test-groups` input) runs **one job per test group** and
-Julia version, under `xvfb-run`, with the group in `PDESTUDIO_TEST_GROUP`; the check names end in the group. A new
-group goes into `TEST_GROUPS` in `runtests.jl` **and** into the workflow's `test-groups` list: a group missing from
-the list silently doesn't run in CI. Group names match `^[a-z0-9][a-z0-9._-]*$`. (The GitHub App can't push
+CI (the organisation's shared Julia CI, `test-groups` input) runs **one job per test group**, under `xvfb-run`, with
+the group in `PDESTUDIO_TEST_GROUP`; the check names end in the group. The **full groups run only on the lowest
+supported Julia** (1.12, Project.toml's compat; `.github/workflows/julia-ci.yml`, which also builds the docs and the
+AI signoff report and uploads the coverage), and the **latest release runs only `smoke`**
+(`.github/workflows/julia-ci-latest.yml`, a few minutes: the package loads, the PDEStudioCore API check, an agent-API
+round trip through CSV and TOML state files, a one-panel `render_figure` with digests and `verify_figure`, a heatmap
+and a lines plot drawn headless). They are two workflows because the shared workflow's `Tests` check accepts only one
+`Tests` job per workflow run; the checks to require are `ci / Tests` and `ci-latest / Tests`. Keep `smoke` small (no
+detailed assertions, those belong to the other groups) and extend it only for something that breaks with a new Julia
+or Makie release. A new group goes into `TEST_GROUPS` in `runtests.jl` **and** into one of the workflows'
+`test-groups` lists (normally julia-ci.yml's): a group in neither list silently doesn't run in CI. Group names match `^[a-z0-9][a-z0-9._-]*$`. (The GitHub App can't push
 workflow files; a change of the list goes to the maintainer as a patch.)
 
 The **Syntax** workflow (`.github/workflows/syntax.yml`) fails within about a minute, before any precompilation, when a
 `.jl` file under `src/`, `test/` or `docs/` doesn't parse (a merge that dropped an `end`), when `test/runtests.jl` has two
 top-level testsets of the same name, when a top-level testset (or one in the shared UI testset) isn't in exactly one
-group of `TEST_GROUPS` (missing `ingroup`, unknown group), when a group has no testset or when the workflow's
-`test-groups` list differs from `TEST_GROUPS`, or when a tracked md/jl/toml/yml file has merge conflict markers. Run it locally
+group of `TEST_GROUPS` (missing `ingroup`, unknown group), when a group has no testset or when the `test-groups`
+lists of the workflows calling the shared Julia CI together differ from `TEST_GROUPS` (a group in neither, an unknown
+group), or when a tracked md/jl/toml/yml file has merge conflict markers. Run it locally
 (a few seconds, no environment needed) before committing a merge or rebase: `julia .github/scripts/syntax_check.jl`.
 
 The suite ends with browser tests (`test/browser/`): the studio served with WGLMakie, driven in headless
