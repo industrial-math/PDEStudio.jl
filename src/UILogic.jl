@@ -2375,7 +2375,9 @@ _resolution_items() = manager.mode[] === :lagrangian ? Any[(d, true) for d in ma
 function _bind_resolution_row!(i::Int, item)
     dim, is_ref = item
     w = manager.widgets
-    w[Symbol("editor_row_", i, "_label")][] = "$(frontend_key(dim))  ·  $(is_ref ? "reference" : "data")"
+    # (a data resolution not set is a limit: coarser grids are shown at their own points)
+    kind = is_ref ? "reference" : dim in manager.resolution_set || dim === :t ? "data" : "data, at most"
+    w[Symbol("editor_row_", i, "_label")][] = "$(frontend_key(dim))  ·  $kind"
     _show_editor_text!(w[Symbol("editor_row_", i, "_text")], string(_resolution(dim, is_ref, _data_space_dims())))
     btn = w[Symbol("editor_row_", i, "_button")]
     btn.label[] = "↺"
@@ -2387,8 +2389,9 @@ end
     _set_resolution_from_ui!(item, s)
 
 Sets the resolution (points per dimension) of the data or the references of a dimension (`set_resolution!`) from
-the Resolution page of the Files tab (`"default"` restores the default) and flags *Run Simulation*, which reloads
-the data at the new resolution (resampled representations are cached).
+the Resolution page of the Files tab (`"default"` restores the default: for the data a limit again, so coarser grids
+are shown at their own points) and flags *Run Simulation*, which reloads the data at the new resolution (resampled
+representations are cached).
 """
 function _set_resolution_from_ui!(item, s::AbstractString)
     dim, is_ref = item
@@ -2405,6 +2408,7 @@ function _set_resolution_from_ui!(item, s::AbstractString)
         _report(:warn, "The resolution is a whole number of points (1 to $(MAX_RESOLUTION)), not '$(_short(String(txt), 20))'.")
     else
         set_resolution!(dim, n; is_ref = is_ref)
+        txt == "default" && delete!(manager.resolution_set, dim)
         manager.flags[:Simulation][] = true
         _status!("Resolution of $(frontend_key(dim)) ($(is_ref ? "references" : "data")): $n. Run Simulation to reload.", :ok)
     end

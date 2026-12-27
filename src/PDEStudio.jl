@@ -162,6 +162,9 @@ Base.@kwdef mutable struct PlotManager
     max_params::Int = 2
     resolution_base::Dict{Symbol, Int} = Dict{Symbol, Int}()         # display resolution per dimension (numerical data)
     resolution_ref::Dict{Symbol, Int} = Dict{Symbol, Int}()          # display resolution per dimension (references)
+    # Data dimensions whose resolution was set (`set_resolution!`, the Resolution page, a state file): kept exactly. The
+    # others are a limit: a stored grid with fewer points on a space axis is shown at its own points there.
+    resolution_set::Set{Symbol} = Set{Symbol}()
 
     # --- the window ---
     is_open::Bool = false
@@ -197,6 +200,7 @@ Base.@kwdef mutable struct PlotManager
         Dict{Symbol, Tuple{Any, Int}}()                                  #   (value, data_generation when loaded)
     data_generation::Int = 0                                             # counts the data loads of "Run Simulation"
     stored_time_counts::Dict{String, Int} = Dict{String, Int}()       # data file#mtime => stored snapshots (0: not a grid)
+    stored_uneven_axes::Dict{String, Vector{Bool}} = Dict{String, Vector{Bool}}()   # data file#mtime => uneven axes of the grid
     layout_cache::Dict{Symbol, Any} = Dict{Symbol, Any}()
     plot_cache::Dict{Symbol, Any} = Dict{Symbol, Any}()
     exploration_cache::Dict{Symbol, Any} = Dict{Symbol, Any}()
@@ -236,6 +240,7 @@ Base.@kwdef mutable struct PlotManager
     compute_before::Union{Nothing, Bool} = nothing
     files_candidate::Any = nothing
     load_failures::Vector{String} = String[]                         # why stored runs couldn't be loaded for display (status line)
+    resample_notes::Vector{String} = String[]                        # uneven stored axes resampled in the last load (one warning)
     reference_failures::Vector{String} = String[]                    # why a reference couldn't be evaluated in the last load (panels fail on it)
     export_request::Any = nothing                                    # (name, formats) of `studio_export`, read by the Export button
     last_export::Vector{String} = String[]                           # the files the last export wrote
@@ -310,6 +315,10 @@ get_base_variables() = collect(manager.allowed_dims)
     set_resolution!(dim::Symbol, val::Int; is_ref::Bool=false)
 
 Dynamically sets the internal interpolation and rendering resolution for a specific spatial or temporal dimension. Can target either the numerical baseline grid or the highly-resolved analytical reference grid.
+Without it a space axis of the data has the default resolution (100) as a limit: a stored grid with at most that many
+points on the axis is shown at its own points (never interpolated to more), a finer one is resampled onto even points
+(with a warning if its stored points were uneven). A resolution set with `set_resolution!` is used exactly, also above
+the grid's points.
 For a time axis it is the most snapshots shown: data is not interpolated in time, but shows its stored snapshots (all of
 them up to `val`, otherwise `val` of them, evenly spread); a reference uses the times of the data it is drawn with (at
 most `val` of them with `is_ref = true`).
@@ -319,6 +328,8 @@ function set_resolution!(dim::Symbol, val::Int; is_ref::Bool=false)
         "a resolution is a number of points from 1 to $(MAX_RESOLUTION), got $val"))
     target = is_ref ? manager.resolution_ref : manager.resolution_base
     target[dim] = val
+    is_ref || push!(manager.resolution_set, dim)
+    return val
 end
 
 const MAX_RESOLUTION = 100_000

@@ -6,6 +6,10 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed pictures: grid data with fewer points than the display resolution (100 per space axis) is drawn at its own
+  points instead of interpolated to 100 (coarse heatmaps show their cells, tables keep their points). State files
+  written before keep their resolutions exactly and draw as before; set the resolution with `set_resolution!` to get
+  the old interpolation in a new session. Finer grids on uneven axes warn that they are resampled.
 - Changed pictures: a name given with `set_label!` or an External Series label that is math as a whole (`$\xi$`) is
   drawn as math in the default axis and colourbar labels and the legend, as the `labels` options are; composed texts
   stay text.

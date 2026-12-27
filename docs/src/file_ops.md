@@ -364,6 +364,7 @@ N = [20, 40, 80]
 [config.Dimensions]
 allowed_dims = ["x", "y", "z", "t"]
 max_params = 2
+resolution_set = []
 
 [config.Resolution_Base]
 t = 50
@@ -378,7 +379,7 @@ x = 100
 | `[scene.Plot]`, `.Layout`, `.Camera`, `.Labels`, `.Exploration`, `.Value_Labels` | `Scene` |
 | `[ui.<scope>]` | `UI`: one table per option scope (`labels`, `export`, `plot_style`, `y_axis_1d`, …) |
 | `[simulation.Shared]`, `.<method>`, `.Config`, `.Sweep` | `Simulation`; `[object.<scope>]` the `Object` rows (structs of the blueprint, as text) |
-| `[config.Dimensions]`, `.Resolution_Base`, `.Resolution_Ref` | `Config`: the structure of the studio |
+| `[config.Dimensions]`, `.Resolution_Base`, `.Resolution_Ref` | `Config`: the structure of the studio. `resolution_set` lists the data resolutions that were set (used exactly); the others are limits, so coarser grids are drawn at their own points. A file without the key (written before 0.9.7) uses every `Resolution_Base` row it has exactly, as it did |
 | `[types.<table>.<scope>]` | the Julia types TOML can't say, under the values' keys (see *Values*) |
 
 A category or scope the studio doesn't know (a typo such as `[scene.plot]`) is ignored with a warning, as in a CSV;
@@ -519,8 +520,8 @@ refused before anything is written), and no state writer overwrites an existing 
     use `studio_add_series!(label, x, y; style, marker, errors, …)` or `studio_add_series!(path; x = :t, y = :CD_cv,
     errors = :err, group = :case)`. The points are copied into the look: an exported state CSV dropped into the
     studio draws the series again without the table.
-*   **A table at its own points instead of a series:** grid styles draw the data at the display resolution (100
-    points per space axis by default, see [Rendering](rendering.md)); a table given as 1D grid data keeps its points
-    with `set_resolution!(:x, length(xs))` (e.g. a solver `table_solver(p) = create_sim_data(collect(Float64,
-    p[:xs]), collect(Float64, p[:ys]), p)` and `launch_plotter(cfg; style = :scatter_lines)`). All tables of the
-    figure then need the same length; otherwise use External Series.
+*   **A table at its own points instead of a series:** grid styles draw grid data with at most the display
+    resolution (100 points per space axis by default, see [Rendering](rendering.md)) at its own points, so a table
+    given as 1D grid data keeps its points (e.g. a solver `table_solver(p) = create_sim_data(collect(Float64,
+    p[:xs]), collect(Float64, p[:ys]), p)` and `launch_plotter(cfg; style = :scatter_lines)`). A table of more than 100 points needs
+    `set_resolution!(:x, length(xs))`, or External Series.
