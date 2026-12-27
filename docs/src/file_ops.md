@@ -44,7 +44,7 @@ Runs already in the store (`<save path>/data/<hash>.jld2`, e.g. computed on a cl
 
 Only runs of the store are opened. A file outside the data folder of the save path, under another name than its hash, of another file format or a symbolic link is refused, and the status line says what to do: set the save path to its store (`set_save_path!`) or bring it in with `import_sim_data`. Files are never copied into the store on their own. In a browser (WGLMakie) an uploaded run is not stored either: it opens if the store holds the same file (same name and content), otherwise the status line says what to do on the computer running Julia.
 
-From code: `launch_plotter(files; labels = ["cons", "gas"], style = :lines)` opens a window with them, `set_sim_config!(files; labels)` binds them in an open one (then *Run Simulation*, `studio_press!(:run)`), `set_sim_config!("3f2a….jld2")` opens a single run; `labels` names the methods (one per file).
+From code: `launch_plotter(files; labels = ["cons", "gas"], style = :lines)` opens a window with them, `set_sim_config!(files; labels)` binds them in an open one (then *Run Simulation*, `studio_press!(:run)`), `set_sim_config!("3f2a….jld2")` opens a single run; `labels` names the methods (one per file). `files` may be any vector of paths, e.g. `filter(!isnothing, s.files)` of a `run_all_simulations` result; a `nothing` entry (a run that isn't stored) is refused with a message.
 
 **Exports of such a studio** record the run files and the methods' names (`Metadata, General, opened_files` and `opened_labels`). Loading the CSV rebuilds the configuration from those run files that are in the data folder of the current save path, with the exported view (active methods and their order, axes, sliders, look); runs that are missing there are left out and the status line names them, and with none of them there the load is refused with the remedy. Drop the CSV together with its run files (or `set_sim_config!([csv; files])`) to reproduce the figure: the run files are checked to be runs of the store, and the CSV opens them. These exports name no blueprint, so they run no code.
 
@@ -364,6 +364,7 @@ N = [20, 40, 80]
 [config.Dimensions]
 allowed_dims = ["x", "y", "z", "t"]
 max_params = 2
+resolution_set = []
 
 [config.Resolution_Base]
 t = 50
@@ -378,7 +379,7 @@ x = 100
 | `[scene.Plot]`, `.Layout`, `.Camera`, `.Labels`, `.Exploration`, `.Value_Labels` | `Scene` |
 | `[ui.<scope>]` | `UI`: one table per option scope (`labels`, `export`, `plot_style`, `y_axis_1d`, …) |
 | `[simulation.Shared]`, `.<method>`, `.Config`, `.Sweep` | `Simulation`; `[object.<scope>]` the `Object` rows (structs of the blueprint, as text) |
-| `[config.Dimensions]`, `.Resolution_Base`, `.Resolution_Ref` | `Config`: the structure of the studio |
+| `[config.Dimensions]`, `.Resolution_Base`, `.Resolution_Ref` | `Config`: the structure of the studio. `resolution_set` lists the data resolutions that were set (used exactly); the others are limits, so coarser grids are drawn at their own points. A file without the key (written before 0.9.7) uses every `Resolution_Base` row it has exactly, as it did |
 | `[types.<table>.<scope>]` | the Julia types TOML can't say, under the values' keys (see *Values*) |
 
 A category or scope the studio doesn't know (a typo such as `[scene.plot]`) is ignored with a warning, as in a CSV;
@@ -519,8 +520,8 @@ refused before anything is written), and no state writer overwrites an existing 
     use `studio_add_series!(label, x, y; style, marker, errors, …)` or `studio_add_series!(path; x = :t, y = :CD_cv,
     errors = :err, group = :case)`. The points are copied into the look: an exported state CSV dropped into the
     studio draws the series again without the table.
-*   **A table at its own points instead of a series:** grid styles draw the data at the display resolution (100
-    points per space axis by default, see [Rendering](rendering.md)); a table given as 1D grid data keeps its points
-    with `set_resolution!(:x, length(xs))` (e.g. a solver `table_solver(p) = create_sim_data(collect(Float64,
-    p[:xs]), collect(Float64, p[:ys]), p)` and `launch_plotter(cfg; style = :scatter_lines)`). All tables of the
-    figure then need the same length; otherwise use External Series.
+*   **A table at its own points instead of a series:** grid styles draw grid data with at most the display
+    resolution (100 points per space axis by default, see [Rendering](rendering.md)) at its own points, so a table
+    given as 1D grid data keeps its points (e.g. a solver `table_solver(p) = create_sim_data(collect(Float64,
+    p[:xs]), collect(Float64, p[:ys]), p)` and `launch_plotter(cfg; style = :scatter_lines)`). A table of more than 100 points needs
+    `set_resolution!(:x, length(xs))`, or External Series.

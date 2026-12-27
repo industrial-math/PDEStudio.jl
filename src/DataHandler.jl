@@ -188,8 +188,11 @@ function _load_for_display(params::ParamDict, domain, mode::Val)
         own_axes && ((dim_keys, time_dim) = (Tuple(info.dim_keys), info.time_dim))
         res = build_res_tuple(dim_keys; is_ref = false)
         # (such data is shown at its own points, not interpolated to the display resolution: a table of a few values)
-        own_axes && hasproperty(info, :shape) && length(info.shape) == length(res) &&
-            (res = Tuple(min(r, Int(n)) for (r, n) in zip(res, info.shape)))
+        if own_axes && hasproperty(info, :shape) && length(info.shape) == length(res)
+            res = Tuple(min(r, Int(n)) for (r, n) in zip(res, info.shape))
+        elseif !own_axes && !isnothing(info)
+            res = _grid_display_res(params, info, res, dim_keys, time_dim)
+        end
         isnothing(time_dim) && return load_sim_data(params, mode, res)
         return _load_snapshots(params, res, findfirst(==(time_dim), dim_keys))
     catch e
@@ -203,6 +206,65 @@ function _load_for_display(params::ParamDict, domain, mode::Val)
         end
         return nothing
     end
+end
+
+"""
+    _grid_display_res(params, info, res, dim_keys, time_dim)
+
+The resolution a stored grid is loaded at for display: the display resolution `res`, but on every space axis whose
+resolution wasn't set (`manager.resolution_set`) at most the grid's own number of points, so a coarse grid (a table of
+a few values, a 31×31 field) is shown at its own points and never interpolated to more (PDEStudioCore keeps an axis
+whose length doesn't change, also an uneven one). A finer axis is still resampled onto even points; if its stored
+points are uneven, a note for the one warning of the load is kept (`_note_uneven_resampling!`). Particle data drawn
+on a grid and time axes (see `_load_snapshots`) keep `res`.
+"""
+function _grid_display_res(params::ParamDict, info, res::Tuple, dim_keys::Tuple, time_dim)
+    (hasproperty(info, :kind) && info.kind === :eulerian && hasproperty(info, :shape) &&
+     length(info.shape) == length(res)) || return res
+    own(d) = dim_keys[d] !== time_dim && !(dim_keys[d] in manager.resolution_set)
+    new_res = ntuple(d -> own(d) ? min(res[d], Int(info.shape[d])) : res[d], length(res))
+    finer = [d for d in eachindex(res) if own(d) && new_res[d] < info.shape[d]]
+    isempty(finer) || _note_uneven_resampling!(params, info, new_res, dim_keys, finer)
+    return new_res
+end
+
+# An axis is uneven when its points are further from the even points between its ends than rounding explains.
+function _is_uneven_axis(ax::AbstractVector)
+    n = length(ax)
+    n <= 2 && return false
+    a, b = Float64(first(ax)), Float64(last(ax))
+    tol = 1e-6 * max(abs(b - a), eps())
+    return any(i -> abs(Float64(ax[i]) - (a + (b - a) * (i - 1) / (n - 1))) > tol, 1:n)
+end
+
+# Keeps a note for the space axes `finer` of the stored grid that are resampled to fewer even points although their
+# stored points are uneven (they move). Whether the axes are uneven is read from the stored grid once per file.
+function _note_uneven_resampling!(params::ParamDict, info, res::Tuple, dim_keys::Tuple, finer::Vector{Int})
+    path = info.path
+    key = string(path, '#', mtime(path))
+    uneven = get!(manager.stored_uneven_axes, key) do
+        # (only for the warning: data that can't be read here is loaded, or reported, as before)
+        raw = try load_sim_data(params, Val(:raw)) catch e; _is_interrupt(e) && rethrow(); nothing end
+        raw isa ESimData ? Bool[_is_uneven_axis(ax) for ax in raw.axes] : Bool[]
+    end
+    for d in finer
+        d <= length(uneven) && uneven[d] || continue
+        note = "$(dim_keys[d]): $(info.shape[d]) uneven points → $(res[d]) even ones"
+        note in manager.resample_notes || push!(manager.resample_notes, note)
+    end
+    return nothing
+end
+
+# The one warning of a load whose grids had uneven axes resampled to even points (`_note_uneven_resampling!`).
+function _warn_uneven_resampling!()
+    isempty(manager.resample_notes) && return nothing
+    dims = unique(first.(split.(manager.resample_notes, ':')))
+    msg = "Grid data on uneven axes is resampled onto even points for display, so its points move (" *
+          join(manager.resample_notes, "; ") * "). To draw the stored points, set the resolution to their number " *
+          "(set_resolution!(:$(first(dims)), n) or Files → Resolution ›)."
+    empty!(manager.resample_notes)
+    isempty(manager.load_failures) ? _report(:warn, msg) : @warn(msg)
+    return nothing
 end
 
 """
@@ -784,7 +846,8 @@ function update_plot_data_collection!(plot_data_dict, sim_config, active_methods
     force_reload && empty!(plot_data_dict)
     missing_methods = filter(m -> !haskey(plot_data_dict, m), active_methods)
     # (what couldn't be loaded is reported until the data is loaded again)
-    (force_reload || !isempty(missing_methods)) && (empty!(manager.load_failures); empty!(manager.reference_failures))
+    (force_reload || !isempty(missing_methods)) &&
+        (empty!(manager.load_failures); empty!(manager.reference_failures); empty!(manager.resample_notes))
     if !isempty(missing_methods)
         domain = _get_template_domain(sim_config)  # loaded once for all methods
         # The numerical methods first: the references are laid out on their domains and times (per sweep point).
@@ -805,6 +868,7 @@ function update_plot_data_collection!(plot_data_dict, sim_config, active_methods
         _status!("Some stored runs can't be shown and are left out of the plots: " *
                  _short(join(manager.load_failures, "; "), 160), :error)
     end
+    _warn_uneven_resampling!()
     return plot_data_dict
 end
 

@@ -1871,7 +1871,7 @@ ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" beg
     @test v.azimuth ≈ 45 && v.elevation ≈ 90
     z = v.zlims
     v = only(studio_zoom!(2))
-    @test v.zlims[2] - v.zlims[1] ≈ (z[2] - z[1]) / 2 && v.azimuth ≈ 45
+    @test isapprox(v.zlims[2] - v.zlims[1], (z[2] - z[1]) / 2; rtol = 1e-6) && v.azimuth ≈ 45   # (Float32 limits)
     studio_set!(:cfl => 0.75)                                             # the 3D view stays as well
     @test studio_state().plots[1].azimuth ≈ 45 && studio_state().plots[1].zlims == v.zlims
     v = only(studio_reset_view!())
@@ -4692,9 +4692,11 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         yield()
         @test manager.ui[:labels][:title] == ""
         @test manager.ui[:plot_style][:line_width] == 2.5
-        # publication sets every axis variant, compact3d those of the 3D styles (whatever style is shown)
-        @test all(s -> manager.ui[s][:label_offset] == 5.0, PDEStudio.UI_AXIS_SCOPES)
-        @test manager.ui[:x_axis_nd][:label_offset_3d] == 5.0 && manager.ui[:y_axis_nd][:label_offset_3d] == 5.0
+        # publication sets every 2D axis variant (3D label offsets keep their defaults), compact3d those of the 3D
+        # styles (whatever style is shown)
+        @test all(s -> manager.ui[s][:label_offset] == 5.0, filter(!=(:z_axis_3d), PDEStudio.UI_AXIS_SCOPES))
+        @test manager.ui[:z_axis_3d][:label_offset] == PDEStudio.MASTER_UI_DICT[:z_axis_3d][:label_offset]
+        @test manager.ui[:x_axis_nd][:label_offset_3d] == PDEStudio.MASTER_UI_DICT[:x_axis_nd][:label_offset_3d]
         @test manager.ui[:x_axis_1d][:padding] == 0.0 && manager.ui[:x_axis_nd][:padding] == 0.0
         set_plot_preset!()
         yield()
@@ -5481,6 +5483,37 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         @test studio_state().style === :contour_colors && [hash(p.args[]) for p in first(axes).scene.plots] == drawn
         reset_plotter!(); reset_manager!()
     end
+    ingroup("plots-2") && @testset "Grids at their own points on the GLMakie window (B4)" begin
+        # (the headless checks are in the rendering group, "Grids at their own points: ...")
+        reset_plotter!(); reset_manager!(); studio_clear_series!()
+        set_save_path!(mktempdir()); set_figure_path!(mktempdir())
+        @eval Main grid_own_window(p) = (g = collect(range(0.0, 1.0, length = p[:n]));
+                                         create_sim_data((g, g), [sin(3x) * cos(2y) for x in g, y in g], p))
+        fig = launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :grid_own_window, :n => 31));
+                             style = :heatmap)
+        display(fig)
+        w = manager.widgets
+        drawn() = size(only(values(studio_data(1).methods)).u)
+        @test drawn() == (31, 31) && only(values(manager.caches[1])).obs_x[] == collect(range(0.0, 1.0, length = 31))
+        # The Resolution page says that an unset data resolution is a limit; a number typed there is used exactly
+        click_button!(:tab_files)
+        click_button!(:resolution_button)
+        i = findfirst(isequal((:x, false)), manager.editor_row_keys)
+        label = w[Symbol("editor_row_", i, "_label")]
+        @test endswith(label[], "data, at most")
+        w[Symbol("editor_row_", i, "_text")].stored_string[] = "200"
+        @test :x in manager.resolution_set && endswith(label[], "data") && manager.flags[:Simulation][]
+        click_button!(:run_button)
+        @test drawn() == (200, 31)
+        # ↺ makes it a limit again: the grid at its own points
+        w[Symbol("editor_row_", i, "_button")].clicks[] += 1
+        @test !(:x in manager.resolution_set) && PDEStudio.get_resolution(:x) == 100 && endswith(label[], "at most")
+        click_button!(:run_button)
+        @test drawn() == (31, 31)
+        @test studio_state().status.level !== :error
+        click_button!(:editor_back)
+        reset_plotter!(); reset_manager!()
+    end
     ingroup("editors") && @testset "State files as TOML in the window: Export, Load, drop, Browse, presets" begin
         # (the format of new state files is TOML in this testset only: the others of the group write CSV)
         reset_plotter!(); reset_manager!()
@@ -5623,6 +5656,156 @@ ingroup("rendering") && @testset "Bug hunt 2026-12-08: plot rendering (headless)
     @test occursin("upwind", md) && !occursin("Exact", md)
     csv = read(studio_export_data(joinpath(mktempdir(), "conv.csv")), String)
     @test occursin("upwind", csv) && !occursin("Exact", csv)
+end
+
+ingroup("rendering") && @testset "Grids at their own points: the display resolution as a limit (B4, headless)" begin
+    fresh_studio!()
+    P = PDEStudio
+    @eval Main grid_own_table(p) = create_sim_data(collect(Float64, p[:xs]), collect(Float64, p[:ys]), p)
+    @eval Main grid_own_square(p) = (g = collect(range(0.0, 1.0, length = p[:n]));
+                                     create_sim_data((g, g), [sin(3x) * cos(2y) + (x > 0.5) for x in g, y in g], p))
+    @eval Main grid_own_uneven(p) = (xs = [(i / (p[:n] - 1))^2 for i in 0:p[:n]-1]; create_sim_data(xs, sin.(3 .* xs), p))
+    logs_of(f) = first(Test.collect_test_logs(f; min_level = Base.CoreLogging.Info))
+    has_log(logs, r) = any(l -> occursin(r, string(l.message)), logs)
+    only_cache() = only(values(manager.caches[1]))
+    xs = [0.0, 0.005, 0.05, 0.5, 2.0, 100.0]
+    table = SimulationConfig(create_param_dict(:sim_func_name => :grid_own_table, :xs => xs,
+                                               :ys => [1.0, 0.9995, 0.994, 0.94, 0.77, 0.05]))
+    square(n) = SimulationConfig(create_param_dict(:sim_func_name => :grid_own_square, :n => n))
+
+    # 1. The handover's table (six uneven points) is drawn at its six points without set_resolution!
+    logs = logs_of(() -> launch_plotter(table; style = :scatter_lines))
+    @test only_cache().obs_x[] == xs && !has_log(logs, r"Resampling")
+    @test isempty(manager.resolution_set) && P.get_resolution(:x) == 100   # (the setting is unchanged: a limit)
+
+    # 2. A 31 × 31 grid loads as 31 × 31 (no "Resampling" Info), and its run file stays byte for byte as it was, with
+    #    the conversion cache off and on
+    cfg = square(31)
+    run_all_simulations(cfg)
+    files = filter(endswith(".jld2"), readdir(joinpath(get_save_path(), "data"); join = true))
+    stored = Dict(f => read(f) for f in files)
+    set_compute!(false)
+    for cache in (false, true)
+        enable_cache!(cache)
+        logs = logs_of(() -> launch_plotter(cfg; style = :heatmap))
+        d = only(values(studio_data(1).methods))
+        @test size(d.u) == (31, 31) && length(d.x) == 31 && !has_log(logs, r"Resampling")
+        @test all(f -> read(f) == stored[f], files)
+    end
+    enable_cache!(false); set_compute!(true)
+
+    # 3. A resolution set by the user wins: set_resolution!(:x, 200) still resamples (also above the grid's points)
+    set_resolution!(:x, 200)
+    @test :x in manager.resolution_set
+    logs = logs_of(() -> launch_plotter(cfg; style = :heatmap))
+    @test size(only(values(studio_data(1).methods)).u) == (200, 31) && has_log(logs, r"Resampling")
+    reset_manager!()
+    @test isempty(manager.resolution_set)
+
+    # 4. A finer uneven axis is still resampled to even points, with one warning for the whole load (two runs)
+    @test P._is_uneven_axis([0.0, 0.1, 0.4, 1.0]) && !P._is_uneven_axis(collect(range(0.0, 3.0, length = 300)))
+    @test !P._is_uneven_axis([0.0, 1.0]) && !P._is_uneven_axis(Float32.(collect(range(0, 1, length = 1000))))
+    uneven = SimulationConfig(create_param_dict(:sim_func_name => :grid_own_uneven),
+                              create_method_dict(:a => create_param_dict(:n => 300), :b => create_param_dict(:n => 320)),
+                              [:a, :b])
+    logs = logs_of(() -> launch_plotter(uneven; style = :lines))
+    warns = filter(l -> l.level == Base.CoreLogging.Warn && occursin("uneven", string(l.message)), logs)
+    @test length(warns) == 1
+    @test occursin("x: 300 uneven points → 100 even ones", string(only(warns).message)) &&
+          occursin("x: 320 uneven points", string(only(warns).message)) &&
+          occursin("set_resolution!(:x, n)", string(only(warns).message))
+    @test all(c -> length(c.obs_x[]) == 100, values(manager.caches[1]))
+    @test studio_state().status.level === :warn && occursin("uneven", studio_state().status.text)
+    # (shown again: the data comes from the plot cache, nothing warns; an even fine grid never warns)
+    logs = logs_of(() -> studio_set!(:plot_style => :scatter_lines))
+    @test !has_log(logs, r"uneven")
+    logs = logs_of(() -> launch_plotter(square(150); style = :heatmap))
+    @test !has_log(logs, r"uneven") && size(only(values(studio_data(1).methods)).u) == (100, 100)
+
+    # 5. State files: the data resolutions set are a row of their own, so an export loads as it was drawn; a file
+    #    without the row (written by 0.9.6 or earlier: every Resolution_Base row) keeps its resolutions exactly
+    for fmt in (:csv, :toml)
+        reset_manager!()
+        launch_plotter(cfg; style = :heatmap)
+        dir = mktempdir()
+        @test P.save_params_to_csv("own", dir, Dict{String, Any}(); format = fmt)
+        file = joinpath(dir, "own." * string(fmt))
+        @test occursin("resolution_set", read(file, String))
+        set_resolution!(:y, 7)                                  # (a session setting the file replaces)
+        P.load_and_apply_csv!(file)
+        @test isempty(manager.resolution_set)
+        launch_plotter(cfg; style = :heatmap)
+        @test size(only(values(studio_data(1).methods)).u) == (31, 31)
+        set_resolution!(:x, 40)
+        @test P.save_params_to_csv("set", dir, Dict{String, Any}(); format = fmt)
+        reset_manager!()
+        P.load_and_apply_csv!(joinpath(dir, "set." * string(fmt)))
+        @test manager.resolution_set == Set([:x]) && P.get_resolution(:x) == 40
+    end
+    reset_manager!()
+    old = joinpath(mktempdir(), "old.csv")   # (the Config rows a 0.9.6 export writes)
+    write(old, "Category,Scope,Parameter,Value\nConfig,Dimensions,allowed_dims,\"(:x, :y, :z, :t)\"\n" *
+               "Config,Dimensions,max_params,2\nConfig,Resolution_Base,t,50\nConfig,Resolution_Base,x,100\n" *
+               "Config,Resolution_Base,y,100\nConfig,Resolution_Base,z,100\n")
+    P.load_and_apply_csv!(old)
+    @test manager.resolution_set == Set([:t, :x, :y, :z])
+    launch_plotter(cfg; style = :heatmap)
+    @test size(only(values(studio_data(1).methods)).u) == (100, 100)   # (drawn as 0.9.6 drew it)
+    reset_manager!()
+    bad = joinpath(mktempdir(), "bad.csv")
+    write(bad, "Category,Scope,Parameter,Value\nConfig,Dimensions,resolution_set,3\nConfig,Resolution_Base,x,60\n")
+    @test_logs (:warn, r"Ignoring the Dimensions row resolution_set") match_mode = :any P.load_and_apply_csv!(bad)
+    @test manager.resolution_set == Set([:x])
+    reset_manager!()
+end
+ingroup("rendering") && @testset "Run file lists of any type, External Series without data (B6, B3, headless)" begin
+    # B6: `run_all_simulations(…).files` is a `Vector{Union{Nothing, String}}` and `filter(!isnothing, …)` keeps that
+    # type, so `launch_plotter(files)` threw a MethodError; any vector is taken now, `nothing` entries are refused.
+    # B3: `studio_add_series!` in a studio with no data said "a 3D plot has no plane"; it says to bind a configuration.
+    fresh_studio!()
+    if PDEStudio._HAS_CONFIG_FROM_FILES
+        store = mktempdir(); set_save_path!(store)
+        s = run_all_simulations(test_heat_1d())
+        @test s.files isa Vector{Union{Nothing, String}}
+        files = filter(!isnothing, s.files)
+        @test eltype(files) === Union{Nothing, String} && length(files) >= 2
+        # 1. the list as it comes opens: one method per file, computing off
+        launch_plotter(files[1:2]; style = :lines)
+        st = studio_state()
+        @test st.config.methods == [:run_1, :run_2] && st.opened_files == abspath.(files[1:2])
+        @test !PDEStudio._COMPUTE[]
+        # set_sim_config! takes it too (a Vector{Any} as well)
+        set_sim_config!(Any[files[2], files[1]]; labels = ["b", "a"])
+        @test studio_state().opened_files == abspath.([files[2], files[1]])
+        # 2. a `nothing` entry (a run that isn't stored) is refused with a message saying what to do
+        with_gap = Union{Nothing, String}[files[1], nothing]
+        for f in (() -> launch_plotter(with_gap), () -> set_sim_config!(with_gap))
+            err = try f(); nothing catch e; e end
+            @test err isa ArgumentError && occursin("entry 2 is `nothing`", err.msg) &&
+                  occursin("filter(!isnothing, s.files)", err.msg)
+        end
+        err = try launch_plotter(Any[files[1], 3]); nothing catch e; e end
+        @test err isa ArgumentError && occursin("entry 2 is 3, not the path of a run file", err.msg)
+        reset_plotter!()
+    else
+        @test_skip "run file lists (needs PDEStudioCore with config_from_files)"
+    end
+
+    # 3. External Series in a studio with no data: the message says to bind a configuration, not "3D"
+    fresh_studio!()
+    launch_plotter(; style = :lines_1d)
+    err = try studio_add_series!("table", [1.0, 2.0, 3.0], [1.0, 4.0, 9.0]; style = :markers); nothing catch e; e end
+    @test err isa ArgumentError && occursin("no data is plotted yet", err.msg) &&
+          occursin("bind a configuration first", err.msg) && !occursin("3D", err.msg)
+    @test isempty(manager.ui[:series][:data])
+    # a 3D plot still says that it has no plane; a 1D plot of data takes the series
+    launch_plotter(test_heat_2d(); style = :heatmap_surface)
+    err = try studio_add_series!("table", [0.0, 1.0], [0.0, 1.0]); nothing catch e; e end
+    @test err isa ArgumentError && occursin("a 3D plot has no plane", err.msg)
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    @test studio_add_series!("table", [0.0, 0.5, 1.0], [0.1, 0.2, 0.1]) == 1
+    studio_clear_series!()
+    reset_plotter!()
 end
 
 ingroup("rendering") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
@@ -6298,6 +6481,41 @@ ingroup("rendering") && @testset "3D axis labels and colourbar gap (headless)" b
     reset_manager!()   # (the preset and the colourbar gap are UI options: later testsets start fresh)
 end
 
+ingroup("rendering") && @testset "Publication preset keeps the 3D label offsets (B11, headless)" begin
+    # `:publication` set the label offset 5 for every axis scope, `:z_axis_3d` and `label_offset_3d` included: in 3D
+    # plots the axis labels then sat on the tick labels. It sets the 2D axes only now; `:compact3d` is unchanged.
+    fresh_studio!()
+    D = PDEStudio.MASTER_UI_DICT
+    @eval Main function cube_particles_3d(p)
+        n = p[:n]
+        pts = vec([SVector(0.15 * i / n, 0.2 * j / n, 0.6 * k / n) for i in 1:n, j in 1:n, k in 1:n])
+        return create_sim_data([pts, pts], [[SVector(1000.0 + 50 * q[3]) for q in pts] for _ in 1:2], [0.0, 1.0], p)
+    end
+    cube = SimulationConfig(create_param_dict(:n => 4, :sim_func_name => :cube_particles_3d),
+                            create_method_dict(:a => create_param_dict()), [:a])
+    launch_plotter(cube; style = :particles_3d)
+    set_plot_preset!(:publication)
+    # 1. the 3D offsets are the defaults, the 3D axis draws with them
+    @test manager.ui[:x_axis_nd][:label_offset_3d] == D[:x_axis_nd][:label_offset_3d] == 60.0
+    @test manager.ui[:y_axis_nd][:label_offset_3d] == D[:y_axis_nd][:label_offset_3d] == 60.0
+    @test manager.ui[:z_axis_3d][:label_offset] == D[:z_axis_3d][:label_offset] == 65.0
+    ax = only(PDEStudio._plot_axes())
+    @test ax isa Makie.Axis3 && (ax.xlabeloffset[], ax.ylabeloffset[], ax.zlabeloffset[]) == (60.0, 60.0, 65.0)
+    # 2. the 2D values as before: offset 5 on the 2D axes, no padding, the sizes and line styles of the preset
+    @test all(s -> manager.ui[s][:label_offset] == 5.0, (:x_axis_1d, :y_axis_1d, :x_axis_nd, :y_axis_nd))
+    @test manager.ui[:x_axis_1d][:padding] == 0.0 && manager.ui[:x_axis_nd][:padding] == 0.0
+    @test manager.ui[:axis_general][:label_size] == 18 && manager.ui[:plot_style][:line_width] == 2.5
+    launch_plotter(test_heat_2d(); style = :heatmap_flat)
+    studio_set!(:x_axis => :x, :y_axis => :y)
+    ax2 = only(PDEStudio._plot_axes())
+    @test ax2 isa Makie.Axis && ax2.xlabelpadding[] == 5.0 && ax2.ylabelpadding[] == 5.0
+    # 3. `:compact3d` still pulls the 3D labels in
+    set_plot_preset!(:compact3d)
+    @test manager.ui[:x_axis_nd][:label_offset_3d] == 5.0 && manager.ui[:z_axis_3d][:label_offset] == 15.0
+    reset_plotter!()
+    reset_manager!()   # (look options: later testsets start fresh)
+end
+
 ingroup("rendering") && @testset "Log axes with zeros: floor and symlog scale (R4, headless)" begin
     fresh_studio!()
     # The mass drift of the R3 tests: M(t) = M(0)(1 + a t²); its relative change is 0 at t = 0, and 0 everywhere for
@@ -6822,6 +7040,58 @@ ingroup("rendering") && @testset "Publication layout: font, axis size in cm, mat
     end
     reset_plotter!()
 end
+ingroup("rendering") && @testset "Names that are math as a whole, font search places (B8, B7, headless)" begin
+    # B8: a name given with `set_label!` (dimension, component, method) or an External Series label that is math as a
+    # whole (`raw"$\xi$"`) was drawn with its dollar signs: only the `:labels` options went through `_math_label`. The
+    # default axis and colourbar labels and the legend entries follow the same rule now; composed texts stay text.
+    # B7: a font name that isn't found says where it was searched and to give the file path.
+    fresh_studio!()
+    M = PDEStudio.Makie
+    LaTeXString = M.LaTeXStrings.LaTeXString
+    ax() = first(PDEStudio._plot_axes())
+    legend() = only(c.content for c in PDEStudio._plot_layout().content if c.content isa M.Legend)
+    entries() = Dict(string(M.to_value(e.label)) => M.to_value(e.label) for (_, es) in legend().entrygroups[] for e in es)
+    set_label!(:x, raw"$\xi$")
+    set_label!(:Solution, raw"$\rho$")                # (the field name: y label, colourbar label)
+    set_label!(:explicit, raw"$\theta=1$")
+    set_label!(:implicit, raw"$\theta$ (implicit)")   # (composed: text)
+    set_label!(:crank_nicolson, "cost in \$")          # (a dollar sign inside a text: text)
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    studio_add_series!(raw"$u_{\mathrm{ref}}$", [0.0, 0.5, 1.0], [0.1, 0.2, 0.1])
+    studio_add_series!("table (paper)", [0.0, 0.5, 1.0], [0.2, 0.3, 0.2])
+    # 1. default axis labels: math
+    @test ax().xlabel[] isa LaTeXString && ax().xlabel[] == raw"$\xi$"
+    @test ax().ylabel[] isa LaTeXString && ax().ylabel[] == raw"$\rho$"
+    # 2. legend entries: whole math is math, composed texts and plain names stay text
+    e = entries()
+    @test e[raw"$\theta=1$"] isa LaTeXString && e[raw"$u_{\mathrm{ref}}$"] isa LaTeXString
+    @test !(e[raw"$\theta$ (implicit)"] isa LaTeXString) && !(e["cost in \$"] isa LaTeXString)
+    @test !(e["table (paper)"] isa LaTeXString)
+    # the options still win over the default labels; the state reports the text
+    studio_option!(:labels, :x_label, "position")
+    @test ax().xlabel[] == "position" && !(ax().xlabel[] isa LaTeXString)
+    @test only(studio_state().plots).ylabel == raw"$\rho$"
+    studio_option!(:labels, :x_label, "default")
+    # the export draws them too
+    png = first(studio_export(joinpath(mktempdir(), "labels"); formats = [:png]))
+    @test isfile(png) && ax().xlabel[] isa LaTeXString   # (the window's axis after the export)
+    studio_clear_series!()
+    # 3. the default colourbar label of a heatmap (the field name): math
+    launch_plotter(test_heat_2d(); style = :heatmap_flat)
+    studio_set!(:x_axis => :x, :y_axis => :y)
+    cb = only(c.content for c in PDEStudio._plot_layout().content if c.content isa M.Colorbar)
+    @test cb.label[] isa LaTeXString && cb.label[] == raw"$\rho$"
+    # 4. B7: a font name that isn't found names the places searched and says to give the file path
+    err = try studio_option!(:axis_general, :font, "No Such Font 4711"); nothing catch e; e end
+    @test err isa ArgumentError && occursin("is installed where Makie looks for fonts", err.msg)
+    @test occursin("Makie's own fonts", err.msg) && occursin("give the path of its file", err.msg) &&
+          occursin("fc-list", err.msg)
+    dirs = PDEStudio.Makie.FreeTypeAbstraction.valid_fontpaths
+    @test isempty(dirs) || occursin(first(dirs), err.msg)
+    @test manager.ui[:axis_general][:font] == "default"
+    reset_plotter!()
+end
+
 ingroup("rendering") && @testset "Open stored runs: run files as one configuration, computing off (headless)" begin
     fresh_studio!()
     if !PDEStudio._HAS_CONFIG_FROM_FILES
@@ -7722,6 +7992,9 @@ ingroup("figures-1") && @testset "Figure guides: shared legends and colourbars i
     studio_export(joinpath(paper, "lines_grid"); formats = [:png])           # (a comparison grid)
     launch_plotter(test_advection_1d(); style = :lines)                      # (other methods)
     studio_export(joinpath(paper, "advection"); formats = [:png])
+    # (interpolated to 100 × 100 as set resolutions: the pictures compared aligned to less than a unit below are
+    # smooth, not the coarse grid's cells, whose edges move with the rounding)
+    set_resolution!(:x, 100); set_resolution!(:y, 100)
     launch_plotter(test_heat_2d(); style = :heatmap)
     studio_option!(:plot_style, :color_range, [0.0, 1.0])                    # (a fixed range: the times agree)
     studio_export(joinpath(paper, "heat_a"); formats = [:png])
@@ -7742,7 +8015,9 @@ ingroup("figures-1") && @testset "Figure guides: shared legends and colourbars i
     # 1. Sharing off: no [[guide]], every panel keeps its own guides (the page as before phase 3)
     L = [("a", "lines_a.csv", 1, 1), ("b", "lines_b.csv", 1, 2)]
     off = render1(joinpath(paper, "off.figure.toml"), L)
-    @test !haskey(report(off), "guide") && length(report(off)["render"]["operations"]) == 2
+    # (the operations: the scale, the tags and the margin widened for text at the page edge, none of a guide)
+    @test !haskey(report(off), "guide") &&
+          count(!contains("page margin widened"), report(off)["render"]["operations"]) == 2
 
     # 2. A shared legend at the bottom edge: only the logged guide operations change the page
     on = render1(joinpath(paper, "on.figure.toml"), L, guide("leg", "legend", ["a", "b"], "edge = \"bottom\""))
@@ -7879,6 +8154,78 @@ ingroup("figures-1") && @testset "Figure guides: shared legends and colourbars i
     @test occursin("disagree in entries", only(P._guide_problems(gleg, Dict("a" => la, "b" => other_ids))))
     categorical = merge(ha2, (categorical = true,))
     @test occursin("shows categories", only(P._guide_problems(gcb, Dict("a" => ha, "b" => categorical))))
+    fresh_studio!()
+end
+
+ingroup("figures-1") && @testset "Shared guides with font files: fonts compared by family, style and bytes (B1, headless)" begin
+    # A font read from a file is read again for each panel (`_forget_font_files!`), and `FTFont` is mutable (`isequal`
+    # is identity): the guides of two panels with the same font file disagreed in "glyph of entry 1", with both glyphs
+    # cut before the attribute that differed. A font is now compared by family, style and the SHA-256 of its bytes, and
+    # a refusal names the attribute and both fonts with their files.
+    P = PDEStudio
+    FT = P.Makie.FreeTypeAbstraction
+    fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!(); set_compute!(true))
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); fonts = joinpath(paper, "fonts"); mkpath(fonts)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    fa, fa_copy, fb = joinpath(fonts, "a.ttf"), joinpath(fonts, "a-copy.ttf"), joinpath(fonts, "b.ttf")
+    cp(P.Makie.assetpath("fonts", "DejaVuSans.ttf"), fa); cp(fa, fa_copy)
+    cp(P.Makie.assetpath("fonts", "NotoSans-Regular.ttf"), fb)
+
+    # the identity of a font: two loads of one file agree, a copy of it agrees, another file doesn't
+    id(f) = P._guide_value(:labelfont, FT.FTFont(f))
+    @test id(fa) isa P._FontId && P._same_value(id(fa), id(fa)) && P._same_value(id(fa), id(fa_copy))
+    @test !P._same_value(id(fa), id(fb))
+    @test P._guide_value(:x, Any[FT.FTFont(fa), 1]) == Any[id(fa), 1]
+
+    launch_plotter(test_heat_1d(); style = :lines)
+    for (name, font) in (("pa", fa), ("pa2", fa), ("pcopy", fa_copy), ("pb", fb))
+        studio_option!(:axis_general, :font, font)
+        studio_export(joinpath(paper, name); formats = [:png])
+    end
+    studio_option!(:axis_general, :font, "default")
+    fresh!()
+    function manifest(name, csv_a, csv_b)
+        file = joinpath(paper, "$name.figure.toml")
+        write(file, """
+        [figure]
+        version = 1
+        width = 12
+        [[panel]]
+        id = "a"
+        csv = "$csv_a"
+        row = 1
+        col = 1
+        [[panel]]
+        id = "b"
+        csv = "$csv_b"
+        row = 1
+        col = 2
+        [[guide]]
+        id = "legend"
+        kind = "legend"
+        members = ["a", "b"]
+        edge = "bottom"
+        """)
+        return file
+    end
+    shared(files) = only(P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))["guide"])["members"] == ["a", "b"]
+
+    # 1. the same font file in both panels (read for each panel): one shared legend
+    @test shared(render_figure(manifest("same", "pa.csv", "pa2.csv"); formats = [:png]))
+    # 2. a copy of the file in another place (the same bytes): shared too
+    @test shared(render_figure(manifest("copy", "pa.csv", "pcopy.csv"); formats = [:png]))
+    # 3. another font file: refused, the message names the attribute and both fonts with their files
+    err = try
+        render_figure(manifest("other", "pa.csv", "pb.csv"); formats = [:png]); ""
+    catch e
+        sprint(showerror, e)
+    end
+    @test occursin("disagree in glyph of entry 1", err) && occursin("attribute `labelfont`", err)
+    @test occursin(repr(normpath(abspath(fa))), err) && occursin(repr(normpath(abspath(fb))), err)
+    @test occursin("DejaVu Sans", err) && occursin("Noto Sans", err) && !occursin("…\" vs", err)
+    @test !isfile(joinpath(paper, "other.png"))
     fresh_studio!()
 end
 
@@ -9101,6 +9448,143 @@ ingroup("figures-2") && @testset "Figure hardening 4: comparisons, references, r
         err = errtext(() -> render_figure(lgfig; out = joinpath(build, "leg"), formats = [:png]))
         @test occursin("shared legend \"leg\" doesn't fit", err) && occursin("in a cell of its own", err)
         @test !occursin("`cols`", err) && isempty(readdir(build))
+    finally
+        P._FIT_STEPS[] = 1000
+    end
+    fresh_studio!()
+end
+
+ingroup("figures-2") && @testset "Collapsed shared guides and text at the page edge (B2, B12, headless)" begin
+    # B2: `[[guide]] collapse = true` gives the hidden guides' space in the panels back (default: kept, as before).
+    # B12: text reaching over the page's edge (the half of an end tick label that overhangs the plot area sideways,
+    # with the manifest's default margin 0) widens the margin on that side; the page keeps its width, and the report
+    # lists the operation. Expected values come from the fixtures and the PNGs' pixels.
+    P = PDEStudio
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    png(files) = only(filter(endswith(".png"), files))
+    loadpng(f) = P.Makie.FileIO.load(f)
+    white(c) = P.Makie.red(c) >= 0.98 && P.Makie.green(c) >= 0.98 && P.Makie.blue(c) >= 0.98
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+    function manifest(file, panels, extra = ""; figure = "unit = \"pt\"\nwidth = 534")
+        body = "[figure]\nversion = 1\n$figure\n"
+        for (id, csv, r, c) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n"
+        end
+        write(file, body * extra)
+        return file
+    end
+    guide(kind, edge, collapse = "") = "\n[[guide]]\nid = \"g\"\nkind = \"$kind\"\nmembers = [\"a\", \"b\"]\n" *
+                                       "edge = \"$edge\"\n$collapse"
+    from_top(r, b) = [b[1], r["page"]["panel_units"][2] - b[2] - b[4], b[3], b[4]]
+    # (the first image row that isn't white: the empty band at the top of a page)
+    top_band(file) = (img = loadpng(file); something(findfirst(i -> !all(white, img[i, :]), 1:size(img, 1)), 0))
+
+    # --- fixtures: lines with a detached legend at the top, lines with the legend inside, heatmaps (fixed range) ---
+    launch_plotter(test_heat_1d(); style = :lines)
+    studio_set!(:legend_base => :top, :legend_add => :detached)
+    studio_export(joinpath(paper, "top"); formats = [:png])
+    studio_set!(:legend_add => :top)                                         # (inside the plot area: no space)
+    studio_export(joinpath(paper, "inside"); formats = [:png])
+    launch_plotter(test_heat_2d(); style = :heatmap)
+    studio_option!(:plot_style, :color_range, [0.0, 1.0])
+    studio_export(joinpath(paper, "heat_a"); formats = [:png])
+    studio_set!(:t => 0.05)
+    studio_export(joinpath(paper, "heat_b"); formats = [:png])
+    reset_plotter!()
+    L = [("a", "top.csv", 1, 1), ("b", "top.csv", 1, 2)]
+
+    # 1. A shared legend: kept space by default (no `collapse` in the report), given back with `collapse = true`
+    kept = render_figure(manifest(joinpath(paper, "kept.figure.toml"), L, guide("legend", "bottom")); formats = [:png])
+    col = render_figure(manifest(joinpath(paper, "col.figure.toml"), L, guide("legend", "bottom", "collapse = true\n"));
+                        formats = [:png])
+    rk, rc = report(kept), report(col)
+    gk, gc = only(rk["guide"]), only(rc["guide"])
+    @test !haskey(gk, "collapse") && length(gk["removed_boxes"]) == 2 && all(contains("space in the panel kept"), gk["removed"])
+    @test gc["collapse"] == true && isempty(gc["removed_boxes"]) && length(gc["removed"]) == 2 &&
+          all(contains("space in the panel given back"), gc["removed"])
+    @test any(contains("own legends hidden (space given back)"), rc["render"]["operations"])
+    @test any(contains("own legends hidden (space kept)"), rk["render"]["operations"])
+    # (the legend row was above the plot areas: the page is shorter by it, as wide, at the same scale; the plot areas
+    # keep their size and limits and start higher)
+    @test rc["page"]["scale"] ≈ rk["page"]["scale"] rtol = 1e-9
+    @test rc["page"]["panel_units"][1] ≈ rk["page"]["panel_units"][1] && rc["page"]["panel_units"][2] < rk["page"]["panel_units"][2] - 10
+    for i in 1:2
+        bk, bc = from_top(rk, rk["panel"][i]["first_axis_box"]), from_top(rc, rc["panel"][i]["first_axis_box"])
+        @test bc[3:4] ≈ bk[3:4] atol = 1e-3
+        @test bc[2] < bk[2] - 10
+        @test rc["panel"][i]["first_axis_limits"] == rk["panel"][i]["first_axis_limits"]
+    end
+    @test top_band(png(col)) < top_band(png(kept)) - 10                       # (the empty band at the top is gone)
+    @test size(loadpng(png(col)), 2) == size(loadpng(png(kept)), 2)
+    # (`collapse = false` is the default: the same image)
+    off = render_figure(manifest(joinpath(paper, "off.figure.toml"), L, guide("legend", "bottom", "collapse = false\n"));
+                        formats = [:png])
+    @test read(png(off)) == read(png(kept)) && !haskey(only(report(off)["guide"]), "collapse")
+    # (a legend inside the plot area took no space: collapsing it changes nothing of the image)
+    I = [("a", "inside.csv", 1, 1), ("b", "inside.csv", 1, 2)]
+    ik = render_figure(manifest(joinpath(paper, "ik.figure.toml"), I, guide("legend", "bottom")); formats = [:png])
+    ic = render_figure(manifest(joinpath(paper, "ic.figure.toml"), I, guide("legend", "bottom", "collapse = true\n"));
+                       formats = [:png])
+    @test read(png(ic)) == read(png(ik))
+
+    # 2. A shared colourbar at the right edge: the members' colourbar columns go, the panels come closer, the page
+    # (same width) is scaled up; plot areas keep their size (in the panels' units), limits and colour range
+    C = [("a", "heat_a.csv", 1, 1), ("b", "heat_b.csv", 1, 2)]
+    ck = render_figure(manifest(joinpath(paper, "ck.figure.toml"), C, guide("colorbar", "right")); formats = [:png])
+    cc = render_figure(manifest(joinpath(paper, "cc.figure.toml"), C, guide("colorbar", "right", "collapse = true\n"));
+                       formats = [:png])
+    rk, rc = report(ck), report(cc)
+    @test rc["page"]["scale"] > rk["page"]["scale"] * 1.05
+    gap(r) = r["panel"][2]["first_axis_box"][1] - (r["panel"][1]["first_axis_box"][1] + r["panel"][1]["first_axis_box"][3])
+    @test gap(rc) < gap(rk) - 20
+    for i in 1:2
+        @test rc["panel"][i]["first_axis_box"][3:4] ≈ rk["panel"][i]["first_axis_box"][3:4] atol = 1e-3
+        @test rc["panel"][i]["first_axis_limits"] == rk["panel"][i]["first_axis_limits"]
+        @test rc["panel"][i]["color_range"] == rk["panel"][i]["color_range"] == [0.0, 1.0]
+    end
+    @test only(rc["guide"])["collapse"] == true
+    # (the copy keeps the gap the members' colourbars had to their plot areas: it doesn't touch panel b's)
+    b = rc["panel"][2]["first_axis_box"]
+    @test only(rc["guide"])["box"][1] >= b[1] + b[3] + 5
+    @test size(loadpng(png(cc)), 2) == size(loadpng(png(ck)), 2)             # (the page width contract holds)
+
+    # 3. A `collapse` that isn't true or false: refused in the manifest
+    bad = manifest(joinpath(paper, "bad.figure.toml"), L, guide("legend", "bottom", "collapse = \"yes\"\n"))
+    msg = errtext(() -> render_figure(bad; formats = [:png]))
+    @test occursin("guide \"g\": collapse = \"yes\" must be true or false", msg) && !isfile(joinpath(paper, "bad.png"))
+
+    # 4. Text at the page edge: a lines panel with margin 0 has its last x tick label half over the plot area's right
+    # end; the margin is widened, the page keeps its width, the label is drawn whole (no text over any edge of the
+    # fitted page, every image column at the right edge white)
+    overhang = Ref([NaN])
+    P._FIGURE_PAGE_HOOK[] = fig -> (overhang[] = P._text_overhang(fig))
+    try
+        files = render_figure(manifest(joinpath(paper, "edge.figure.toml"), [("a", "inside.csv", 1, 1)]); formats = [:png])
+        r = report(files)
+        @test all(<=(P._EDGE_SLACK), overhang[])
+        op = only(filter(contains("page margin widened"), r["render"]["operations"]))
+        @test occursin(r"right \+\d+(\.\d+)? pt", op)
+        img = loadpng(png(files))
+        @test abs(size(img, 2) - 534 / 72 * 300) <= 1
+        @test all(white, img[:, end-1:end])
+        # (with a margin that holds the texts, nothing is widened and the report lists no such operation)
+        files = render_figure(manifest(joinpath(paper, "margin.figure.toml"), [("a", "inside.csv", 1, 1)];
+                                       figure = "unit = \"pt\"\nwidth = 534\nmargin = 24"); formats = [:png])
+        @test !any(contains("page margin widened"), report(files)["render"]["operations"])
+        @test all(<=(P._EDGE_SLACK), overhang[])
+    finally
+        P._FIGURE_PAGE_HOOK[] = nothing
+    end
+    # (a layout that can't be fitted in the steps allowed: text still over the edge is an error, nothing written)
+    build = joinpath(root, "build"); mkpath(build)
+    P._FIT_STEPS[] = 0
+    try
+        msg = errtext(() -> render_figure(joinpath(paper, "edge.figure.toml"); out = joinpath(build, "edge"), formats = [:png]))
+        @test occursin("reaches over its edge", msg) && occursin("repair: set `margin`", msg) && isempty(readdir(build))
     finally
         P._FIT_STEPS[] = 1000
     end

@@ -354,11 +354,25 @@ result is remembered (`manager.files_candidate`): binding exactly this object op
 """
 function _config_of_run_files(files::AbstractVector; labels = nothing)
     _require_config_from_files()
-    paths = String[_run_file_path(String(f)) for f in files]
+    paths = String[_run_file_path(f) for f in _run_file_list(files)]
     config = Base.invokelatest(PDEStudioCore.config_from_files, paths; labels = labels)
     manager.files_candidate = (config = config, files = String[abspath(p) for p in paths],
                                labels = Symbol[Symbol(m) for m in config.defaults])
     return config
+end
+
+# The run files of a list as `String`s. Any vector is taken (`run_all_simulations(…).files` is a
+# `Vector{Union{Nothing, String}}`, and `filter(!isnothing, …)` keeps that type); a `nothing` entry (a run that isn't
+# stored) or anything else that isn't a path is refused with a message saying what to do
+function _run_file_list(files::AbstractVector)
+    i = findfirst(isnothing, files)
+    isnothing(i) ||
+        throw(ArgumentError("run files: entry $i is `nothing`, a run that isn't stored (`run_all_simulations` leaves " *
+                            "`nothing` for runs it didn't compute or load, e.g. with computing off); leave those out " *
+                            "(`filter(!isnothing, s.files)`) or compute them first"))
+    j = findfirst(f -> !(f isa AbstractString), files)
+    isnothing(j) || throw(ArgumentError("run files: entry $j is $(repr(files[j])), not the path of a run file"))
+    return String[String(f) for f in files]
 end
 
 # The stored runs `config` was built from (`_config_of_run_files`), or `nothing` for any other configuration
@@ -450,7 +464,7 @@ function _check_runs_with_csv(csv::AbstractString, runs::AbstractVector)
 end
 
 """
-    set_sim_config!(files::AbstractVector{<:AbstractString}; labels = nothing) -> SimulationConfig
+    set_sim_config!(files::AbstractVector; labels = nothing) -> SimulationConfig
 
 Opens stored runs: binds **one** configuration built from the run files (`<save path>/data/<hash>.jld2`, by path or by
 name), one method per file, with PDEStudioCore's `config_from_files`: the methods are named by `labels` (one per
@@ -472,6 +486,9 @@ rebuilds the configuration from those that are in the store, with the exported v
 `files` may hold one exported state file (TOML or CSV) of a studio of stored runs together with run files (as dropped together onto the
 window): the run files are checked to be runs of the store and the CSV is loaded (its return value).
 
+`files` may be any vector of paths, e.g. `filter(!isnothing, s.files)` of a `run_all_simulations` result (a
+`Vector{Union{Nothing, String}}`); a `nothing` entry (a run that isn't stored) is refused with an `ArgumentError`.
+
 Needs a PDEStudioCore with `config_from_files` (newer than 0.12.3); with an older one it throws an error saying so.
 
 ```julia
@@ -480,7 +497,8 @@ files = find_sim_data(Dict(:sim_func_name => :cad_solver); verbose = false)
 set_sim_config!(files; labels = ["cons", "ghost", "gas"]); studio_press!(:run)
 ```
 """
-function set_sim_config!(files::AbstractVector{<:AbstractString}; labels = nothing)
+function set_sim_config!(files::AbstractVector; labels = nothing)
+    files = _run_file_list(files)
     csvs = filter(_is_state_path, files)
     others = filter(f -> !_is_run_file(f) && !_is_state_path(f), files)
     (isempty(others) && length(csvs) <= 1) ||
@@ -565,18 +583,20 @@ function launch_plotter(builder::Function; kwargs...)
 end
 
 """
-    launch_plotter(files::AbstractVector{<:AbstractString}; labels = nothing, style = nothing) -> Figure
+    launch_plotter(files::AbstractVector; labels = nothing, style = nothing) -> Figure
 
 Opens a studio window with stored runs: one configuration built from the run files, one method per file (`labels`,
 default `run_1`, `run_2`, …), with computing off, as `set_sim_config!(files)` describes (see [`set_sim_config!`](@ref)) (files outside the data folder of the save path are
-refused with an error that says what to do). `style` as for `launch_plotter(config)`.
+refused with an error that says what to do). `style` as for `launch_plotter(config)`. `files` may be any vector of
+paths, such as `filter(!isnothing, s.files)` of a `run_all_simulations` result; a `nothing` entry (a run that isn't
+stored) is refused with an `ArgumentError` that says to leave it out.
 
 ```julia
 set_save_path!("results")
 fig = launch_plotter(find_sim_data(Dict(:N => 200); verbose = false); labels = ["cons", "gas"], style = :lines)
 ```
 """
-function launch_plotter(files::AbstractVector{<:AbstractString}; labels = nothing, style::Union{Nothing, Symbol} = nothing)
+function launch_plotter(files::AbstractVector; labels = nothing, style::Union{Nothing, Symbol} = nothing)
     return launch_plotter(_config_of_run_files(files; labels = labels); style = style)
 end
 

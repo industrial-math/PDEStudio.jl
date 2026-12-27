@@ -11,6 +11,26 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 - Changed: with `marker_unit = :spacing` a `marker_size` of 1 is now a marker one spacing across (circles about 1.42
   times larger than in 0.9.5–0.9.6); use about 0.7 to keep an old picture.
+- Changed pictures: grid data with fewer points than the display resolution (100 per space axis) is drawn at its own
+  points instead of interpolated to 100 (coarse heatmaps show their cells, tables keep their points). State files
+  written before keep their resolutions exactly and draw as before; set the resolution with `set_resolution!` to get
+  the old interpolation in a new session. Finer grids on uneven axes warn that they are resampled.
+- Changed pictures: a name given with `set_label!` or an External Series label that is math as a whole (`$\xi$`) is
+  drawn as math in the default axis and colourbar labels and the legend, as the `labels` options are; composed texts
+  stay text.
+- Fixed: `launch_plotter(files)` and `set_sim_config!(files)` take any vector of paths (e.g.
+  `filter(!isnothing, s.files)`); a `nothing` entry is refused with a clear message.
+- Changed pictures: after `set_plot_preset!(:publication)` the labels of 3D axes keep their default distance (they sat
+  on the tick labels); `:compact3d` pulls them in when wanted.
+- Figures with `margin = 0` (the default) change slightly: text that reached over the page's edge (typically the last
+  x tick label at the right) is no longer cut; the margin on that side is widened by as much, so the panels come out a
+  little smaller on a page of the same width. The report lists it under `operations`. Set `margin` to keep a fixed
+  layout.
+- New: `collapse = true` in a `[[guide]]` removes the empty band that the members' hidden legends or colourbars left
+  in their panels.
+
+- Fixed: a shared legend or colourbar (`[[guide]]`) of panels whose font is a font file is no longer refused;
+  legends that really differ are refused with a message naming the attribute and both values (fonts with their files).
 
 ## 0.9.6 - 2026-12-26
 
