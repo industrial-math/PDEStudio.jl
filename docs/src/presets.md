@@ -38,8 +38,11 @@ set_plot_preset!()            # back to the default look
 ```
 
 Built-in look presets: `:publication`, `:heatmap`, `:component`, `:compact3d`, `:nolabels` and `:darkmode`. `:publication` sets
-font sizes, line styles and the label offsets of the 2D axes; the label offsets of 3D axes keep their defaults (at
-`:publication`'s 5 the labels would sit on the tick labels), `:compact3d` is the preset that pulls them in.
+font sizes, line styles and the label offsets of the 2D axes; it leaves the label offsets of the 3D axes as they are
+(at `:publication`'s 5 the labels would sit on the tick labels), `:compact3d` is the preset that pulls them in.
+Built-in presets are incremental: each changes only what it sets and keeps the rest of the current look. So
+`:compact3d` and then `:publication` keeps the compact 3D offsets; to get `:publication` on the default look, return to
+the default look first (`set_plot_preset!()` or *Global Reset*) and then apply `:publication`.
 
 ## Replace or Patch
 

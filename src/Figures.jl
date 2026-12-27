@@ -774,7 +774,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         # and its tag (the box of the tag's text with its padding), both in units of the page figure
         for (entry, (axes, label, _)) in zip(report_panels, drawn)
             ax = first(axes)
-            box = ax.layoutobservables.computedbbox[]
+            box = _drawn_plot_rect(ax)   # (an equal-aspect axis: the part of its cell it fills)
             entry["first_axis_box"] = Float64[box.origin..., box.widths...]
             # (what a shared guide must leave alone: the first axis's limits and the colour range of its colour plot)
             lims = ax.finallimits[]

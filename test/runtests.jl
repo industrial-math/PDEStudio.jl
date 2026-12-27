@@ -7585,7 +7585,7 @@ ingroup("rendering") && @testset "Equal aspect and custom ticks of the axes (R5,
         @test ax().xticks[] == [0.0, 1.0, 2.0] && ax().xtickformat[]([0.0, 2.0]) == Any["0", "L"]
         studio_set!(:plot_style => :heatmap_surface)
         studio_option!(:z_axis_3d, :tick_labels, Dict(2 => "two"))
-        @test ax() isa P.Makie.Axis3 && ax().xticks[] == [0.0, 1.0, 2.0] && ax().ztickformat[] isa P._TickLabels
+        @test ax() isa P.Makie.Axis3 && ax().xticks[] == P._LimitedTicks([0.0, 1.0, 2.0]) && ax().ztickformat[] isa P._TickLabels
         @test ax().xtickformat[]([1.0, 2.0])[2] == "L"
         studio_option!(:z_axis_3d, :tick_labels, Dict{Float64, String}())
         @test ax().ztickformat[] === P.Makie.automatic
@@ -7642,6 +7642,212 @@ ingroup("rendering") && @testset "Equal aspect and custom ticks of the axes (R5,
         studio_press!(:run)
         @test isempty(manager.ui[:x_axis_nd][:ticks]) && isempty(manager.ui[:y_axis_nd][:tick_labels])
         @test ax().xticks[] === P.Makie.automatic && ax().xtickformat[] === P.Makie.automatic
+    end
+    reset_plotter!(); reset_manager!()
+end
+ingroup("rendering") && @testset "Handover fixes A: tick labels, 3D ticks, aspect sizes, labels, own grids (headless)" begin
+    # Regressions of the handover review A (plans/2026-12-27-hunt-A.md): every check fails without its fix.
+    fresh_studio!()
+    P = PDEStudio
+    ax() = first(P._plot_axes())
+    png_dir = mktempdir()   # (the pictures drawn: looked at when the fixes were made)
+    labels_of(base, d, vals) = P._with_tick_labels(base, Dict{Symbol, Any}(:tick_labels => d))(vals)
+
+    @testset "tick labels: every value on its own nearest tick, also in wide log and symlog ranges" begin
+        # (the loop over ticks and values stopped at the first match, and the tolerance grew with the largest tick)
+        @test labels_of(P.Makie.automatic, Dict(1 => "first", 2 => "second", 3 => "third"), [1.0, 2.0, 3.0]) ==
+              Any["first", "second", "third"]
+        sym = [-1e-6, 0.0, 1e-6, 1e6]
+        out = labels_of(P._symlog_labels, Dict(0 => "zero only"), sym)
+        @test out[2] == "zero only" && out[[1, 3, 4]] == P._symlog_labels(sym)[[1, 3, 4]]
+        logv = [0.01, 0.1, 1.0, 1e9]
+        out = labels_of(P._log10_labels, Dict(0.1 => "tenth", 1e9 => "∞"), logv)
+        @test out[2] == "tenth" && out[4] == "∞" && out[[1, 3]] == P._log10_labels(logv)[[1, 3]]
+        # round-off still matches (a zero tick of a linear range), a value between ticks matches none
+        @test labels_of(P.Makie.automatic, Dict(0 => "zero"), [-0.5, 1e-17, 0.5])[2] == "zero"
+        @test labels_of(P.Makie.automatic, Dict(0.25 => "q"), [0.0, 0.5, 1.0]) == Any["0.0", "0.5", "1.0"]
+        # in the studio: a symlog axis and a log axis with ticks of one's own
+        @eval Main hfa_wide(p) = create_sim_data([0.01, 0.1, 1.0, 1e3, 1e9], [2.0, 4.0, 5.0, 4.0, 2.0], p)
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :hfa_wide)); style = :lines)
+        studio_option!(:x_axis_1d, :log_scale, true)
+        studio_option!(:x_axis_1d, :ticks, logv)
+        studio_option!(:x_axis_1d, :tick_labels, Dict(0.1 => "tenth"))
+        out = ax().xtickformat[](ax().xticks[])
+        @test out[2] == "tenth" && repr(out[1]) == repr(P._log10_labels(logv)[1])
+        studio_option!(:x_axis_1d, :log_scale, false)
+        studio_option!(:x_axis_1d, :symlog, true)
+        studio_option!(:x_axis_1d, :ticks, sym)
+        studio_option!(:x_axis_1d, :tick_labels, Dict(0 => "zero only"))
+        @test ax().xtickformat[](ax().xticks[])[1:2] == Any[P._symlog_labels(sym)[1], "zero only"]
+        studio_option!(:x_axis_1d, :symlog, false)
+
+        # an inset of a log axis with one text keeps the log labels of its other ticks (Makie's automatic formatter,
+        # wrapped, wrote them as decimals)
+        studio_option!(:x_axis_1d, :log_scale, true)
+        studio_option!(:x_axis_1d, :ticks, Any[])
+        studio_option!(:x_axis_1d, :tick_labels, Dict(1.0 => "one unit"))
+        studio_inset!((0.1, 10.0), (3.0, 5.5))
+        ia = only(only(values(manager.inset_axes)))
+        out = ia.xtickformat[]([0.1, 1.0, 10.0])
+        @test out[2] == "one unit" && out[[1, 3]] == P._log10_labels([0.1, 10.0])
+        studio_clear_insets!()
+
+        # tick values are checked as the Float64 the axis draws: a finite BigFloat beyond it is refused
+        @test_throws ArgumentError studio_option!(:x_axis_1d, :ticks, [big"1e500"])
+        @test_throws ArgumentError studio_option!(:x_axis_1d, :tick_labels, Dict(big"1e500" => "big"))
+        @test P._custom_ticks(Dict{Symbol, Any}(:ticks => Any[big"1e500", 1.0]), identity) == [1.0]
+        @test P._tick_label_pairs(Dict{Symbol, Any}(:tick_labels => Dict(big"1e500" => "big"))) == Pair{Float64, Any}[]
+    end
+
+    @testset "3D ticks: only those inside the limits, also after a view change; the tick format as in 2D" begin
+        @eval Main hfa_rect(p) = (x = [1.0, 2.0, 3.0]; y = [1.0, 1.5, 2.0];
+                                  create_sim_data((x, y), [a + b for a in x, b in y], p))
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :hfa_rect)); style = :heatmap_surface)
+        @test ax() isa P.Makie.Axis3
+        drawn(axis) = (l = ax().finallimits[]; i = axis; first(P.Makie.get_ticks(getproperty(ax(), (:xticks, :yticks, :zticks)[i])[],
+                       identity, getproperty(ax(), (:xtickformat, :ytickformat, :ztickformat)[i])[],
+                       l.origin[i], l.origin[i] + l.widths[i])))
+        studio_option!(:x_axis_nd, :ticks, [0.65, 1.0, 2.0, 3.0, 3.35])
+        lims = ax().finallimits[]
+        @test lims.origin[1] > 0.65 && lims.origin[1] + lims.widths[1] < 3.35
+        @test drawn(1) == [1.0, 2.0, 3.0]
+        @test isfile(studio_snapshot(joinpath(png_dir, "ticks3d.png")))   # (drawn without error)
+        studio_option!(:x_axis_nd, :lims, Any[0.5, 3.5])           # (a later view change: recomputed)
+        @test drawn(1) == [0.65, 1.0, 2.0, 3.0, 3.35]
+        studio_option!(:x_axis_nd, :lims, Any[1.5, 2.5])
+        @test drawn(1) == [2.0]
+        studio_option!(:x_axis_nd, :lims, Any[])
+        # the base format of the scope (`tick_format`, `scale_offset`) composes with the texts, as on a 2D axis
+        studio_option!(:x_axis_nd, :ticks, [1.0, 1.5, 2.0])
+        studio_option!(:x_axis_nd, :tick_format, "{:.2f}")
+        studio_option!(:x_axis_nd, :tick_labels, Dict(2 => "two"))
+        @test ax().xtickformat[]([1.0, 1.5, 2.0]) == Any["1.00", "1.50", "two"]
+        studio_option!(:x_axis_nd, :tick_labels, Dict{Float64, String}())
+        @test ax().xtickformat[] == "{:.2f}"
+        studio_option!(:z_axis_3d, :scale_offset, 2.0)
+        @test ax().ztickformat[]([2.5]) == ["2.0 + 5.0e-01"]
+        studio_option!(:y_axis_nd, :scale_offset, 1.0)
+        @test ax().ytickformat[]([0.5]) == ["1.0 - 5.0e-01"]   # (the vertical axes say the sign, as in 2D)
+        studio_set!(:plot_style => :heatmap)
+        @test ax().ytickformat[]([0.5]) == ["1.0 - 5.0e-01"]
+    end
+
+    @testset "equal aspect: export sizes and figure reports are the drawn plot areas, not the row's cell" begin
+        fresh_studio!()
+        figs = mktempdir(); set_figure_path!(figs)
+        cm(u) = u * 2.54 / 96
+        @eval Main hfa_aspect(p) = (x = collect(range(0.0, 2.0, length = 11)); y = collect(range(0.0, p[:h], length = 4));
+                                    create_sim_data((x, y), [a + b for a in x, b in y], p))
+        cc = SimulationConfig(create_param_dict(:sim_func_name => :hfa_aspect),
+                              create_method_dict(:a => create_param_dict(:h => 1.0), :b => create_param_dict(:h => 3.0)),
+                              [:a, :b])
+        launch_plotter(cc; style = :heatmap)
+        studio_set!(:compare_target => :methods, :compare_columns => 2, :compare_link => :decoupled)
+        studio_option!(:axis_general, :aspect, :equal)
+        out = studio_export("aspect_pair"; formats = [:png], axis_size = (6.0, 4.0, :cm))
+        (w1, h1), (w2, h2) = manager.last_export_axes
+        # (the short first plot is 6 × 3 cm beside a 6 × 9 cm one: before, both reported the row's 6 × 9 cm)
+        @test abs(cm(w1) - 6.0) < 0.02 && abs(cm(h1) - 3.0) < 0.02
+        @test abs(cm(w2) - 6.0) < 0.02 && abs(cm(h2) - 9.0) < 0.02
+        @test occursin("axis 6.00 × 3.00 cm", studio_state().status.text)
+        cp(only(filter(endswith(".png"), out)), joinpath(png_dir, "aspect-pair.png"); force = true)
+        # the rectangle is the one Makie draws (its scene, rounded to whole units)
+        axes = P._plot_axes()
+        @test all(a -> (r = P._drawn_plot_rect(a); v = a.scene.viewport[];
+                        all(abs.(r.widths .- v.widths) .<= 1.01) && all(abs.(r.origin .- v.origin) .<= 1.01)), axes)
+        # without an aspect: the layout cell, as before
+        studio_option!(:axis_general, :aspect, :auto)
+        @test all(a -> P._drawn_plot_rect(a) == a.layoutobservables.computedbbox[], P._plot_axes())
+        # a figure page reports the drawn plot area of its first axis: here the short one
+        studio_option!(:axis_general, :aspect, :equal)
+        paper = mktempdir()
+        studio_export(joinpath(paper, "pair"); formats = [:png], axis_size = (6.0, :cm))
+        reset_plotter!(); reset_manager!()
+        file = joinpath(paper, "pair.figure.toml")
+        write(file, """
+        [figure]
+        version = 1
+        width = 16
+        [[panel]]
+        id = "a"
+        csv = "pair.csv"
+        row = 1
+        col = 1
+        """)
+        files = render_figure(file; formats = [:png])
+        report = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+        e = only(report["panel"])
+        @test e["aspect"] == "equal" && isapprox(e["first_axis_box"][4] / e["first_axis_box"][3], 0.5; rtol = 1e-2)
+        reset_plotter!()
+    end
+
+    @testset "explicit LaTeXStrings are checked like plain texts" begin
+        fresh_studio!()
+        @eval Main hfa_line(p) = create_sim_data([0.0, 0.1, 0.3, 1.0], [1.0, 2.0, 4.0, 3.0], p)
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :hfa_line)); style = :lines)
+        bad = P.Makie.LaTeXStrings.LaTeXString(raw"$\frac{1$")
+        logs = first(Test.collect_test_logs(() -> studio_option!(:labels, :title, bad); min_level = Base.CoreLogging.Warn))
+        @test isempty(logs)
+        @test ax().title[] == raw"$\frac{1$" && !(ax().title[] isa P.Makie.LaTeXStrings.LaTeXString)
+        good = P.Makie.LaTeXStrings.latexstring(raw"\frac{1}{2}")
+        studio_option!(:labels, :title, good)
+        @test ax().title[] isa P.Makie.LaTeXStrings.LaTeXString
+        @test P._composed_math_label(bad) == raw"$\frac{1$" && P._composed_math_label(good) === good
+        studio_option!(:labels, :title, bad)
+        @test isfile(studio_snapshot(joinpath(png_dir, "title.png")))
+    end
+
+    @testset "grids at their own points: the run's own axes and time axis, one raw read" begin
+        fresh_studio!()
+        g = collect(range(0.0, 1.0; length = 403))
+        tmpl(p) = create_sim_data(g, g, p).domain
+        # a run over other axes than the template (r instead of x): an explicit resolution is used exactly, a coarser
+        # axis is kept, an uneven finer one warns
+        fine = create_sim_data(g .^ 2, g, create_param_dict(:hfa => :fine); dims = :r)
+        coarse = create_sim_data([0.0, 0.1, 0.4, 0.5, 1.0], [1.0, 2.0, 3.0, 4.0, 5.0], create_param_dict(:hfa => :coarse); dims = :r)
+        foreach(save_sim_data, (fine, coarse))
+        set_allowed_dims!((:x, :r, :y, :z, :t))
+        d = P._load_for_display(coarse.params, tmpl(create_param_dict(:hfa => :t)), Val(:eulerian))
+        @test length(d.axes[1]) == 5
+        set_resolution!(:r, 10)
+        d = P._load_for_display(coarse.params, tmpl(create_param_dict(:hfa => :t)), Val(:eulerian))
+        @test length(d.axes[1]) == 10                                   # (it kept 5 points before)
+        reset_manager!(); set_allowed_dims!((:x, :r, :y, :z, :t))
+        empty!(manager.resample_notes)
+        d = P._load_for_display(fine.params, tmpl(create_param_dict(:hfa => :t)), Val(:eulerian))
+        @test length(d.axes[1]) == 100 && manager.resample_notes == ["r: 403 uneven points → 100 even ones"]
+        empty!(manager.resample_notes)
+        # static x-y data against a template whose y is time: drawn at its own 2 × 3 points (it grew to 2 × 100)
+        st = create_sim_data(([0.0, 1.0], [0.0, 0.4, 1.0]), [i + j for i in [0.0, 1.0], j in [0.0, 0.4, 1.0]],
+                             create_param_dict(:hfa => :static))
+        tr = create_sim_data([0.0, 1.0], [i + j for i in [0.0, 1.0], j in [0.0, 0.4, 1.0]], [0.0, 0.4, 1.0],
+                             create_param_dict(:hfa => :transient); dims = :x, time_dim = :y)
+        save_sim_data(st)
+        @test size(P._load_for_display(st.params, tr.domain, Val(:eulerian)).u) == (2, 3)
+
+        # the stored data is read once for the warning and the snapshots (the count of snapshots from the metadata)
+        C = PDEStudioCore
+        src = read(joinpath(dirname(pathof(C)), "IOUtils.jl"), String)
+        pos = first(findfirst("function _load_key(", src))
+        def = src[pos:prevind(src, last(Meta.parse(src, pos)))]
+        reads = String[]
+        @eval C _HFA_READS = $reads
+        try
+            Base.include_string(C, replace(def, "\n" => "\n    push!(_HFA_READS, String(key))\n"; count = 1), "hfa_count_reads.jl")
+            tg = create_sim_data((g .^ 2, g), [a + b + c for a in g, b in g, c in (0.0, 1.0, 2.0)], [0.0, 1.0, 2.0],
+                                 create_param_dict(:hfa => :transient_grid))
+            save_sim_data(tg)
+            reset_manager!()
+            set_resolution!(:t, 2)   # (fewer than the stored snapshots: they are picked from the raw data)
+            empty!(reads)
+            d = P._load_for_display(tg.params, tg.domain, Val(:eulerian))
+            @test size(d.u) == (100, 100, 2) && count(==("raw"), reads) == 1   # (three reads before)
+            @test !isempty(manager.resample_notes)
+        finally
+            Base.include_string(C, def, "IOUtils.jl")
+            empty!(manager.resample_notes)
+        end
+        reset_manager!()
     end
     reset_plotter!(); reset_manager!()
 end

@@ -878,12 +878,16 @@ end
 
 # --- ticks of one's own (`ticks`, `tick_labels` of the axis scopes) ---
 
+# A tick value the axis can draw: a number (not a Bool) that is finite as the Float64 the axis uses
+_finite_tick(v) = v isa Real && !(v isa Bool) && isfinite(Float64(v))
+
 # The tick values of the axis page (`ticks`), sorted, as the scale can draw them (a log axis: the positive ones), or
 # `nothing` for automatic ticks
 function _custom_ticks(ui, scale)
     raw = get(ui, :ticks, Any[])
     raw isa Union{AbstractVector, Tuple} || return nothing
-    vals = Float64[v for v in raw if v isa Real && !(v isa Bool) && isfinite(v) && (scale !== log10 || v > 0)]
+    # (checked as the axis draws them, in Float64: a finite BigFloat can overflow to Inf there)
+    vals = Float64[Float64(v) for v in raw if _finite_tick(v) && (scale !== log10 || v > 0)]
     isempty(vals) && return nothing
     return sort!(unique!(vals))
 end
@@ -894,7 +898,7 @@ function _tick_label_pairs(ui)
     raw = get(ui, :tick_labels, nothing)
     raw isa AbstractDict || return Pair{Float64, Any}[]
     out = Pair{Float64, Any}[Float64(k) => _math_label(String(v)) for (k, v) in raw
-                             if k isa Real && !(k isa Bool) && isfinite(k) && v isa AbstractString]
+                             if _finite_tick(k) && v isa AbstractString]
     return sort!(out; by = first)
 end
 
@@ -914,14 +918,34 @@ function (f::_TickLabels)(values)
     base = Makie.get_ticklabels(f.base, values)
     out = Any[l for l in base]
     isempty(values) && return out
-    tol = 1e-9 * maximum(v -> isfinite(v) ? abs(Float64(v)) : 0.0, values)
-    for (i, v) in enumerate(values), (k, label) in f.labels
-        if isapprox(Float64(v), k; rtol = 1e-9, atol = tol)
-            out[i] = label
-            break
-        end
+    for (i, label) in _tick_label_matches(values, f.labels)
+        out[i] = label
     end
     return out
+end
+
+# The ticks of `values` that the `value => label` pairs `labels` name, as `index => label`: each value goes to its
+# nearest tick if it is equal to it up to round-off, relative to the value and to the spacing of the ticks around
+# it (never to the largest tick, which would let a far-off value of a wide log or symlog range match); a tick named by
+# several values gets the nearest one's text
+function _tick_label_matches(values, labels)
+    ticks = Float64[Float64(v) for v in values]
+    best = Dict{Int, Tuple{Float64, Any}}()   # tick => (distance, label)
+    for (k, label) in labels
+        i, d = 0, Inf
+        for (j, t) in enumerate(ticks)
+            isfinite(t) || continue
+            dj = abs(t - k)
+            dj < d && ((i, d) = (j, dj))
+        end
+        i == 0 && continue
+        gaps = Float64[abs(ticks[j] - ticks[i]) for j in (i - 1, i + 1)
+                       if checkbounds(Bool, ticks, j) && isfinite(ticks[j]) && ticks[j] != ticks[i]]
+        tol = max(1e-9 * max(abs(k), abs(ticks[i])), isempty(gaps) ? 0.0 : 1e-9 * minimum(gaps))
+        d <= tol || continue
+        (!haskey(best, i) || d < first(best[i])) && (best[i] = (d, label))
+    end
+    return [i => last(dl) for (i, dl) in best]
 end
 
 # The formatter `base` with the texts of the axis page's `tick_labels` (`base` itself without them)
@@ -936,15 +960,54 @@ _same_format(a, b) = a === b
 _same_format(a::_TickLabels, b::_TickLabels) = _same_format(a.base, b.base) && isequal(a.labels, b.labels)
 
 # Ticks of one's own on a 3D axis (`ticks`, `tick_labels` of the scopes `x_axis_nd`, `y_axis_nd`, `z_axis_3d`): the
-# automatic ticks and labels of Makie otherwise
+# automatic ticks otherwise; the labels in the scope's `tick_format` or `scale_offset` as on a 2D axis
+# (`_ui_tick_format`), Makie's automatic ones otherwise. Axis3 draws every tick it is given, also outside its limits,
+# so the values go in as `_LimitedTicks`
 function _set_axis3_ticks!(ax::Axis3, uis)
-    for (ui, ticks, format) in zip(uis, (ax.xticks, ax.yticks, ax.zticks), (ax.xtickformat, ax.ytickformat, ax.ztickformat))
-        f = _with_tick_labels(Makie.automatic, ui)
+    for (i, ui, ticks, format) in zip(1:3, uis, (ax.xticks, ax.yticks, ax.zticks), (ax.xtickformat, ax.ytickformat, ax.ztickformat))
+        f = _with_tick_labels(_ui_tick_format(ui, i > 1), ui)
         _same_format(format[], f) || (format[] = f)
-        t = something(_custom_ticks(ui, identity), Some(Makie.automatic))
+        vals = _custom_ticks(ui, identity)
+        t = isnothing(vals) ? Makie.automatic : _LimitedTicks(vals)
         _same_ticks(ticks[], t) || (ticks[] = t)
     end
     return nothing
+end
+
+"""
+    _LimitedTicks(values)
+
+Ticks of one's own (`ticks`) of a 3D axis: those of `values` inside the axis's current limits (Axis3 would draw ticks
+and grid lines outside its box, which a 2D axis leaves out), recomputed by Makie whenever the limits change.
+"""
+struct _LimitedTicks
+    values::Vector{Float64}
+end
+Base.:(==)(a::_LimitedTicks, b::_LimitedTicks) = a.values == b.values
+function Makie.get_tickvalues(t::_LimitedTicks, vmin, vmax)
+    lo, hi = minmax(Float64(vmin), Float64(vmax))
+    tol = 1e-9 * max(hi - lo, abs(lo), abs(hi))
+    return Float64[v for v in t.values if lo - tol <= v <= hi + tol]
+end
+
+# The base labels of an axis scope's `scale_offset` (`_OffsetLabels`) or `tick_format` (a format string), or
+# `Makie.automatic` for neither; `signed`: the offset labels say the sign of the deviation (the vertical axis)
+function _ui_tick_format(ui, signed::Bool)
+    off = get(ui, :scale_offset, 0.0)
+    off != 0.0 && return _OffsetLabels(Float64(off), signed)
+    fmt = get(ui, :tick_format, "default")
+    return fmt == "default" ? Makie.automatic : fmt
+end
+
+# The labels of a `scale_offset`: the offset, and each tick's deviation from it ("1.0 + 2.0e-03")
+struct _OffsetLabels <: Function
+    offset::Float64
+    signed::Bool
+end
+function (f::_OffsetLabels)(t)
+    off = f.offset
+    f.signed && return map(v -> "$(round(off, sigdigits=3)) $(v - off < 0 ? "-" : "+") $(@sprintf("%.1e", abs(v - off)))", t)
+    return map(v -> "$(round(off, sigdigits=3)) + $(@sprintf("%.1e", v - off))", t)
 end
 
 function _axis_ticks(ax, ui, scale, horizontal)
@@ -998,6 +1061,7 @@ _Log10Ticks(box, horizontal, count, labelsize, values = nothing) = _Log10Ticks(b
 # (an axis's ticks are set again only if they change: every assignment redraws them)
 _same_ticks(a, b) = a === b
 _same_ticks(a::AbstractVector, b::AbstractVector) = isequal(a, b)
+_same_ticks(a::_LimitedTicks, b::_LimitedTicks) = isequal(a.values, b.values)
 _same_ticks(a::_Log10Ticks, b::_Log10Ticks) =
     a.box === b.box && a.horizontal == b.horizontal && a.count == b.count && a.labelsize == b.labelsize &&
     isequal(a.values, b.values) && a.floor == b.floor
@@ -1811,19 +1875,10 @@ function set_axis_styles!(ax::Axis, def_x::AbstractString, def_y::AbstractString
     ax.yreversed[] == ry || (ax.yreversed = ry)
     ax.ygridvisible, ax.yticklabelsvisible = y_ui[:grid_visibility], y_ui[:tick_label_visibility] 
 
-    x_off = x_ui[:scale_offset] 
-    if x_off != 0.0
-        ax.xtickformat = (t -> map(v -> "$(round(x_off, sigdigits=3)) + $(@sprintf("%.1e", v - x_off))", t))
-    elseif x_ui[:tick_format] != "default"
-        ax.xtickformat = x_ui[:tick_format]
-    end
-
-    y_off = y_ui[:scale_offset] 
-    if y_off != 0.0
-        ax.ytickformat = (t -> map(v -> "$(round(y_off, sigdigits=3)) $(v - y_off < 0 ? "-" : "+") $(@sprintf("%.1e", abs(v - y_off)))", t))
-    elseif y_ui[:tick_format] != "default"
-        ax.ytickformat = y_ui[:tick_format]
-    end
+    # (the same base labels as a 3D axis, `_ui_tick_format`)
+    x_fmt, y_fmt = _ui_tick_format(x_ui, false), _ui_tick_format(y_ui, true)
+    x_fmt === Makie.automatic || (ax.xtickformat = x_fmt)
+    y_fmt === Makie.automatic || (ax.ytickformat = y_fmt)
 
     # (after the formats: the ticks are drawn with them; the default format depends on the scale)
     _set_ticks!(ax, x_ui, y_ui)
@@ -1985,12 +2040,23 @@ end
 # entries (names given with `set_label!`, External Series labels); composed texts follow `_composed_math_label`.
 # A text the math engine can't lay out (`raw"$\frac{1$"`) is drawn as text instead of failing the plot.
 function _math_label(s)
-    (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
+    s isa Makie.LaTeXStrings.LaTeXString && return _checked_latex(s)
+    s isa AbstractString || return s
     _is_whole_math(s) || return s
     return lock(_COMPOSED_MATH_LOCK) do
         get!(_COMPOSED_MATH_CACHE, (String(s), UInt(0))) do
             length(_COMPOSED_MATH_CACHE) >= 512 && empty!(_COMPOSED_MATH_CACHE)
             _laid_out(Makie.LaTeXStrings.LaTeXString(String(s)), s)
+        end
+    end
+end
+# A `LaTeXString` given as one (`L"…"`, `studio_option!(:labels, :title, LaTeXString(…))`): itself if the math engine
+# lays it out, else its text (as a malformed plain text is drawn), so that it can't fail the plot either
+function _checked_latex(s::Makie.LaTeXStrings.LaTeXString)
+    return lock(_COMPOSED_MATH_LOCK) do
+        get!(_COMPOSED_MATH_CACHE, (String(s), UInt(1))) do
+            length(_COMPOSED_MATH_CACHE) >= 512 && empty!(_COMPOSED_MATH_CACHE)
+            _laid_out(s, String(s))
         end
     end
 end
@@ -2016,7 +2082,8 @@ _is_whole_math(s::AbstractString) = length(s) >= 3 && startswith(s, '$') && ends
 # "Euler, $\theta$ = 1" and an External Series label alike). The text parts are set in the math engine's font, as
 # Makie draws a `LaTeXString`.
 function _composed_math_label(s)
-    (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
+    s isa Makie.LaTeXStrings.LaTeXString && return _checked_latex(s)
+    s isa AbstractString || return s
     _is_whole_math(s) && return _math_label(s)
     occursin('$', s) || return s
     names = _math_names()

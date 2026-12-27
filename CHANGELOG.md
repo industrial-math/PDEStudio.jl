@@ -55,6 +55,27 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   state CSV and TOML files). Series it doesn't list follow alphabetically: a look or state file written before it has
   no `series_order` and draws its series alphabetically, as before. Sessions that add series in another order than
   the alphabetical one get other colours and legend orders than before.
+- **Tick labels of one's own land on their own ticks.** `tick_labels` with several values set only the first one
+  (`Dict(1 => "first", 2 => "second", 3 => "third")` drew `first, 2, 3`), and in a wide log or symlog range a value
+  could label a neighbouring tick (a text for 0 on `-1e-6`, one for 0.1 on 0.01), since the tolerance grew with the
+  largest tick. Each value now goes to its nearest tick, within round-off of the value and of the tick spacing.
+- **3D axes draw only the ticks of one's own inside their limits** (also after the limits change); before, ticks
+  outside the box were drawn beyond it. The `tick_format` and `scale_offset` of the axis scopes now apply to 3D axes
+  as well (before, 3D axes always drew Makie's own labels, also with `tick_labels`).
+- **A text of one tick no longer changes the other labels of a log inset** (they were written as decimals such as
+  `0.31622777`); the inset keeps the log labels of the main axis.
+- **Tick values are checked as the axis draws them**: a finite number beyond Float64 (`big"1e500"`) is refused like
+  `Inf` instead of drawing a tick at infinity.
+- **Equal-aspect export sizes**: with `axis_general.aspect = :equal` in a comparison grid, `last_export_axes`, the
+  axis size in the status line and the render report's `first_axis_box` gave the size of the row's cell (as high as
+  the tallest plot) for every plot; they give the plot area as drawn now. Plots without an aspect are as before.
+- **An explicit `LaTeXString` the math engine can't lay out** (`studio_option!(:labels, :title, L"…")` with a malformed
+  formula) is drawn as text instead of failing the redraw, as a plain text already was.
+- **Grids at their own points, also for runs over other axes than the configuration's** (a method on `r` next to one
+  on `x`): a resolution set with `set_resolution!` is used exactly and the warning about uneven points resampled
+  appears, as for the other runs. The time axis comes from the run itself, so static x–y data next to a template whose
+  y is time keeps its own points instead of growing to the display resolution. A cold load of a grid reads its stored
+  data once for the warning and the snapshots (it read it up to three times).
 
 ## 0.9.7 - 2026-12-27
 

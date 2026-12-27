@@ -18,7 +18,7 @@ Instead of constantly tweaking sliders to compare states, you can unroll your di
 *   **At most 12 subplots:** with `all`, comparisons over time or over long sweeps show up to 12 evenly spaced values (always including the first and the last), so a run with hundreds of time steps does not create hundreds of axes. The compared variable's slider is disabled while the comparison is active.
 *   **Times of the drawn run:** a comparison over time and lines over time take their times from the run the sliders select (with several methods, the first numerical one drawn), and each subplot title or legend label names the time of the snapshot it draws (typed times: the stored one nearest to each). When a swept parameter changes the time axis (e.g. a sweep over the end time) and its slider moves to a run with other times, the comparison or the lines are rebuilt for that run by themselves, without *Apply Layout*.
 *   **Axis labels** are shown once per row (y) and column (x) of the grid: on the leftmost and the lowest subplot.
-*   **Lines / Line Values:** 1D plots draw one line per method, or, with *Lines* set to time or a swept parameter, one line per method and value (all of them, or those listed in *Line Values* as in *Compare Values*), each in its own colour and labelled in the legend (`upwind, N = 40`; the value alone with one method). The three initial conditions of a study in one panel, a lattice next to a jittered cloud, or profiles at several times. The parameter's slider is off meanwhile and the titles leave it out. It combines with a comparison over something else: with *Compare: Methods* every subplot shows one method, its lines are named and coloured by their value alone (the same in every subplot) and the legend lists the values once; lines over the compared variable itself are off (the status line says so). The rows *Legend*, *Legend Placement*, *Lines* and *Line Values* are shown for the 1D line and scatter styles, which have a legend; other styles hide them. A detached legend at the top or bottom is one row of entries as long as it fits the width of the plots; a longer one is wrapped into as few rows as fit (in the window and in exports, again whenever the plot width changes), and one too wide even with one entry per row gets room beside the plots, so it is never cut off; the axes keep their size. Scripts: `studio_set!(:line_target => :ic, :line_values => [1, 3])`.
+*   **Lines / Line Values:** 1D plots draw one line per method, or, with *Lines* set to time or a swept parameter, one line per method and value (all of them, or those listed in *Line Values* as in *Compare Values*), each in its own colour and labelled in the legend (`upwind, N = 40`; the value alone with one method). The three initial conditions of a study in one panel, a lattice next to a jittered cloud, or profiles at several times. The parameter's slider is off meanwhile and the titles leave it out. It combines with a comparison over something else: with *Compare: Methods* every subplot shows one method, its lines are named and coloured by their value alone (the same in every subplot) and the legend lists the values once; lines over the compared variable itself are off (the status line says so). The rows *Legend*, *Legend Placement*, *Lines* and *Line Values* are shown for the 1D line and scatter styles, which have a legend; other styles hide them. A detached legend at the top or bottom is one row of entries as long as it fits the width of the plots; a longer one is wrapped into as few rows as fit (in the window and in exports, again whenever the plot width changes), and one too wide even with one entry per row gets room beside the plots, so it is never cut off; the axes keep their size. The window is sized to fit the plots at their *Plot Width* and *Plot Height* with the legend and the controls: making the window smaller by hand doesn't shrink the plots or rewrap the legend, it shows only part of the layout (the right side is cut off). To fit a smaller window, lower *Plot Width*; the legend then rewraps. Scripts: `studio_set!(:line_target => :ic, :line_values => [1, 3])`.
 *   **Compare Link (Coupling):** When comparing multiple plots, this dropdown dictates how they share visual limits:
     *   *Fully Coupled:* All subplots share the exact same X/Y/Z axis limits and a single global Colorbar. Perfect for 1-to-1 visual comparisons.
     *   *Axes Only:* Limits are locked together, but each plot gets its own local color range.
@@ -178,7 +178,9 @@ button **›** of the row steps through `:auto` and `:equal`, or type one; from 
   `axis_size = (8, 6, :cm)` is exported 8 cm × 4 cm, and `render_figure` lays such a panel out at its true height
   before the page is scaled (the report gives the panel `aspect = "equal"`; its `first_axis_box` has the ratio of
   its `first_axis_limits`). Manual limits (`lims`) set the ratio as well. In a comparison grid whose subplots have
-  other limits each keeps the width and its own ratio, the row taking the tallest.
+  other limits each keeps the width and its own ratio, the row taking the tallest; the sizes the export reports (the
+  status line, `manager.last_export_axes`) and the report's `first_axis_box` are each plot area as drawn, not the
+  row's cell.
 * **The window fits the plot area into its cell**, so the picture is the same up to its scale; the colourbar keeps
   the cell's height there.
 * **Where it applies.** Only 2D plots with linear axes (heatmaps, contours, 2D particles and lines): 1D plots (x
@@ -208,9 +210,13 @@ studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => raw"$\infty$"))
 ```
 
 * **The other ticks keep their labels**: the axis's format (Makie's, the powers of ten of a log axis, `≤` at a log
-  floor, the symlog labels, a `tick_format` or `scale_offset`). `tick_labels` alone relabels the automatic ticks where
-  one meets a value (equal up to round-off); `ticks` alone sets the values with the usual labels. A log axis leaves
-  out ticks that aren't positive. Insets take the texts of the main axis. `describe_studio` lists both.
+  floor, the symlog labels, a `tick_format` or `scale_offset`; on 3D axes too). `tick_labels` alone relabels the
+  automatic ticks where one meets a value: each value labels its nearest tick if it is equal to it up to round-off
+  (relative to the value and to the spacing of the ticks around it, so neighbouring ticks of a wide log or symlog
+  range never take each other's texts), every value its own tick; `ticks` alone sets the values with the usual
+  labels. Tick values must be finite as 64-bit floats. A log axis leaves out ticks that aren't positive; a 3D axis
+  draws those inside its current limits. Insets take the texts of the main axis (a log inset keeps the log labels of
+  its other ticks). `describe_studio` lists both.
 * **In the UI tab** type a list (`[0.01, 1000]`) or a dictionary (`Dict(1000 => "∞")`; for math escape the dollar
   signs as the row shows them, `Dict(1000 => "\$\\infty\$")`). `[]` and `Dict()` go back to automatic.
 * **Stored in the look**, in state CSV and TOML files (`UI, x_axis_1d, ticks` and `tick_labels`; in TOML a list and

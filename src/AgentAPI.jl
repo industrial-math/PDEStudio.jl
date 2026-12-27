@@ -1916,7 +1916,13 @@ function _draw_insets!(plot_layout, axes)
             end
             # (the texts of tick values of the main axis, e.g. ∞ at a stand-in value, where the inset has those ticks)
             ui = _axis_ui(horizontal ? :x_axis : :y_axis)
-            setproperty!(ia, format, _with_tick_labels(getproperty(ia, format)[], ui))
+            base = getproperty(ia, format)[]
+            # (Makie's own labels of a log axis come only from an unwrapped automatic formatter: wrapped, it formats
+            # the values as decimals; so a log inset with texts takes the main axis's log labels)
+            if scale === log10 && base === Makie.automatic && !isempty(_tick_label_pairs(ui))
+                base = _base_format(getproperty(ax, format)[])
+            end
+            setproperty!(ia, format, _with_tick_labels(base, ui))
         end
         _plot_log_floor!(ia)
         for cache in values(get(manager.caches, s.plot, Dict()))
