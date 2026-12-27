@@ -1801,6 +1801,7 @@ end
 const _FONT_CACHE = Dict{String, Any}()
 const _FONT_CACHE_LOCK = ReentrantLock()
 const _FONT_FILE_KEYS = Set{String}()   # (the keys of `_FONT_CACHE` that were read from a file)
+const _FONT_FILE_OF = WeakKeyDict{Any, String}()   # (a font read from a file => its absolute path, for messages)
 
 """
     _resolve_font(name) -> (regular, bold) or a String
@@ -1827,6 +1828,7 @@ function _resolve_font(name::AbstractString)
                 catch
                     nothing
                 end
+                isnothing(f) || (_FONT_FILE_OF[f] = normpath(abspath(key)))
                 return isnothing(f) ? "font: the file $(repr(key)) is no font Makie can read" : (f, f)
             end
             regular, near = _find_font(key)

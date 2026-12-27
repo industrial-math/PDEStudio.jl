@@ -15,6 +15,40 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   doesn't find now names the folders searched (the system's font folders and Makie's own fonts) and says that a font
   other programs find through fontconfig (e.g. TeX Live's) can be elsewhere: give the path of its file (`fc-list`
   prints it).
+- **Opening stored runs from a list of any type.** `launch_plotter(files)` and `set_sim_config!(files)` took only a
+  `Vector` of strings, so `launch_plotter(filter(!isnothing, s.files))` of a `run_all_simulations` result (a
+  `Vector{Union{Nothing, String}}`, which `filter` keeps) threw a `MethodError`. Any vector of paths is taken now; a
+  `nothing` entry (a run that isn't stored) is refused with an `ArgumentError` that says to leave it out or compute it.
+- **External Series in a studio without data.** `studio_add_series!` in a studio with no configuration bound said "a
+  3D plot has no plane for the series" (with a 1D style chosen); it now says that no data is plotted yet and to bind a
+  configuration first.
+- **The `:publication` preset no longer moves the labels of 3D axes onto their tick labels.** It set the label offset
+  5 for every axis scope, `:z_axis_3d` and the 3D offsets `label_offset_3d` included, so in 3D plots the axis labels
+  overlapped the tick labels. It sets the 2D axes only now (offset 5, padding 0, as before); 3D axes keep their
+  default offsets. `:compact3d` still pulls the 3D labels in.
+### Added
+
+- **Shared guides: `collapse = true` gives the hidden guides' space back.** An optional key of a `[[guide]]` table
+  of a figure manifest: the members' own legends or colourbars are taken out of their panels' layouts, and a row or
+  column they had to themselves (a detached legend's, a colourbar's) is removed with its gap, so no empty band is left
+  above, below or beside the plot areas. Plot areas keep their size and limits but move. The default (`false`, or no
+  key) keeps the space as before; the render report's guide entry gets `collapse = true` and no `removed_boxes`.
+
+### Fixed
+
+- **Text cut at the page edge in `render_figure`.** With the manifest's default `margin = 0`, the half of the last x
+  tick label that overhangs the plot area (Makie's layout doesn't count it), or the glyphs of an outer axis label,
+  reached over the page's edge and were cut ("45" drawn as "4"). Text over an edge now widens the page margin on that
+  side by as much; the page keeps its width and the panels are scaled to fit, and the report's operations list it.
+  Pages whose texts lie inside the page are unchanged; most pages with `margin = 0` change slightly (a few points of
+  margin, a slightly smaller page scale).
+
+- **Shared guides of panels with a font file.** A `[[guide]]` of panels whose font is given by a file
+  (`axis_general.font` = a path) was always refused ("disagree in glyph of entry 1"): the file is read again for each
+  panel and a loaded font (`FTFont`) only equalled itself. Fonts are now compared by family, style and the SHA-256 of
+  the file's bytes (a copy of the file elsewhere agrees). A refusal of legends that differ in a glyph names the
+  element and attribute (e.g. "attribute `labelfont` of its LineElement") with both values, fonts with their files,
+  instead of both glyphs cut after 100 characters.
 
 ## 0.9.6 - 2026-12-26
 

@@ -511,11 +511,12 @@ function apply_plot_preset!(::Val{:publication})
     for scope in (:x_axis_1d, :x_axis_nd)
         set_ui_opt!(scope, :padding, 0.0)
     end
+    # the 2D axes only: a 3D axis keeps its default label offsets (`label_offset_3d`, and `label_offset` of
+    # `:z_axis_3d`), at 5 its labels sit on the tick labels; `:compact3d` is the preset that pulls them in
     for scope in UI_AXIS_SCOPES
+        scope === :z_axis_3d && continue
         set_ui_opt!(scope, :label_offset, 5.0)
     end
-    set_ui_opt!(:x_axis_nd, :label_offset_3d, 5.0)
-    set_ui_opt!(:y_axis_nd, :label_offset_3d, 5.0)
 
     set_ui_opt!(:plot_style, :line_width, 2.5)
     set_ui_opt!(:plot_style, :dashed_lines, false)
