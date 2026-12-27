@@ -15,7 +15,7 @@ const _FIGURE_VERSIONS = (1,)
 const _FIGURE_KEYS = ("version", "unit", "width", "colgap", "rowgap", "margin", "dpi", "background",
                       "tag_fontsize", "tag_font", "tag_color", "min_scale")
 const _PANEL_KEYS = ("id", "csv", "row", "col", "rowspan", "colspan", "tag")
-const _GUIDE_KEYS = ("id", "kind", "members", "edge", "row", "col", "rowspan", "colspan")
+const _GUIDE_KEYS = ("id", "kind", "members", "edge", "row", "col", "rowspan", "colspan", "collapse")
 const _GUIDE_KINDS = ("legend", "colorbar")
 const _GUIDE_EDGES = ("right", "left", "top", "bottom")
 const _PAGE_UNITS = (:cm, :mm, :in, :pt)                  # (lengths of the page; `_LENGTH_UNITS` converts them)
@@ -49,7 +49,9 @@ struct _FigureGuide
     edge::Symbol                 # (:right, :left, :top, :bottom, or :cell)
     rows::UnitRange{Int}         # (the panel grid's rows (an edge: those the members span; :top/:bottom: 0:0))
     cols::UnitRange{Int}
+    collapse::Bool               # (`collapse = true`: the members' hidden guides give their space in the panels back)
 end
+_FigureGuide(id, kind, members, edge, rows, cols) = _FigureGuide(id, kind, members, edge, rows, cols, false)
 
 struct _FigureSpec
     path::String
@@ -356,7 +358,11 @@ function _read_guides!(bad!, entries, panels::Vector{_FigurePanel})
             bad!("$name: say where it is drawn: `edge` (\"right\", \"left\", \"top\" or \"bottom\" of the page) " *
                  "or a cell of its own (`row`, `col`)")
         end
-        push!(guides, _FigureGuide(String(id), Symbol(kind), members, edge, rows, cols))
+        collapse = get(e, "collapse", false)
+        collapse isa Bool ||
+            (bad!("$name: collapse = $(repr(collapse)) must be true or false (true: the members' hidden guides give " *
+                  "their space in the panels back)"); collapse = false)
+        push!(guides, _FigureGuide(String(id), Symbol(kind), members, edge, rows, cols, collapse))
     end
     ids = [g.id for g in guides]
     for id in unique(ids)
@@ -544,13 +550,14 @@ end
 # The page's layout at the uniform scale `s` (units of the panels per unit of the page): gaps, margins and the tags
 # are page lengths, so they are divided by `s` in the panels' units. Returns the figure's width in units.
 # A tag in `lift` (tag => the height of its panel's top protrusion, in the panel's units) is lifted above that
-# protrusion: above the title, which may reach into the corner when it is wider than the plot area.
-function _layout_page!(fig, spec, tags, s, lift = Dict{Label, Float64}())
+# protrusion: above the title, which may reach into the corner when it is wider than the plot area. `edge` (left, right,
+# bottom, top, in units) widens the margins where text reaches over the page's edge (`_fit_page!`).
+function _layout_page!(fig, spec, tags, s, lift = Dict{Label, Float64}(), edge = (0.0, 0.0, 0.0, 0.0))
     u = _LENGTH_UNITS[spec.unit]
     nrows, ncols = size(fig.layout)   # (the panels' cells, and those of shared guides)
     ncols > 1 && colgap!(fig.layout, spec.colgap * u / s)
     nrows > 1 && rowgap!(fig.layout, spec.rowgap * u / s)
-    fig.layout.alignmode[] = Outside((spec.margin .* (u / s))...)
+    fig.layout.alignmode[] = Outside((spec.margin .* (u / s) .+ edge)...)
     fontsize = spec.tag_fontsize * _LENGTH_UNITS[:pt] / s
     for label in tags   # (a little space towards the plot area below and to the right of the tag)
         label.fontsize[] = fontsize
@@ -596,10 +603,13 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   a tag that a wide title reaches is lifted above it, and one that still lies on text fails the render.
 - Shared guides (`[[guide]]`, optional): one legend or colourbar for several panels, a copy of the first member's,
   at an edge of the page or in a cell; the members' own are hidden, their space kept (each panel laid out as
-  without sharing). Only if the members' guides agree as drawn (entries, labels, glyphs; colour range, map, norm,
+  without sharing), or given back with `collapse = true` (their rows or columns in the panels removed). Only if the members' guides agree as drawn (entries, labels, glyphs; colour range, map, norm,
   clipping, label); otherwise the render fails before writing, naming the guide, panels and property. Nothing of a
   panel's scales, ranges or styles changes. A legend at an edge longer than the columns (or rows) it spans is wrapped
   into more rows (columns) of entries; one that doesn't fit with one entry per row fails the render.
+- Text reaching over the page's edge (with the default `margin = 0`, e.g. the half of the last x tick label that
+  overhangs the plot area) widens the margin on that side by as much: the page keeps its width, the operation is
+  listed in the report.
 - All or nothing: the files are written into a temporary folder and renamed into place (the report last) only after
   every panel succeeded; a move that fails puts back the files already moved (only files the render put there); if
   that fails too, the previous files are kept in the temporary folder beside the output and the error names them. A
@@ -878,7 +888,7 @@ end
 # in units: the gaps, margins and tags are page lengths, so the layout's width depends on s; a fixed point, reached in
 # a few steps. A page on which they leave no room for the panels (s would go to 0) is an error, as is one whose layout
 # doesn't settle; nothing is written then.
-function _page_scale!(fig, spec, tags, Wp, lift = Dict{Label, Float64}())
+function _page_scale!(fig, spec, tags, Wp, lift = Dict{Label, Float64}(), edge = (0.0, 0.0, 0.0, 0.0))
     name = basename(spec.path)
     u = _LENGTH_UNITS[spec.unit]
     ncols = size(fig.layout)[2]
@@ -892,7 +902,7 @@ function _page_scale!(fig, spec, tags, Wp, lift = Dict{Label, Float64}())
                      "the gaps, margins and tags (the page scale would go to 0)\n  repair: raise `width`, or lower " *
                      "`margin`, `colgap`, `tag_fontsize` or shorten the tags")
     s = 1.0
-    W = _layout_page!(fig, spec, tags, s, lift)
+    W = _layout_page!(fig, spec, tags, s, lift, edge)
     converged = false
     for _ in 1:100
         s_new = Wp / W
@@ -903,7 +913,7 @@ function _page_scale!(fig, spec, tags, Wp, lift = Dict{Label, Float64}())
         end
         s = s_new
         W = try
-            _layout_page!(fig, spec, tags, s, lift)
+            _layout_page!(fig, spec, tags, s, lift, edge)
         catch e
             e isa InterruptException && rethrow()
             e isa InexactError || e isa OverflowError || rethrow()
@@ -927,14 +937,17 @@ const _FIT_STEPS = Ref(1000)
 # the top or bottom) or as high (at the right or left) as the cells it spans, which don't make room for it, so one that
 # overflows them is wrapped into one more row (or column) of entries at a time, and one that doesn't fit with one
 # entry per row is an error; a tag that overlaps text (a title wider than its plot area reaches into the tag's corner)
-# is lifted above its panel's top protrusion, and one that still overlaps text is an error. Nothing is written
-# before. Returns the scale, the layout's width and the operations done (for the report). At most `_FIT_STEPS[]`
+# is lifted above its panel's top protrusion, and one that still overlaps text is an error; text that reaches over the
+# page's edge (Makie's layout doesn't count the half of an end tick label that overhangs the plot area sideways, and
+# the manifest's margin is 0 by default) widens the page's margin on that side by as much, so it is drawn whole on the
+# page of the same width (the panels a little smaller). Nothing is written before. Returns the scale, the layout's width and the operations done (for the report). At most `_FIT_STEPS[]`
 # layout steps (a test seam); a legend that still doesn't fit afterwards is an error as well.
 function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
     name = basename(spec.path)
     lift = Dict{Label, Float64}()
+    edge = zeros(4)                                          # (margin added at the left, right, bottom, top, in units)
     ops = String[]
-    s, W = _page_scale!(fig, spec, tags, Wp, lift)
+    s, W = _page_scale!(fig, spec, tags, Wp, lift, Tuple(edge))
     legends = [(g, b) for (g, b) in guides_drawn if b isa Legend && g.edge !== :cell]
     banks0 = Dict(g.id => Int(b.nbanks[]) for (g, b) in legends)
     for _ in 1:_FIT_STEPS[]
@@ -956,8 +969,16 @@ function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
                 changed = true
             end
         end
+        if !changed
+            over = _text_overhang(fig)
+            for i in 1:4
+                over[i] > _EDGE_SLACK || continue
+                edge[i] += over[i]
+                changed = true
+            end
+        end
         changed || break
-        s, W = _page_scale!(fig, spec, tags, Wp, lift)
+        s, W = _page_scale!(fig, spec, tags, Wp, lift, Tuple(edge))
     end
     for (g, b) in legends   # (the final layout: a legend still too long, after the last step, fails too)
         across = g.edge in (:top, :bottom) ? 1 : 2
@@ -980,7 +1001,32 @@ function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
                   "another panel); nothing was written\n  repair: shorten the titles in the studio and export the " *
                   "panels again, raise `colgap`/`rowgap`, or shorten the tag")
     end
+    if any(>(0), edge)
+        side = ("left", "right", "bottom", "top")
+        pt = round.(edge .* (s * 0.75); digits = 2)
+        push!(ops, "page margin widened for text reaching over the page edge: " *
+                   join(["$(side[i]) +$(pt[i]) pt" for i in 1:4 if edge[i] > 0], ", ") *
+                   " (the page keeps its width, the panels are scaled to fit)")
+    end
+    over = _text_overhang(fig)   # (the final layout: text still over the edge, after the last step, fails)
+    any(>(_EDGE_SLACK), over) &&
+        error("figure $name: text of the page reaches over its edge by $(round(maximum(over); digits = 1)) units " *
+              "even after widening the margin; nothing was written\n  repair: set `margin` in the manifest's " *
+              "[figure] (e.g. margin = 0.2 cm), or shorten the outermost tick labels or titles in the studio")
     return s, W, ops
+end
+
+const _EDGE_SLACK = 0.5   # (units a glyph box may reach over the page's edge: Makie's text boxes are float32 lengths)
+
+# How far the visible texts of the page (`_text_boxes` of all its blocks) reach over its edges, in units: [left,
+# right, bottom, top], each at least 0
+function _text_overhang(fig)
+    W, H = size(fig.scene)
+    over = zeros(4)
+    for (x0, y0, x1, y1) in _text_boxes(fig.content)
+        over .= max.(over, (-x0, x1 - W, -y0, y1 - H))
+    end
+    return over
 end
 
 # The error of a shared legend at an edge that doesn't fit the cells it spans (an edge guide spans its members' rows
@@ -1418,7 +1464,7 @@ end
 
 Checks every `[[guide]]` of `spec` against the drawn member panels (`info`: their `_panel_guides`) and throws one
 error listing every problem before changing anything. Then, for each guide, hides the members' own guides (their
-space in the panel layouts stays) and draws a copy of the first member's guide at the guide's place in `fig`'s page
+space in the panel layouts stays, or with `collapse` is given back: `_collapse_guide!`) and draws a copy of the first member's guide at the guide's place in `fig`'s page
 grid (`roff`, `coff`: the row and column the panels moved by for a guide at the top or left). Returns the guides with
 their drawn copies.
 """
@@ -1441,20 +1487,56 @@ function _share_guides!(fig, spec::_FigureSpec, info, roff::Int, coff::Int)
               g.edge === :left ? fig.layout[rows, 1] :
               g.edge === :top ? fig.layout[1, cols] : fig.layout[nrows + 1, cols]
         source = only(g.kind === :legend ? info[first(g.members)].legends : info[first(g.members)].colorbars)
-        push!(out, (g, _clone_guide(pos, source, g.edge)))
+        gap = 0.0                              # (the widest gap a collapsed member had between its plots and guide)
         for m in g.members
             own = only(g.kind === :legend ? info[m].legends : info[m].colorbars)
-            own.blockscene.visible[] = false   # (not drawn; its place in the panel's layout stays)
+            own.blockscene.visible[] = false   # (not drawn; its place in the panel's layout stays ...)
+            g.collapse && (gap = max(gap, _collapse_guide!(own)))   # (... unless the guide gives it back)
         end
+        # (a collapsed guide's gap stays between the panels and the copy at the edge: no colourbar on a plot area)
+        push!(out, (g, _clone_guide(pos, source, g.edge, g.edge === :cell ? 0.0 : gap)))
     end
     return out
 end
 
+# Gives the space of a hidden guide back to its panel (`[[guide]] collapse = true`): the guide is taken out of its
+# panel's layout, and a row or column of that layout which held nothing else (a detached legend's row or column, a
+# colourbar's column) is deleted with the gap beside it. A legend inside the plot area took no space: only taken out.
+# The panel's plot areas then fill the space (they grow or move; nothing else of the panel changes). Returns the
+# widest fixed gap removed with a row or column (units; 0 when none was removed), which the shared copy keeps.
+function _collapse_guide!(block)
+    GLB = Makie.GridLayoutBase
+    gc = block.layoutobservables.gridcontent[]
+    isnothing(gc) && return 0.0
+    gl, span = gc.parent, gc.span
+    GLB.remove_from_gridlayout!(gc)
+    occupied(dim, i) = any(c -> i in (dim === :row ? c.span.rows : c.span.cols), gl.content)
+    # (the gap `deleterow!`/`deletecol!` removes with the row or column: the one before it, after the first)
+    gapsize(gaps, idx) = (x = gaps[idx == 1 ? 1 : idx - 1]; x isa GLB.Fixed ? Float64(x.x) : 0.0)
+    gap = 0.0
+    for r in reverse(span.rows)
+        GLB.nrows(gl) > 1 && !occupied(:row, r) || continue
+        gap = max(gap, gapsize(gl.addedrowgaps, r - GLB.rowoffset(gl)))
+        GLB.deleterow!(gl, r)
+    end
+    for c in reverse(span.cols)
+        GLB.ncols(gl) > 1 && !occupied(:col, c) || continue
+        gap = max(gap, gapsize(gl.addedcolgaps, c - GLB.coloffset(gl)))
+        GLB.deletecol!(gl, c)
+    end
+    return gap
+end
+
 # A copy of a legend or colourbar at `pos`, with all its attributes but the placing ones: at the right or left edge
-# vertical, at the top or bottom horizontal, in a cell as the source
-function _clone_guide(pos, source, edge::Symbol)
+# vertical, at the top or bottom horizontal, in a cell as the source. `gap` > 0 (units): kept free on the side towards
+# the panels (the gap a collapsed member guide had to its plots)
+function _clone_guide(pos, source, edge::Symbol, gap::Real = 0.0)
     T = source isa Legend ? Legend : Colorbar
     attrs = Dict{Symbol, Any}(k => _attr_value(source, k) for k in Makie.attribute_names(T) if !(k in _GUIDE_LAYOUT_ATTRS))
+    if gap > 0 && edge !== :cell
+        facing = Dict(:right => :left, :left => :right, :top => :bottom, :bottom => :top)[edge]
+        attrs[:alignmode] = Makie.Mixed(; facing => Float64(gap))
+    end
     side = edge in (:right, :left)
     if T === Colorbar
         attrs[:vertical] = edge === :cell ? _attr_value(source, :vertical) : side
@@ -1483,14 +1565,20 @@ function _guide_report(spec::_FigureSpec, g::_FigureGuide, block, info)
     span = g.edge === :cell ? "cell row $(first(g.rows))…$(last(g.rows)), col $(first(g.cols))…$(last(g.cols))" :
            g.edge in (:right, :left) ? "$(g.edge) edge, rows $(first(g.rows))…$(last(g.rows))" :
            "$(g.edge) edge, columns $(first(g.cols))…$(last(g.cols))"
-    return Dict{String, Any}(
+    out = Dict{String, Any}(
         "id" => g.id, "kind" => what, "members" => g.members, "source" => first(g.members),
         "placement" => g.edge === :cell ? "cell" : string(g.edge),
         "rows" => (g.edge in (:top, :bottom) ? Int[] : [first(g.rows), last(g.rows)]),
         "cols" => (g.edge in (:right, :left) ? Int[] : [first(g.cols), last(g.cols)]),
-        "removed" => ["$what of panel \"$m\" (hidden, its space in the panel kept)" for m in g.members],
+        "removed" => ["$what of panel \"$m\" (hidden, $(g.collapse ? "its space in the panel given back" :
+                                                                 "its space in the panel kept"))" for m in g.members],
         "box" => box,
-        "removed_boxes" => [_guide_box(only(g.kind === :legend ? info[m].legends : info[m].colorbars)) for m in g.members],
+        # (a collapsed guide has no place in its panel any more)
+        "removed_boxes" => g.collapse ? Vector{Float64}[] :
+                           [_guide_box(only(g.kind === :legend ? info[m].legends : info[m].colorbars)) for m in g.members],
         "operation" => "shared $what \"$(g.id)\" of panels $(join(repr.(g.members), ", ")), drawn from " *
-                       "\"$(first(g.members))\" at the $span; the members' own $(what)s hidden (space kept)")
+                       "\"$(first(g.members))\" at the $span; the members' own $(what)s hidden " *
+                       (g.collapse ? "(space given back)" : "(space kept)"))
+    g.collapse && (out["collapse"] = true)
+    return out
 end
