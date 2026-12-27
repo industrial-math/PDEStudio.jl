@@ -7729,6 +7729,78 @@ ingroup("figures-1") && @testset "Figure guides: shared legends and colourbars i
     fresh_studio!()
 end
 
+ingroup("figures-1") && @testset "Shared guides with font files: fonts compared by family, style and bytes (B1, headless)" begin
+    # A font read from a file is read again for each panel (`_forget_font_files!`), and `FTFont` is mutable (`isequal`
+    # is identity): the guides of two panels with the same font file disagreed in "glyph of entry 1", with both glyphs
+    # cut before the attribute that differed. A font is now compared by family, style and the SHA-256 of its bytes, and
+    # a refusal names the attribute and both fonts with their files.
+    P = PDEStudio
+    FT = P.Makie.FreeTypeAbstraction
+    fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!(); set_compute!(true))
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); fonts = joinpath(paper, "fonts"); mkpath(fonts)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    fa, fa_copy, fb = joinpath(fonts, "a.ttf"), joinpath(fonts, "a-copy.ttf"), joinpath(fonts, "b.ttf")
+    cp(P.Makie.assetpath("fonts", "DejaVuSans.ttf"), fa); cp(fa, fa_copy)
+    cp(P.Makie.assetpath("fonts", "NotoSans-Regular.ttf"), fb)
+
+    # the identity of a font: two loads of one file agree, a copy of it agrees, another file doesn't
+    id(f) = P._guide_value(:labelfont, FT.FTFont(f))
+    @test id(fa) isa P._FontId && P._same_value(id(fa), id(fa)) && P._same_value(id(fa), id(fa_copy))
+    @test !P._same_value(id(fa), id(fb))
+    @test P._guide_value(:x, Any[FT.FTFont(fa), 1]) == Any[id(fa), 1]
+
+    launch_plotter(test_heat_1d(); style = :lines)
+    for (name, font) in (("pa", fa), ("pa2", fa), ("pcopy", fa_copy), ("pb", fb))
+        studio_option!(:axis_general, :font, font)
+        studio_export(joinpath(paper, name); formats = [:png])
+    end
+    studio_option!(:axis_general, :font, "default")
+    fresh!()
+    function manifest(name, csv_a, csv_b)
+        file = joinpath(paper, "$name.figure.toml")
+        write(file, """
+        [figure]
+        version = 1
+        width = 12
+        [[panel]]
+        id = "a"
+        csv = "$csv_a"
+        row = 1
+        col = 1
+        [[panel]]
+        id = "b"
+        csv = "$csv_b"
+        row = 1
+        col = 2
+        [[guide]]
+        id = "legend"
+        kind = "legend"
+        members = ["a", "b"]
+        edge = "bottom"
+        """)
+        return file
+    end
+    shared(files) = only(P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))["guide"])["members"] == ["a", "b"]
+
+    # 1. the same font file in both panels (read for each panel): one shared legend
+    @test shared(render_figure(manifest("same", "pa.csv", "pa2.csv"); formats = [:png]))
+    # 2. a copy of the file in another place (the same bytes): shared too
+    @test shared(render_figure(manifest("copy", "pa.csv", "pcopy.csv"); formats = [:png]))
+    # 3. another font file: refused, the message names the attribute and both fonts with their files
+    err = try
+        render_figure(manifest("other", "pa.csv", "pb.csv"); formats = [:png]); ""
+    catch e
+        sprint(showerror, e)
+    end
+    @test occursin("disagree in glyph of entry 1", err) && occursin("attribute `labelfont`", err)
+    @test occursin(repr(normpath(abspath(fa))), err) && occursin(repr(normpath(abspath(fb))), err)
+    @test occursin("DejaVu Sans", err) && occursin("Noto Sans", err) && !occursin("…\" vs", err)
+    @test !isfile(joinpath(paper, "other.png"))
+    fresh_studio!()
+end
+
 ingroup("figures-2") && @testset "Figure digests, verification and batches: verify_figure, render_figures (headless)" begin
     # Phase 4 of the publication figures (plans/2026-12-25-review-publication-plan.md §1, §3, §5): opt-in SHA-256
     # file-change fingerprints in the render report, explicit verification against a report without rendering, a

@@ -244,6 +244,11 @@ col = 3
   an External Series entry is identified by its label alone (its data is embedded in the CSV and not compared), so
   two panels whose series of the same label and glyph show different samples share one entry. Label equality alone
   is not enough for methods.
+- *Fonts* (of entries, titles, tick labels) are compared by family, style and the bytes of their file, not as loaded
+  objects: panels with the same font file (`axis_general.font` = a path; it is read again for each panel), or copies
+  of one file in different places, agree; different files of one family (e.g. Latin Modern Roman 10 and 12) don't.
+  A legend refused for a glyph names the element and attribute that differ ("glyph of entry 1 (\"Euler\"): attribute
+  `labelfont` of its LineElement: font … (file …) vs font … (file …)").
 - *Colourbars:* each member draws exactly one continuous colourbar, and they agree on the shown field and component,
   the effective colour range (a fixed `color_range` or, if automatic, the range of the data, which must then be equal),
   the norm (colour scale) and its parameters, the colour map (compared as colours, so `:viridis` matches its colour
