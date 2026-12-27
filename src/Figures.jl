@@ -717,8 +717,8 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             foreach(f -> _track!(track, "blueprint", f, p.id), _blueprint_files(p.csv))
         end
         foreach(t -> _fingerprint!(hasher, t.file), track.order)
-        stats0 = _store_stats(track.data)
-        foreach(p -> isempty(p.store) || merge!(stats0, _store_stats(joinpath(p.store, "data"))), spec.panels)
+        # (the stores the panels use, each once: an unused render store isn't read)
+        foreach(st -> merge!(stats0, _store_stats(joinpath(st, "data"))), unique(normpath.(_store_of.(spec.panels, store))))
     end
 
     backend = Makie.current_backend()

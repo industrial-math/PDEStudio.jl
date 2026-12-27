@@ -363,7 +363,10 @@ checked against it.
   versions refuse such a report as newer) and `digests = true` in `[render]`. The manifest is read once: the
   bytes drawn are the bytes fingerprinted.
 - **What the digests cover.** One entry per file (by its normalized path; a file several panels use is listed once,
-  read once before and once after drawing). A run file is hashed right after the first panel using it was drawn;
+  read once before and once after drawing). The one exception: a run file that one panel takes from its own
+  `save_path` and another from `render_figure`'s store (the same folder) has one entry per base (`manifest` and
+  `store`), each panel's under its own; the file is still read once before and once after drawing, and verification
+  checks both entries. A run file is hashed right after the first panel using it was drawn;
   until then only its time stamp, size and inode from the start of the render are compared, so a change undone in
   between, or a change in place that keeps size, inode and time stamp, can't be seen. Not covered: the Julia code and
   packages that draw (the report lists their versions), installed fonts and Makie's theme, and files a blueprint reads

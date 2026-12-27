@@ -51,8 +51,10 @@ struct _FileTrack
 end
 _FileTrack(dir, data) = _FileTrack(dir, data, _Tracked[], Dict{Tuple{String, String}, _Tracked}())
 
-# (`base`: that of the role; a run file of a panel's own store has base "manifest". A run file is listed once per base,
-# so a panel store that is also the render's store gives each panel the entry its report expects.)
+# (`base`: that of the role; a run file of a panel's own store has base "manifest". A run file is listed once per base
+# and normalized path, so a panel store that is also the render's store gives each panel the entry its report expects:
+# the one exception to "each file once"; the file itself is still read once before and once after drawing, both
+# entries get that fingerprint, and verification checks both.)
 function _track!(t::_FileTrack, role::String, file::AbstractString, panel; base::String = Dict(_DIGEST_ROLES)[role])
     file = normpath(abspath(file))
     k = (role == "run" ? base : "", file)
@@ -126,7 +128,8 @@ end
 # After drawing: every input file read again; one that changed during the render fails it (nothing is written). A
 # verified render also checks its report once more (the files now are the files drawn).
 function _check_unchanged(spec, track::_FileTrack, cache, changed_while, baseline, store)
-    after = Dict{String, Any}(x.file => _fingerprint(x.file) for x in track.order)
+    after = Dict{String, Any}()   # (each file read once, also one listed under two bases)
+    foreach(x -> _fingerprint!(after, x.file), track.order)
     lines = String[]
     for x in track.order
         if after[x.file] != cache[x.file]

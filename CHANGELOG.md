@@ -61,6 +61,11 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   after drawing use them. A blueprint that called `set_compute!(true)` or `enable_cache!(true)` let the render compute
   missing runs or append conversions to run files; both stay off now for the whole load (a dry run, no conversion
   cached), and the caller's settings come back afterwards as before.
+- **A digested figure reads only the stores its panels use.** `render_figure(...; digests = true)` took the time
+  stamps of every run file of its `save_path` even when every panel has a store of its own, so an unreadable unused
+  store failed the render; it now reads each store the panels use once. A run file listed under two bases (a panel's
+  own store that is also the render's store) is read once before and once after drawing; the documentation names this
+  exception to "one entry per file".
 - **A whole-math label the math engine can't lay out no longer fails the plot.** A name given with `set_label!` or an
   External Series label such as `$\frac{1$` is drawn as text instead.
 - **External Series in the order added.** Legend entries, colours and markers of the External Series followed the
