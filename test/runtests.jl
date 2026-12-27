@@ -1871,7 +1871,7 @@ ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" beg
     @test v.azimuth ≈ 45 && v.elevation ≈ 90
     z = v.zlims
     v = only(studio_zoom!(2))
-    @test v.zlims[2] - v.zlims[1] ≈ (z[2] - z[1]) / 2 && v.azimuth ≈ 45
+    @test isapprox(v.zlims[2] - v.zlims[1], (z[2] - z[1]) / 2; rtol = 1e-6) && v.azimuth ≈ 45   # (Float32 limits)
     studio_set!(:cfl => 0.75)                                             # the 3D view stays as well
     @test studio_state().plots[1].azimuth ≈ 45 && studio_state().plots[1].zlims == v.zlims
     v = only(studio_reset_view!())
@@ -5451,6 +5451,37 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         @test studio_state().style === :contour_colors && [hash(p.args[]) for p in first(axes).scene.plots] == drawn
         reset_plotter!(); reset_manager!()
     end
+    ingroup("plots-2") && @testset "Grids at their own points on the GLMakie window (B4)" begin
+        # (the headless checks are in the rendering group, "Grids at their own points: ...")
+        reset_plotter!(); reset_manager!(); studio_clear_series!()
+        set_save_path!(mktempdir()); set_figure_path!(mktempdir())
+        @eval Main grid_own_window(p) = (g = collect(range(0.0, 1.0, length = p[:n]));
+                                         create_sim_data((g, g), [sin(3x) * cos(2y) for x in g, y in g], p))
+        fig = launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :grid_own_window, :n => 31));
+                             style = :heatmap)
+        display(fig)
+        w = manager.widgets
+        drawn() = size(only(values(studio_data(1).methods)).u)
+        @test drawn() == (31, 31) && only(values(manager.caches[1])).obs_x[] == collect(range(0.0, 1.0, length = 31))
+        # The Resolution page says that an unset data resolution is a limit; a number typed there is used exactly
+        click_button!(:tab_files)
+        click_button!(:resolution_button)
+        i = findfirst(isequal((:x, false)), manager.editor_row_keys)
+        label = w[Symbol("editor_row_", i, "_label")]
+        @test endswith(label[], "data, at most")
+        w[Symbol("editor_row_", i, "_text")].stored_string[] = "200"
+        @test :x in manager.resolution_set && endswith(label[], "data") && manager.flags[:Simulation][]
+        click_button!(:run_button)
+        @test drawn() == (200, 31)
+        # ↺ makes it a limit again: the grid at its own points
+        w[Symbol("editor_row_", i, "_button")].clicks[] += 1
+        @test !(:x in manager.resolution_set) && PDEStudio.get_resolution(:x) == 100 && endswith(label[], "at most")
+        click_button!(:run_button)
+        @test drawn() == (31, 31)
+        @test studio_state().status.level !== :error
+        click_button!(:editor_back)
+        reset_plotter!(); reset_manager!()
+    end
     ingroup("editors") && @testset "State files as TOML in the window: Export, Load, drop, Browse, presets" begin
         # (the format of new state files is TOML in this testset only: the others of the group write CSV)
         reset_plotter!(); reset_manager!()
@@ -7670,6 +7701,9 @@ ingroup("figures-1") && @testset "Figure guides: shared legends and colourbars i
     studio_export(joinpath(paper, "lines_grid"); formats = [:png])           # (a comparison grid)
     launch_plotter(test_advection_1d(); style = :lines)                      # (other methods)
     studio_export(joinpath(paper, "advection"); formats = [:png])
+    # (interpolated to 100 × 100 as set resolutions: the pictures compared aligned to less than a unit below are
+    # smooth, not the coarse grid's cells, whose edges move with the rounding)
+    set_resolution!(:x, 100); set_resolution!(:y, 100)
     launch_plotter(test_heat_2d(); style = :heatmap)
     studio_option!(:plot_style, :color_range, [0.0, 1.0])                    # (a fixed range: the times agree)
     studio_export(joinpath(paper, "heat_a"); formats = [:png])
