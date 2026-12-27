@@ -309,7 +309,9 @@ the store (names and sizes), the warnings logged while it loaded and where its f
 versions (and paths) of the PDEStudio, PDEStudioCore, Makie and CairoMakie modules that drew it, not those listed in
 an environment's manifest. Rendering in the project environment you check with gives the same result. Each panel also
 records its first axis's limits (`first_axis_limits`, `[x_lo, y_lo, x_hi, y_hi]`) and its colour range
-(`color_range`, if it has a colour plot). Each shared guide gets a `[[guide]]` entry: its id, kind, members, the
+(`color_range`, if it has a colour plot). A panel drawn with an equal aspect (`axis_general.aspect = :equal`, see the rendering
+guide) has `aspect = "equal"`: its height follows its limits, so the panels of a row can differ in height (each is
+centred in its cell). Each shared guide gets a `[[guide]]` entry: its id, kind, members, the
 source panel, the placement (edge or cell, with rows and columns), the hidden guides (`removed`, with their boxes
 `removed_boxes`; with `collapse = true` the entry has `collapse = true` and no boxes, the hidden guides have no place
 any more) and the box of the drawn copy (`box`, with its tick labels and label); the applied operations list

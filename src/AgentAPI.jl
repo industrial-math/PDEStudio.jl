@@ -326,7 +326,8 @@ function _axis_view(i, ax)
                 azimuth = round(mod(rad2deg(ax.azimuth[]), 360.0), digits = 2),
                 elevation = round(rad2deg(ax.elevation[]), digits = 2))
     end
-    return (plot = i, xlims = lims[1], ylims = lims[2], scales = (x = _scale_state(ax.xscale[], :x_axis), y = _scale_state(ax.yscale[], :y_axis)))
+    return (plot = i, xlims = lims[1], ylims = lims[2], scales = (x = _scale_state(ax.xscale[], :x_axis), y = _scale_state(ax.yscale[], :y_axis)),
+            aspect = ax.aspect[] isa DataAspect ? :equal : :auto)
 end
 
 # The scale an axis draws with: `kind` (`:linear`, `:log`, `:symlog`), the linear range of a symlog scale
@@ -749,6 +750,19 @@ function describe_studio(io::IO = stdout)
                          "azimuth $(p.azimuth)°, elevation $(p.elevation)°" :
                          "x ∈ $(_fmt_lims(p.xlims)), y ∈ $(_fmt_lims(p.ylims))"
         println(io, "  plot $(p.plot): \"$(p.title)\" [$(p.xlabel) | $(p.ylabel)$(p.is_3d ? " | " * p.zlabel : "")] $lims")
+        # (an equal aspect asked for: drawn, or why not)
+        no_aspect = _equal_aspect_reason(_plot_axes()[p.plot])
+        isnothing(no_aspect) || println(io, "    aspect: equal asked for (axis_general.aspect), not applied: ", no_aspect)
+        !p.is_3d && p.aspect === :equal &&
+            println(io, "    aspect: equal (one unit of x as long as one of y; exports keep the axis width, the height follows)")
+        # (ticks of one's own and texts of tick values)
+        for a in (p.is_3d ? (:x, :y, :z) : (:x, :y))
+            ui = _axis_ui(Symbol(a, "_axis"))
+            t, l = _custom_ticks(ui, identity), _tick_label_pairs(ui)
+            (isnothing(t) && isempty(l)) && continue
+            println(io, "    $a axis: ", isnothing(t) ? "automatic ticks" : "ticks at " * join(_md_num.(t), ", "),
+                    isempty(l) ? "" : "; labelled " * join(("$(_md_num(k)) → $(String(v))" for (k, v) in l), ", "))
+        end
         if !p.is_3d
             for (a, sc) in pairs(p.scales)
                 sc.kind === :symlog && println(io, "    $a axis: symlog, linear for |$a| ≤ $(_fmt_value(sc.linthresh)), logarithmic beyond")
@@ -1366,8 +1380,9 @@ _press!(name::Symbol) = (manager.widgets[_STUDIO_BUTTONS[name][1]].clicks[] += 1
 The options of the look (the *UI* tab), by scope: `:plot_style` (colours, colormap, line width, levels, …),
 `:labels` (title and axis labels; a label enclosed in dollar signs, `"\$\\delta\$"` or `L"\\delta"`, is drawn as math),
 `:axis_general` (font sizes, and `font`: the font of all text of the plots, `"default"`, the exact name of an
-installed font such as `"Liberation Serif"`, or the path of a font file; an unknown one is refused), and
-`colorbar_gap` (the space between a 3D plot and its colourbar), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
+installed font such as `"Liberation Serif"`, or the path of a font file; an unknown one is refused),
+`colorbar_gap` (the space between a 3D plot and its colourbar) and `aspect` (`:auto`, or `:equal`: one unit of x as
+long as one unit of y in the 2D plots, see [`studio_option!`](@ref)), the axis scopes (`:x_axis_1d`, `:y_axis_1d` for 1D
 plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, limits, ticks, …), `:hud` and
 `:outliers_extrema`. `:y_axis_1d` also has `transform`, the display transform of the 1D curves (`:none`, `:abs`,
 `:change`, `:relative_change`, `:abs_relative_change`, `:diff`, `:ratio_to`; see `PDEStudio.CURVE_TRANSFORMS`), and
@@ -1375,7 +1390,9 @@ plots, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d` for 2D and 3D plots: log scale, 
 that a log scale can't draw: `log_floor` (a number > 0; 0: none) draws the values at or below it at the floor of a
 log axis, marked by a dotted line and a tick label `≤ floor`, and `symlog` (true: instead of `log_scale`) a scale
 linear for `|v| ≤ linthresh` and logarithmic beyond (`linthresh` 0: the decade of the smallest magnitude drawn that
-isn't zero). Returns a copy; change them with [`studio_option!`](@ref).
+isn't zero). Every axis scope also takes ticks of its own: `ticks` (tick values, `[]`: automatic) and `tick_labels`
+(texts of tick values, `Dict(value => "text")`, math in dollar signs; the other ticks keep the axis's labels). Returns
+a copy; change them with [`studio_option!`](@ref).
 """
 function studio_options()
     return Dict{Symbol, Dict{Symbol, Any}}(s => deepcopy(manager.ui[s]) for s in UI_SCOPES if haskey(manager.ui, s) && s !== :export)
@@ -1403,6 +1420,14 @@ status line. `studio_option!(:y_axis_1d, :transform, :abs_relative_change)` draw
 report; the data is not changed. `studio_option!(:y_axis_1d, :log_floor, 1e-16)` draws the zeros of a log axis at
 1e-16 (an exactly conserved quantity stays visible), `studio_option!(:y_axis_1d, :symlog, true)` switches to a symlog
 scale (and `log_scale` off; switching `log_scale` on switches `symlog` off).
+`studio_option!(:axis_general, :aspect, :equal)` draws the 2D plots (heatmaps, contours, 2D particles) with one unit
+of x as long as one unit of y: exports and figure panels keep the axis width (`axis_size`, else the window's Plot
+Width) and take the height from the drawn limits, the window fits the plot area into its cell. 1D and 3D plots and
+log or symlog axes are drawn as with `:auto` ([`describe_studio`](@ref) says why); `studio_state().plots[i].aspect`
+says what is drawn.
+`studio_option!(:x_axis_1d, :ticks, [0.01, 0.1, 1, 1000])` and `studio_option!(:x_axis_1d, :tick_labels,
+Dict(1000 => "∞"))` draw ticks at those values and the one at 1000 labelled ∞, e.g. a Knudsen number ∞ run at a
+finite stand-in value (the data is drawn where it is; a log axis drops ticks that aren't positive).
 """
 function studio_option!(scope::Symbol, key::Symbol, value)
     _studio_window()
@@ -1889,6 +1914,9 @@ function _draw_insets!(plot_layout, axes)
             elseif scale !== log10
                 setproperty!(ia, ticks, WilkinsonTicks(3, k_min = 2))
             end
+            # (the texts of tick values of the main axis, e.g. ∞ at a stand-in value, where the inset has those ticks)
+            ui = _axis_ui(horizontal ? :x_axis : :y_axis)
+            setproperty!(ia, format, _with_tick_labels(getproperty(ia, format)[], ui))
         end
         _plot_log_floor!(ia)
         for cache in values(get(manager.caches, s.plot, Dict()))

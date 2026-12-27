@@ -167,3 +167,52 @@ studio_option!(:y_axis_1d, :symlog, true)                        # or: 0 on a li
   `linthresh`, and the same for `x_axis_1d`) and in look presets, so loading the export draws the same figure. An
   export or look written before the options existed loads unchanged: no floor, no symlog.
 
+#### 7. Equal Aspect of 2D Plots
+By default a plot area fills its cell (*Plot Width × Plot Height*, or the export's `axis_size`), so a domain twice as
+wide as high is drawn squeezed into the cell's ratio. With `aspect = :equal` (*UI → Axis General → aspect*: the
+button **›** of the row steps through `:auto` and `:equal`, or type one; from a script
+`studio_option!(:axis_general, :aspect, :equal)`) one unit of x is as long as one unit of y:
+
+* **Exports and figure panels keep the axis width** (`axis_size`, else the window's *Plot Width*) and take the height
+  from the limits as drawn, `width · Δy / Δx`; a height given in `axis_size` is not used then. A 2 × 1 domain at
+  `axis_size = (8, 6, :cm)` is exported 8 cm × 4 cm, and `render_figure` lays such a panel out at its true height
+  before the page is scaled (the report gives the panel `aspect = "equal"`; its `first_axis_box` has the ratio of
+  its `first_axis_limits`). Manual limits (`lims`) set the ratio as well. In a comparison grid whose subplots have
+  other limits each keeps the width and its own ratio, the row taking the tallest.
+* **The window fits the plot area into its cell**, so the picture is the same up to its scale; the colourbar keeps
+  the cell's height there.
+* **Where it applies.** Only 2D plots with linear axes (heatmaps, contours, 2D particles and lines): 1D plots (x
+  against the values have no common unit), 3D plots (their box has its own aspect) and log or symlog axes are drawn as
+  with `:auto`; the option stays set, and `describe_studio` says why it isn't applied.
+  `studio_state().plots[i].aspect` says what is drawn (`:equal` or `:auto`).
+* **Stored in the look.** The state file of an export (`UI, axis_general, aspect`; in TOML `aspect = "equal"` under
+  `[ui.axis_general]`) and look presets keep it. An export written before the option existed is drawn without it, as
+  it was then.
+
+#### 8. Ticks of One's Own
+Every axis page (*UI → X Axis (1D)*, …, `:x_axis_1d`, `:y_axis_1d`, `:x_axis_nd`, `:y_axis_nd`, `:z_axis_3d`) takes
+two more options:
+
+| Option | Values | Draws |
+|:-------|:-------|:------|
+| `ticks` | a list of numbers; `[]` (default): automatic | ticks at exactly these values (those inside the limits) |
+| `tick_labels` | `Dict(value => "text")`; empty (default): none | the text at the tick of that value; math in dollar signs (`"\$\\infty\$"`) |
+
+The typical use is a value that has no place on the axis, e.g. a Knudsen number ∞ in a sweep over `Kn`: run it at a
+finite stand-in value (1000) and relabel its tick. The data is drawn where it is; nothing is broken or stored:
+
+```julia
+studio_option!(:x_axis_1d, :log_scale, true)
+studio_option!(:x_axis_1d, :ticks, [0.01, 0.1, 1, 10, 1000])
+studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => raw"$\infty$"))
+```
+
+* **The other ticks keep their labels**: the axis's format (Makie's, the powers of ten of a log axis, `≤` at a log
+  floor, the symlog labels, a `tick_format` or `scale_offset`). `tick_labels` alone relabels the automatic ticks where
+  one meets a value (equal up to round-off); `ticks` alone sets the values with the usual labels. A log axis leaves
+  out ticks that aren't positive. Insets take the texts of the main axis. `describe_studio` lists both.
+* **In the UI tab** type a list (`[0.01, 1000]`) or a dictionary (`Dict(1000 => "∞")`; for math escape the dollar
+  signs as the row shows them, `Dict(1000 => "\$\\infty\$")`). `[]` and `Dict()` go back to automatic.
+* **Stored in the look**, in state CSV and TOML files (`UI, x_axis_1d, ticks` and `tick_labels`; in TOML a list and
+  `[value, text]` pairs, with a `[types]` entry when the keys aren't floats, e.g. `Dict(1000 => …)` gives
+  `"Dict{Int64, String}"`) and in look presets. An export written before the options existed draws automatic ticks.

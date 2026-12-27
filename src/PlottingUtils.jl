@@ -770,6 +770,7 @@ function set_axis_limits_manager!(ax::Axis, xs, us; precision::Type{<:AbstractFl
     _same_scale(ax.xscale[], new_xscale) || (ax.xscale[] = new_xscale)
     _same_scale(ax.yscale[], new_yscale) || (ax.yscale[] = new_yscale)
     _set_ticks!(ax, ui_x, ui_y)
+    _set_aspect!(ax)   # (a log scale has no equal aspect: after the scales)
 
     return
 end
@@ -859,13 +860,88 @@ function _set_ticks!(ax::Axis, ui_x, ui_y)
     for (ui, format, ticks, scale, horizontal) in ((ui_x, ax.xtickformat, ax.xticks, ax.xscale[], true),
                                                    (ui_y, ax.ytickformat, ax.yticks, ax.yscale[], false))
         # (formatter first, and both only on a change: every assignment redraws the ticks)
-        if get(ui, :scale_offset, 0.0) == 0.0 && get(ui, :tick_format, "default") == "default"
+        base = if get(ui, :scale_offset, 0.0) == 0.0 && get(ui, :tick_format, "default") == "default"
             floor = _log_floor(ui)
-            f = scale === log10 ? (floor > 0 ? _FloorLabels(floor) : _log10_labels) :
+            scale === log10 ? (floor > 0 ? _FloorLabels(floor) : _log10_labels) :
                 scale isa Makie.Symlog10 ? _symlog_labels : Makie.automatic
-            format[] === f || (format[] = f)
+        else
+            _base_format(format[])   # (the custom format or scale offset of `set_axis_styles!`)
         end
-        t = _axis_ticks(ax, ui, scale, horizontal)
+        f = _with_tick_labels(base, ui)
+        _same_format(format[], f) || (format[] = f)
+        # (ticks of one's own replace the automatic ones of every scale)
+        t = something(_custom_ticks(ui, scale), Some(_axis_ticks(ax, ui, scale, horizontal)))
+        _same_ticks(ticks[], t) || (ticks[] = t)
+    end
+    return nothing
+end
+
+# --- ticks of one's own (`ticks`, `tick_labels` of the axis scopes) ---
+
+# The tick values of the axis page (`ticks`), sorted, as the scale can draw them (a log axis: the positive ones), or
+# `nothing` for automatic ticks
+function _custom_ticks(ui, scale)
+    raw = get(ui, :ticks, Any[])
+    raw isa Union{AbstractVector, Tuple} || return nothing
+    vals = Float64[v for v in raw if v isa Real && !(v isa Bool) && isfinite(v) && (scale !== log10 || v > 0)]
+    isempty(vals) && return nothing
+    return sort!(unique!(vals))
+end
+
+# The texts of tick values of the axis page (`tick_labels`) as `value => label` pairs (a label that is math as a whole
+# drawn as math, `_math_label`), sorted by value; empty for none
+function _tick_label_pairs(ui)
+    raw = get(ui, :tick_labels, nothing)
+    raw isa AbstractDict || return Pair{Float64, Any}[]
+    out = Pair{Float64, Any}[Float64(k) => _math_label(String(v)) for (k, v) in raw
+                             if k isa Real && !(k isa Bool) && isfinite(k) && v isa AbstractString]
+    return sort!(out; by = first)
+end
+
+"""
+    _TickLabels(base, labels)
+
+The labels of an axis with texts of its own for some tick values (`tick_labels`, as `value => label` pairs): the
+labels of the formatter `base` (Makie's default, a log or symlog formatter, a tick format of the look), and the given
+text for the ticks at those values (equal up to round-off). E.g. Knudsen numbers with ∞ drawn at a finite stand-in
+value: `ticks = [0.01, 0.1, 1, 1000]`, `tick_labels = Dict(1000 => "∞")`.
+"""
+struct _TickLabels <: Function
+    base::Any
+    labels::Vector{Pair{Float64, Any}}
+end
+function (f::_TickLabels)(values)
+    base = Makie.get_ticklabels(f.base, values)
+    out = Any[l for l in base]
+    isempty(values) && return out
+    tol = 1e-9 * maximum(v -> isfinite(v) ? abs(Float64(v)) : 0.0, values)
+    for (i, v) in enumerate(values), (k, label) in f.labels
+        if isapprox(Float64(v), k; rtol = 1e-9, atol = tol)
+            out[i] = label
+            break
+        end
+    end
+    return out
+end
+
+# The formatter `base` with the texts of the axis page's `tick_labels` (`base` itself without them)
+function _with_tick_labels(base, ui)
+    labels = _tick_label_pairs(ui)
+    return isempty(labels) ? base : _TickLabels(base, labels)
+end
+_base_format(f) = f isa _TickLabels ? f.base : f
+
+# (a formatter is set again only if it changes: every assignment redraws the ticks)
+_same_format(a, b) = a === b
+_same_format(a::_TickLabels, b::_TickLabels) = _same_format(a.base, b.base) && isequal(a.labels, b.labels)
+
+# Ticks of one's own on a 3D axis (`ticks`, `tick_labels` of the scopes `x_axis_nd`, `y_axis_nd`, `z_axis_3d`): the
+# automatic ticks and labels of Makie otherwise
+function _set_axis3_ticks!(ax::Axis3, uis)
+    for (ui, ticks, format) in zip(uis, (ax.xticks, ax.yticks, ax.zticks), (ax.xtickformat, ax.ytickformat, ax.ztickformat))
+        f = _with_tick_labels(Makie.automatic, ui)
+        _same_format(format[], f) || (format[] = f)
+        t = something(_custom_ticks(ui, identity), Some(Makie.automatic))
         _same_ticks(ticks[], t) || (ticks[] = t)
     end
     return nothing
@@ -921,6 +997,7 @@ _Log10Ticks(box, horizontal, count, labelsize, values = nothing) = _Log10Ticks(b
 
 # (an axis's ticks are set again only if they change: every assignment redraws them)
 _same_ticks(a, b) = a === b
+_same_ticks(a::AbstractVector, b::AbstractVector) = isequal(a, b)
 _same_ticks(a::_Log10Ticks, b::_Log10Ticks) =
     a.box === b.box && a.horizontal == b.horizontal && a.count == b.count && a.labelsize == b.labelsize &&
     isequal(a.values, b.values) && a.floor == b.floor
@@ -1750,6 +1827,56 @@ function set_axis_styles!(ax::Axis, def_x::AbstractString, def_y::AbstractString
 
     # (after the formats: the ticks are drawn with them; the default format depends on the scale)
     _set_ticks!(ax, x_ui, y_ui)
+    _set_aspect!(ax)
+end
+
+# --- equal aspect of the 2D plots (`axis_general.aspect`) ---
+
+# Why the axis `ax` isn't drawn with an equal aspect although the look asks for it, or `nothing` (it is, or the look
+# doesn't ask): only 2D plots with linear x and y axes have one
+function _equal_aspect_reason(ax)
+    get(manager.ui[:axis_general], :aspect, :auto) === :equal || return nothing
+    ax isa Axis3 && return "a 3D plot keeps its box"
+    _ui_template_scope(:x_axis) === :x_axis_nd || return "a 1D plot has no common unit of x and the values"
+    (ax.xscale[] === identity && ax.yscale[] === identity) || return "a log or symlog axis has no common unit"
+    return nothing
+end
+_equal_aspect(ax) = ax isa Axis && get(manager.ui[:axis_general], :aspect, :auto) === :equal && isnothing(_equal_aspect_reason(ax))
+
+# Draws the axis with an equal aspect where the look asks for it and it applies (`DataAspect`: the plot area takes the
+# ratio of the drawn limits, fitted into its cell), else as Makie's default (the area fills its cell)
+function _set_aspect!(ax::Axis)
+    a = _equal_aspect(ax) ? DataAspect() : nothing
+    ax.aspect[] == a || (ax.aspect = a)
+    return nothing
+end
+_set_aspect!(ax) = nothing
+
+"""
+    _fit_equal_aspect!(axes)
+
+Gives the rows of a static figure (an export, a figure panel) with axes drawn at an equal aspect the height that the
+limits ask for: the axis width stays (the export's `axis_size`, else the window's Plot Width) and the height is
+`width · Δy / Δx` of the limits as drawn. A row of several subplots (a comparison with decoupled limits) takes the
+tallest; the others keep their width and ratio inside it (`DataAspect`), centred. Called when the limits are final.
+"""
+function _fit_equal_aspect!(axes)
+    heights = Dict{Tuple{Any, Int}, Float64}()
+    for ax in axes
+        (ax isa Axis && ax.aspect[] isa DataAspect) || continue
+        gc = ax.layoutobservables.gridcontent[]
+        isnothing(gc) && continue
+        w = _plot_size()[1]
+        lims = ax.finallimits[]
+        dx, dy = abs(lims.widths[1]), abs(lims.widths[2])
+        (isfinite(dx) && isfinite(dy) && dx > 0 && dy > 0) || continue
+        key = (gc.parent, first(gc.span.rows))
+        heights[key] = max(get(heights, key, 0.0), w * dy / dx)
+    end
+    for ((layout, row), h) in heights
+        rowsize!(layout, row, Fixed(h))
+    end
+    return nothing
 end
 
 # Makie's label margin of an `Axis3` (`protrusions`) and the label distances it is made for
@@ -1841,6 +1968,7 @@ function set_axis_styles!(ax::Axis3, def_x::AbstractString, def_y::AbstractStrin
     ax.ylabeloffset = get(y_ui, :label_offset_3d, get(y_ui, :label_offset, 40.0))
     haskey(z_ui, :label_offset) && (ax.zlabeloffset = z_ui[:label_offset]) 
     _update_axis3_protrusions!(ax)
+    _set_axis3_ticks!(ax, (x_ui, y_ui, z_ui))
 
     ax.perspectiveness = 0.5
     if !manager.camera_locked[]

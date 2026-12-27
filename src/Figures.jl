@@ -744,6 +744,8 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             if !isnothing(compare)
                 entry["compare_target"], entry["compare"] = compare
             end
+            # (a panel drawn with an equal aspect, `axis_general.aspect`: its height follows its limits)
+            any(a -> a isa Axis && a.aspect[] isa DataAspect, axes) && (entry["aspect"] = "equal")
             isnothing(baseline) || _check_baseline_compare(spec, p, entry, baseline, store)
             push!(drawn, (axes, label, target))
             bp = _panel_blueprint(p.csv)
