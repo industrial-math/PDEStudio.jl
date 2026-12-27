@@ -6,6 +6,11 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed pictures: grid data with fewer points than the display resolution (100 per space axis) is drawn at its own
+  points instead of interpolated to 100 (coarse heatmaps show their cells, tables keep their points). State files
+  written before keep their resolutions exactly and draw as before; set the resolution with `set_resolution!` to get
+  the old interpolation in a new session. Finer grids on uneven axes warn that they are resampled.
+
 ## 0.9.6 - 2026-12-26
 
 - New: `render_figure("fig.figure.toml")` composes a page of exported panel CSVs (a small TOML manifest gives the

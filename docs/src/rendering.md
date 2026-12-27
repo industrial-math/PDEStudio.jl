@@ -30,8 +30,13 @@ Instead of constantly tweaking sliders to compare states, you can unroll your di
 
 The style page groups the styles by geometry; the last group, **Particles**, draws the data as particles at their
 positions (Lagrangian, as computed, nothing is resampled), every other style draws it on a grid (Eulerian), at the
-display resolution (*Files → Resolution ›*, `set_resolution!`; 100 points per space axis by default): grid data of
-another resolution is resampled onto it. Data from outside (`studio_add_series!`, a CSV table) is drawn at its own
+display resolution (*Files → Resolution ›*, `set_resolution!`; 100 points per space axis by default). Unless you set
+it, the resolution of a space axis is a limit: grid data with at most that many points on the axis is drawn at its
+own points (a table of six uneven values keeps its six points, a 31 × 31 field shows its 31 × 31 cells; nothing is
+interpolated to more points), finer grid data is resampled onto even points, with a warning if its stored points were
+uneven (they move; set the resolution to their number to draw them as stored). A resolution you set (`set_resolution!`
+or a number on the *Resolution* page, which then says "data" instead of "data, at most") is used exactly, also above
+the stored points; ↺ makes it a limit again. Data from outside (`studio_add_series!`, a CSV table) is drawn at its own
 points as an External Series, with its own look and error bars if given.
 PDEStudioCore converts data of the other kind (particle data is interpolated onto a grid, grid data becomes
 particles), so every style shows every dataset:

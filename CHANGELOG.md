@@ -4,6 +4,18 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **Grid data at its own points.** The display resolution of a space axis (100 by default) is now a limit unless it
+  was set: grid data with at most that many points on the axis is drawn at its own points instead of being
+  interpolated onto 100 even points, so a table on an uneven axis keeps its points and bends, and a coarse field shows
+  its cells (heatmaps of such data change; 1D curves of coarse data change where the interpolation cut corners; the
+  run files are not touched). Finer grids are still resampled to even points; if their stored points are uneven, one
+  warning per load names the axes and the fix. A resolution set with `set_resolution!` or on the *Resolution* page
+  (which says "data, at most" for a limit) is used exactly, also above the stored points; ↺ makes it a limit again.
+  State files record the set resolutions in the new row `Config, Dimensions, resolution_set` (additive); a file
+  without it, i.e. every file written before, uses all its `Resolution_Base` rows exactly and draws as before.
+
 ## 0.9.6 - 2026-12-26
 
 ### Added
