@@ -14,7 +14,7 @@ const _FIGURE_SUFFIX = ".figure.toml"
 const _FIGURE_VERSIONS = (1,)
 const _FIGURE_KEYS = ("version", "unit", "width", "colgap", "rowgap", "margin", "dpi", "background",
                       "tag_fontsize", "tag_font", "tag_color", "min_scale")
-const _PANEL_KEYS = ("id", "csv", "row", "col", "rowspan", "colspan", "tag")
+const _PANEL_KEYS = ("id", "csv", "row", "col", "rowspan", "colspan", "tag", "save_path")
 const _GUIDE_KEYS = ("id", "kind", "members", "edge", "row", "col", "rowspan", "colspan", "collapse")
 const _GUIDE_KINDS = ("legend", "colorbar")
 const _GUIDE_EDGES = ("right", "left", "top", "bottom")
@@ -38,7 +38,11 @@ struct _FigurePanel
     rowspan::Int
     colspan::Int
     tag::String
+    store::String        # (the panel's own store, absolute, from its `save_path`; "": the render's `save_path`)
+    store_given::String  # (its `save_path` as written in the manifest, relative to the manifest's folder)
 end
+_FigurePanel(id, csv, given, row, col, rowspan, colspan, tag) =
+    _FigurePanel(id, csv, given, row, col, rowspan, colspan, tag, "", "")
 
 # A shared guide (`[[guide]]`): one legend or colourbar drawn for its member panels, at an edge of the page (spanning
 # the members' rows or columns) or in a cell of its own
@@ -233,7 +237,9 @@ function _read_figure(path::AbstractString)
             problem = _state_csv_problem(csv)
             isnothing(problem) || bad!("$name: $(repr(given)) ($csv): $problem")
         end
-        push!(panels, _FigurePanel(String(id), csv, String(given), row, col, rowspan, colspan, String(tag)))
+        store, store_given = _panel_store(bad!, name, dir, get(e, "save_path", nothing))
+        push!(panels, _FigurePanel(String(id), csv, String(given), row, col, rowspan, colspan, String(tag), store,
+                                   store_given))
     end
     ids = [p.id for p in panels]
     for id in unique(ids)
@@ -263,6 +269,27 @@ function _read_figure(path::AbstractString)
     isempty(errs) || throw(ArgumentError("invalid figure manifest $(basename(file)):\n  - " * _error_list(errs)))
     return _FigureSpec(file, bytes, version, unit, width, colgap, rowgap, margin, dpi, background, tag_fontsize,
                        Symbol(tf), tag_color, min_scale, panels, guides)
+end
+
+# A panel's own store (`[[panel]] save_path`, `nothing`: none), relative to the manifest's folder `dir` like its CSV
+# (so the tree can move with its stores): the absolute folder and the path as given, or ("", ""). A path that isn't a
+# store (no `data` folder with the run files) goes to `bad!`.
+function _panel_store(bad!, name, dir, given)
+    isnothing(given) && return "", ""
+    if !(given isa AbstractString) || isempty(strip(given))
+        bad!("$name: save_path = $(_short(repr(given), 80)) must be a non-empty text (the folder of a store, holding " *
+             "`data/` with the run files, relative to the manifest's folder)")
+    elseif isabspath(given)
+        bad!("$name: save_path = $(repr(given)) must be relative to the manifest's folder (so the tree can move with " *
+             "its stores), e.g. \"../runs\"")
+    else
+        store = normpath(joinpath(dir, given))
+        isdir(joinpath(store, "data")) && return dirname(joinpath(store, "data")), String(given)
+        bad!("$name: save_path = $(repr(given)) ($store) is no store: " *
+             (isdir(store) ? "it has no data folder with run files" : "no such folder") *
+             " (give the folder the studio's save path pointed to when the panel's runs were made)")
+    end
+    return "", ""
 end
 
 # A position in the page grid and its span (`key`, `spankey` of the table `e`), both whole numbers ≥ 1 that end at row
@@ -408,10 +435,11 @@ function Base.CoreLogging.handle_message(l::_WarnCollector, level, message, _mod
 end
 
 # What to do about a panel that failed, from its error message
-function _panel_repair_hint(msg::AbstractString, store::AbstractString)
+function _panel_repair_hint(msg::AbstractString, store::AbstractString, own::Bool = false)
     (occursin("not in the store", msg) || occursin("can't be shown", msg)) &&
         return "the runs are looked up in $(joinpath(store, "data")): pass the store that holds them " *
-               "(`render_figure(path; save_path = ...)`), or open the CSV in the studio and run it there first"
+               (own ? "(the panel's `save_path` in the manifest)" : "(`render_figure(path; save_path = ...)`, or " *
+                      "the panel's `save_path` in the manifest)") * ", or open the CSV in the studio and run it there first"
     occursin("plot style", msg) &&
         return "open the CSV in the studio, choose one of the supported plot styles and export it again"
     occursin("pending", msg) &&
@@ -430,7 +458,7 @@ end
 
 _panel_error(spec, p, msg, store) =
     ErrorException("figure $(basename(spec.path)): panel \"$(p.id)\" ($(p.csv)): $msg\n  repair: " *
-                   _panel_repair_hint(msg, store))
+                   _panel_repair_hint(msg, isempty(p.store) ? store : p.store, !isempty(p.store)))
 
 # The blueprint a panel CSV names (folder and digest of its code), or an empty table
 function _panel_blueprint(csv::AbstractString)
@@ -581,8 +609,9 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   afterwards; an open studio window is refused (close it with `reset_plotter!()`, or render in another Julia
   process). The active Makie backend is restored.
 - Read-only: computing and PDEStudioCore's conversion cache are off, the panels write nothing into the store
-  `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path);
-  the page's files go to `out` (keep it out of stores and source folders). A blueprint's Julia code runs as on *Load*:
+  `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path;
+  a panel with `save_path` in the manifest uses that store instead, relative to the manifest's folder, and the report
+  names each panel's `store`); the page's files go to `out` (keep it out of stores and source folders). A blueprint's Julia code runs as on *Load*:
   render only figures whose manifest, CSVs, blueprints, store and reports you trust.
 - A panel shows what its CSV chose, or fails: a field or other menu choice the data doesn't offer, a run that is
   missing or can't be read (also one of the stored runs it opened), a reference that can't be evaluated, a comparison
@@ -644,7 +673,8 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
     fmts = _figure_formats(formats)
     base = _figure_base(spec.path, out)
     store = abspath(save_path)
-    isdir(joinpath(store, "data")) ||
+    # (needed by the panels without a store of their own in the manifest)
+    any(p -> isempty(p.store), spec.panels) && !isdir(joinpath(store, "data")) &&
         throw(ArgumentError("save_path = $(repr(save_path)) is no store: it has no data folder with run files " *
                             "(pass the folder the studio's save path points to)"))
     manager.is_open &&
@@ -676,6 +706,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
         end
         foreach(t -> _fingerprint!(hasher, t.file), track.order)
         stats0 = _store_stats(track.data)
+        foreach(p -> isempty(p.store) || merge!(stats0, _store_stats(joinpath(p.store, "data"))), spec.panels)
     end
 
     backend = Makie.current_backend()
@@ -721,12 +752,12 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             axes, run_files, style, compare, raster = try
                 try
                     _restore_window_settings!(session)
-                    _use_store!(store)
+                    _use_store!(_store_of(p, store))
                     Base.CoreLogging.with_logger(collector) do
                         reset_manager!()
                         launch_plotter()
                         drawn_axes = _render_panel_csv!(fig, target, p.csv)
-                        (drawn_axes, _panel_run_files(store), string(manager.widgets[:plot_style].selection[]),
+                        (drawn_axes, _panel_run_files(_store_of(p, store)), string(manager.widgets[:plot_style].selection[]),
                          _panel_compare(), _panel_raster(drawn_axes))
                     end
                 finally
@@ -742,7 +773,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             any(g -> p.id in g.members, spec.guides) && (guide_info[p.id] = _panel_guides(target))
             entry = Dict{String, Any}("id" => p.id, "csv" => p.csv, "csv_in_manifest" => p.given,
                                       "row" => p.row, "col" => p.col, "rowspan" => p.rowspan, "colspan" => p.colspan,
-                                      "tag" => p.tag, "style" => style, "rasterize" => raster,
+                                      "tag" => p.tag, "style" => style, "rasterize" => raster, "store" => _store_of(p, store),
                                       "axes" => length(axes), "run_files" => run_files,
                                       "font_files" => _panel_font_files(), "warnings" => unique(collector.warnings))
             if !isnothing(compare)
@@ -750,6 +781,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             end
             # (a panel drawn with an equal aspect, `axis_general.aspect`: its height follows its limits)
             any(a -> a isa Axis && a.aspect[] isa DataAspect, axes) && (entry["aspect"] = "equal")
+            isempty(p.store) || (entry["save_path_in_manifest"] = p.store_given)
             isnothing(baseline) || _check_baseline_compare(spec, p, entry, baseline, store)
             push!(drawn, (axes, label, target))
             bp = _panel_blueprint(p.csv)
@@ -845,7 +877,9 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                                                                [r["operation"] for r in report_guides], fitted),
                                           "loaded" => _loaded_versions(),
                                           "project" => something(Base.active_project(), ""),
-                                          "report_version" => _REPORT_VERSION, "digests" => digests),
+                                          # (4 only with a panel's own store: its run files have base "manifest")
+                                          "report_version" => all(p -> isempty(p.store), spec.panels) ? 3 : 4,
+                                          "digests" => digests),
             "page" => page, "panel" => report_panels)
         isempty(report_guides) || (report["guide"] = report_guides)
         digests && (report["digests"] = _digest_report(track, hasher, store))
@@ -855,7 +889,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
 
         # everything succeeded: the destinations checked again (now with the run and font files read), then the files
         # moved into place, the report last; a failing move puts back what was there
-        used = [joinpath(store, "data", rf["name"]) for e in report_panels for rf in e["run_files"]]
+        used = [joinpath(e["store"], "data", rf["name"]) for e in report_panels for rf in e["run_files"]]
         _check_destinations(spec, targets, unique([inputs; used; [f for e in report_panels for f in e["font_files"]]]))
         _publish!(files, targets, stage, keep_stage)
         return targets
@@ -1091,6 +1125,9 @@ function _top_protrusion(target)
     top = bb.origin[2] + bb.widths[2]
     return max(0.0, maximum((b[4] for b in _text_boxes(_layout_blocks(target))); init = top) - top)
 end
+
+# The store a panel's runs are looked up in: its own (`[[panel]] save_path`) or the render's
+_store_of(p::_FigurePanel, store::AbstractString) = isempty(p.store) ? store : p.store
 
 # Points the save path at `store` without creating folders in it (PDEStudioCore's `set_save_path!` creates `data/`
 # and `figures/`; the renderer writes nothing into a store)

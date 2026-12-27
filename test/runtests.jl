@@ -10430,6 +10430,134 @@ ingroup("figures-2") && @testset "Collapsed shared guides and text at the page e
     fresh_studio!()
 end
 
+ingroup("figures-2") && @testset "Figure panels with a store of their own: [[panel]] save_path (headless)" begin
+    # Decision 12 of the 0.9.6 handover triage: a panel may name its own store in the manifest (`save_path`, relative to
+    # the manifest's folder like `csv`), overriding render_figure's save_path for that panel. The report records each
+    # panel's store; digests and verification cover the run files of such a store (relative to the manifest's folder,
+    # so a moved tree verifies). Expected run files come from the fixtures (the files the studio's simulations wrote).
+    P = PDEStudio
+    fresh_studio!()
+    root = mktempdir()
+    store1 = joinpath(root, "store1"); store2 = joinpath(root, "store2"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_figure_path!(mktempdir())
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+    function manifest(file, panels)
+        body = "[figure]\nversion = 1\nunit = \"pt\"\nwidth = 534\n"
+        for (id, csv, r, c, sp) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n" * (isnothing(sp) ? "" : "save_path = $(repr(sp))\n")
+        end
+        write(file, body)
+        return file
+    end
+    by_id(rep, id) = only(filter(p -> p["id"] == id, rep["panel"]))
+
+    # --- fixtures: lines whose runs are in store1, a heatmap whose runs are in store2 ---
+    set_save_path!(store1)
+    launch_plotter(test_heat_1d(); style = :lines); studio_press!(:run)
+    runs1 = Set(readdir(joinpath(store1, "data")))
+    studio_export(joinpath(paper, "lines"); formats = [:png])
+    reset_plotter!(); reset_manager!()
+    set_save_path!(store2)
+    launch_plotter(test_heat_2d(); style = :heatmap)
+    runs2 = Set(readdir(joinpath(store2, "data")))
+    studio_export(joinpath(paper, "heat"); formats = [:png])
+    reset_plotter!(); reset_manager!(); set_compute!(true)
+    @test length(runs1) == 12 && !isempty(runs2) && isempty(intersect(runs1, runs2))
+
+    # 1. Without the key (a manifest as written before): the heatmap's runs aren't in render_figure's store; the
+    #    error's repair names both ways. A figure of store1 only is rendered as before (report version 3, no key).
+    old = manifest(joinpath(paper, "old.figure.toml"), [("a", "lines.csv", 1, 1, nothing), ("b", "lines.csv", 1, 2, nothing)])
+    rep0 = report(render_figure(old; save_path = store1, formats = [:png], digests = true))
+    @test rep0["render"]["report_version"] == 3 && all(p -> p["store"] == store1, rep0["panel"])
+    @test all(p -> !haskey(p, "save_path_in_manifest"), rep0["panel"])
+    @test all(e -> e["base"] == "store", filter(e -> e["role"] == "run", rep0["digests"]["file"]))
+    @test verify_figure(old; save_path = store1).ok
+    mixed_old = manifest(joinpath(paper, "mixed_old.figure.toml"), [("a", "lines.csv", 1, 1, nothing), ("b", "heat.csv", 1, 2, nothing)])
+    err = errtext(() -> render_figure(mixed_old; save_path = store1, formats = [:png]))
+    @test occursin("panel \"b\"", err) && occursin("the panel's `save_path` in the manifest", err)
+
+    # 2. With the key: b's runs from store2, a's from render_figure's store1; the report names the stores, the digests
+    #    the run files of b relative to the manifest's folder
+    fig = manifest(joinpath(paper, "fig.figure.toml"), [("a", "lines.csv", 1, 1, nothing), ("b", "heat.csv", 1, 2, "../store2/")])
+    files = render_figure(fig; save_path = store1, formats = [:png], digests = true)
+    @test isfile(joinpath(paper, "fig.png"))
+    rep = report(files)
+    @test rep["render"]["report_version"] == 4 && rep["render"]["store"] == store1
+    a, b = by_id(rep, "a"), by_id(rep, "b")
+    @test a["store"] == store1 && !haskey(a, "save_path_in_manifest")
+    @test b["store"] == store2 && b["save_path_in_manifest"] == "../store2/"
+    @test Set(f["name"] for f in a["run_files"]) == runs1 && Set(f["name"] for f in b["run_files"]) == runs2
+    runs = filter(e -> e["role"] == "run", rep["digests"]["file"])
+    @test Set(e["path"] for e in runs if e["base"] == "store") == runs1
+    @test Set(e["path"] for e in runs if e["base"] == "manifest") == Set(joinpath("..", "store2", "data", n) for n in runs2)
+    @test all(e -> e["sha256"] == bytes2hex(open(P.SHA.sha256, normpath(joinpath(e["base"] == "store" ? joinpath(store1, "data") : paper, e["path"])))), runs)
+    @test verify_figure(fig; save_path = store1).ok
+    @test render_figure(fig; save_path = store1, formats = [:png], verify = true) == files
+
+    # 3. Drift in a panel's own store: verify names the file by its path from the manifest; render with verify refuses
+    one = first(sort!(collect(runs2)))
+    f2 = joinpath(store2, "data", one)
+    bytes = read(f2)
+    write(f2, [bytes; 0x20])
+    v = verify_figure(fig; save_path = store1)
+    @test !v.ok && only(v.drift).role == "run" && only(v.drift).path == joinpath("..", "store2", "data", one) &&
+          only(v.drift).file == f2
+    @test occursin("nothing was drawn or written", errtext(() -> render_figure(fig; save_path = store1, formats = [:png], verify = true)))
+    write(f2, bytes)
+    @test verify_figure(fig; save_path = store1).ok
+
+    # 4. Moved tree (manifest, CSVs and store2 together): verified by content, with a note; a panel store left behind is
+    #    missing. The render's store given at verification time as always.
+    moved = joinpath(mktempdir(), "moved"); cp(root, moved)
+    mfig = joinpath(moved, "paper", "fig.figure.toml")
+    v = verify_figure(mfig; save_path = joinpath(moved, "store1"))
+    @test v.ok && any(occursin("now it is in", n) for n in v.notes)
+    rm(joinpath(moved, "store2"); recursive = true)
+    v = verify_figure(mfig; save_path = joinpath(moved, "store1"))
+    @test !v.ok && length(v.drift) == length(runs2) && all(d -> d.observed == "missing", v.drift)
+    # (and rendering it now fails when the manifest is read: the panel's store is gone)
+    @test occursin("no such folder", errtext(() -> render_figure(mfig; save_path = joinpath(moved, "store1"), formats = [:png])))
+
+    # 5. Every panel with its own store: render_figure's save_path needn't be a store; a panel store that is also the
+    #    render's store gives each panel its own digest entries (one per base), and verifies
+    nostore = mktempdir()
+    own = manifest(joinpath(paper, "own.figure.toml"), [("a", "lines.csv", 1, 1, "../store1"), ("b", "heat.csv", 1, 2, "../store2")])
+    repo = report(render_figure(own; save_path = nostore, formats = [:png], digests = true))
+    @test by_id(repo, "a")["store"] == store1 && by_id(repo, "b")["store"] == store2
+    @test all(e -> e["base"] == "manifest", filter(e -> e["role"] == "run", repo["digests"]["file"]))
+    @test verify_figure(own; save_path = nostore).ok
+    @test occursin("is no store", errtext(() -> render_figure(fig; save_path = nostore, formats = [:png])))
+    both = manifest(joinpath(paper, "both.figure.toml"), [("a", "lines.csv", 1, 1, "../store1"), ("c", "lines.csv", 1, 2, nothing)])
+    repb = report(render_figure(both; save_path = store1, formats = [:png], digests = true))
+    rb = filter(e -> e["role"] == "run", repb["digests"]["file"])
+    @test length(rb) == 2 * length(runs1) && Set(e["panels"] for e in rb) == Set([["a"], ["c"]])
+    @test verify_figure(both; save_path = store1).ok
+
+    # 6. The key is checked when the manifest is read (all problems in one error, nothing drawn)
+    mkpath(joinpath(root, "nodata"))                             # (a folder, but no store)
+    bad = manifest(joinpath(paper, "bad.figure.toml"),
+                   [("a", "lines.csv", 1, 1, store2), ("b", "heat.csv", 1, 2, "../missing"), ("c", "lines.csv", 2, 1, "../nodata"),
+                    ("d", "lines.csv", 2, 2, "")])
+    err = errtext(() -> render_figure(bad; save_path = store1, formats = [:png]))
+    @test occursin("invalid figure manifest", err)
+    @test occursin("panel \"a\": save_path = $(repr(store2)) must be relative", err)
+    @test occursin("panel \"b\": save_path = \"../missing\"", err) && occursin("no such folder", err)
+    @test occursin("panel \"c\": save_path = \"../nodata\"", err) && occursin("it has no data folder", err)
+    @test occursin("panel \"d\": save_path = \"\" must be a non-empty text", err)
+    write(bad, replace(read(old, String), "row = 1\ncol = 1\n" => "row = 1\ncol = 1\nsave_path = 3\n"; count = 1))
+    @test occursin("save_path = 3 must be a non-empty text", errtext(() -> render_figure(bad; save_path = store1, formats = [:png])))
+    @test !isfile(joinpath(paper, "bad.png"))
+
+    # 7. Reports: a run file with base "manifest" only from version 4 on, and a panel's own store only there
+    rtext = read(joinpath(paper, "fig.render.toml"), String)
+    r3 = joinpath(mktempdir(), "r3.render.toml"); write(r3, replace(rtext, "report_version = 4" => "report_version = 3"))
+    @test_throws "has base = \"store\", not \"manifest\"" verify_figure(fig; report = r3, save_path = store1)
+    rabs = joinpath(mktempdir(), "rabs.render.toml"); write(rabs, replace(rtext, "save_path_in_manifest = \"../store2/\"" => "save_path_in_manifest = \"/x\""))
+    @test_throws "save_path_in_manifest = \"/x\"" verify_figure(fig; report = rabs, save_path = store1)
+    fresh_studio!()
+end
+
 ingroup("agent") && @testset "Binding another configuration after a loaded blueprint export (headless)" begin
     fresh_studio!()
     # an export of a configuration with its own sources: loading it binds its blueprint
