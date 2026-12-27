@@ -5810,6 +5810,96 @@ ingroup("rendering") && @testset "Run file lists of any type, External Series wi
     reset_plotter!()
 end
 
+ingroup("rendering") && @testset "External Series in the order added: series_order, old files alphabetical (B5, headless)" begin
+    # B5: the series were drawn alphabetically (`data` is a Dict); they follow the order added now, kept in the look key
+    # `series_order`. Files written before it have no `series_order` and draw alphabetically, as then.
+    fresh_studio!()
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    launch_plotter(test_advection_1d(); style = :lines_1d)
+    studio_set!(:x_axis => :x, :u_axis => :Solution)
+    ui() = manager.ui[:series]
+    shown() = first.(PDEStudio._shown_series())
+    legend() = filter(in(Set(keys(ui()[:data]))), PDEStudio._collect_legend_elements(manager.ui[:plot_style])[2])
+    series_colors() = [p.color[] for p in first(PDEStudio._plot_axes()).scene.plots
+                       if haskey(p, :label) && p.label[] == "External Series" && p isa Makie.ScatterLines]
+    xs = [0.1, 0.5, 0.9]
+    add!(name, y) = studio_add_series!(name, xs, y; style = :markers_lines)
+
+    # 1. legend, colours and markers in the order added; the same label again keeps its place
+    add!("zeta", [0.2, 0.4, 0.6]); add!("alpha", [0.6, 0.4, 0.2]); add!("mid", [0.0, 0.1, 0.0])
+    @test ui()[:series_order] == ["zeta", "alpha", "mid"]
+    @test shown() == ["zeta", "alpha", "mid"] && legend() == ["zeta", "alpha", "mid"]
+    k0 = length(manager.methods[])
+    colors = manager.ui[:plot_style][:colors]
+    @test series_colors() == [Makie.to_color(colors[mod1(k0 + j, end)]) for j in 1:3]
+    add!("alpha", [0.5, 0.4, 0.3])
+    @test shown() == ["zeta", "alpha", "mid"] && ui()[:data]["alpha"][1] == (0.1, 0.5)
+
+    # 2. the option: typed lists reorder; unlisted labels follow alphabetically, unknown ones are ignored
+    studio_option!(:series, :series_order, ["mid", "zeta"])
+    @test shown() == ["mid", "zeta", "alpha"] && legend() == ["mid", "zeta", "alpha"]
+    studio_option!(:series, :series_order, Any[:alpha, "gone", "alpha"])
+    @test shown() == ["alpha", "mid", "zeta"]
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_order, "zeta"))
+    @test !isnothing(PDEStudio._invalid_ui_reason(:series_order, [1, 2]))
+    @test isnothing(PDEStudio._invalid_ui_reason(:series_order, String[]))
+    @test_throws ArgumentError studio_option!(:series, :series_order, Dict("a" => 1))
+    # a series added after a reorder goes to the end, the shown order kept as a list of all labels
+    add!("beta", [0.3, 0.3, 0.3])
+    @test ui()[:series_order] == ["alpha", "mid", "zeta", "beta"] && shown()[end] == "beta"
+    # the window: the row on UI → External Series, typed into
+    show_tab!(:ui); show_editor_page!(:ui, :series)
+    i = findfirst(==(:series_order), manager.editor_row_keys)
+    @test !isnothing(i)
+    manager.widgets[Symbol("editor_row_", i, "_text")].stored_string[] = "[\"beta\", \"zeta\"]"; yield()
+    @test shown() == ["beta", "zeta", "alpha", "mid"]
+    @test_logs (:warn, r"not a valid order of series") match_mode = :any (manager.widgets[Symbol("editor_row_", i, "_text")].stored_string[] = "42"; yield())
+    @test shown() == ["beta", "zeta", "alpha", "mid"]
+    # clearing empties the order; the next session starts anew
+    studio_clear_series!()
+    @test isempty(ui()[:series_order])
+    add!("zeta", [0.2, 0.4, 0.6]); add!("alpha", [0.6, 0.4, 0.2]); add!("mid", [0.0, 0.1, 0.0])
+    @test shown() == ["zeta", "alpha", "mid"]
+
+    # 3. round trip through CSV and TOML: the order, legend and picture come back
+    dir = mktempdir()
+    shot(name) = Makie.FileIO.load(only(filter(endswith(".png"), quiet(() -> studio_export(joinpath(dir, name); formats = [:png])))))
+    img = shot("new")
+    for fmt in (:csv, :toml)
+        @test PDEStudio.save_params_to_csv("rt", dir, Dict("Save Type" => "Test"); format = fmt)
+        set_plot_preset!()
+        @test isempty(ui()[:data]) && isempty(ui()[:series_order])
+        PDEStudio.load_and_apply_csv!(joinpath(dir, "rt.$fmt"))
+        studio_press!(:run)
+        @test ui()[:series_order] == ["zeta", "alpha", "mid"] && legend() == ["zeta", "alpha", "mid"]
+        @test shot("rt_$fmt") == img
+    end
+    @test any(==("series_order = [\"zeta\", \"alpha\", \"mid\"]"), readlines(joinpath(dir, "rt.toml")))
+
+    # 4. a file written before the key (the rows of 0.9.6: no series_order) draws alphabetically, also into a studio
+    #    that holds another order of the same labels; a series added then goes after them
+    PDEStudio.save_params_to_csv("cur", dir, Dict("Save Type" => "Test"); format = :csv)
+    PDEStudio.save_params_to_csv("cur", dir, Dict("Save Type" => "Test"); format = :toml)
+    write(joinpath(dir, "old.csv"), join(filter(l -> !startswith(l, "UI,series,series_order,"), readlines(joinpath(dir, "cur.csv"))), "\n") * "\n")
+    write(joinpath(dir, "old.toml"), join(filter(l -> !startswith(l, "series_order ="), readlines(joinpath(dir, "cur.toml"))), "\n") * "\n")
+    for fmt in (:csv, :toml)
+        @test !occursin("series_order", read(joinpath(dir, "old.$fmt"), String))
+        studio_option!(:series, :series_order, ["mid", "zeta", "alpha"])   # (the studio's order before the load)
+        PDEStudio.load_and_apply_csv!(joinpath(dir, "old.$fmt"))
+        studio_press!(:run)
+        @test isempty(ui()[:series_order]) && shown() == ["alpha", "mid", "zeta"] && legend() == ["alpha", "mid", "zeta"]
+        @test series_colors() == [Makie.to_color(colors[mod1(k0 + j, end)]) for j in 1:3]
+    end
+    add!("beta", [0.3, 0.3, 0.3])
+    @test shown() == ["alpha", "mid", "zeta", "beta"]
+    # 5. changed axes replace the series and their order
+    studio_set!(:u_axis => :Solution, :x_axis => :t)
+    quiet(() -> add!("t1", [1.0, 2.0, 3.0]))
+    @test ui()[:series_order] == ["t1"]
+    studio_clear_series!()
+    reset_plotter!()
+end
+
 ingroup("rendering") && @testset "Display transforms of 1D curves, hint for missing statistics (R3, headless)" begin
     fresh_studio!()
     # A solution whose mass drifts by a known amount: M(t) = M(0)(1 + a t²); `:conserved` keeps it exactly
@@ -7093,6 +7183,91 @@ ingroup("rendering") && @testset "Names that are math as a whole, font search pl
     dirs = PDEStudio.Makie.FreeTypeAbstraction.valid_fontpaths
     @test isempty(dirs) || occursin(first(dirs), err.msg)
     @test manager.ui[:axis_general][:font] == "default"
+    reset_plotter!()
+end
+
+ingroup("rendering") && @testset "Composed texts with math names: mixed text and math, literal on any doubt (B8, headless)" begin
+    # B8, decision 8: a text the studio composes from names ("$t$ = 0.25", "|$\rho$|", a legend entry "$\rho$ (paper)")
+    # is drawn as mixed text and math when every part in dollar signs is a name that is math as a whole and nothing
+    # else could break; otherwise it stays the literal text. The labels options keep the whole-text rule.
+    fresh_studio!()
+    M = PDEStudio.Makie
+    LaTeXString = M.LaTeXStrings.LaTeXString
+    C = PDEStudio._composed_math_label
+    ismath(x) = x isa LaTeXString
+    set_label!(:Solution, raw"$\rho$")
+    set_label!(:t, raw"$t$")
+    set_label!(:x, "position")
+    set_value_label!(:N, 20 => raw"$N_{20}$")
+
+    # 1. the rule, on weird strings
+    @test PDEStudio._math_names() == Set([raw"$\rho$", raw"$t$", raw"$N_{20}$"])
+    @test ismath(C(raw"$t$ = 0.25")) && C(raw"$t$ = 0.25") == raw"$t$ = 0.25"     # (the text is kept as it is)
+    @test ismath(C(raw"|$\rho$|")) && ismath(C(raw"Δ$\rho$ / $\rho$")) && ismath(C(raw"Euler, $N_{20}$"))
+    @test ismath(C(raw"Lösung $\rho$ für α ≥ 1 😀"))                             # (unicode in the text parts)
+    @test ismath(C(raw"50% of $\rho$ & more #2"))                                 # (% & # are text in the engine)
+    @test C(raw"$ $") isa Union{String, LaTeXString}                              # (whole: the engine decides)
+    for s in ("", "plain", raw"$", raw"$$", raw"$\rho$ and $", raw"cost in $ for $\rho$",   # unbalanced
+              raw"\$\rho$ x $t$", raw"price \$5 for $\rho$",                     # an escaped dollar
+              raw"$\rho$ (mood_u2)", raw"$\rho$ x^2", raw"$\rho$ {a}", raw"$\rho$ ~ 1", raw"$\rho$ \alpha",   # TeX in text
+              raw"$\alpha$ (Euler)", raw"$\rho\,$ (Euler)", raw"$5 to $10",       # a part that is no known name
+              "\$\\rho\$ =\n0.5",                                                 # a title broken into lines
+              raw"$$\rho$$ x")
+        r = C(s)
+        @test !ismath(r) && r == s
+    end
+    @test C(nothing) === nothing && C(:sym) === :sym && C(LaTeXString(raw"$\rho$")) == raw"$\rho$"
+    long = join(fill(raw"$\rho$ = 1, ", 2000))                                     # very long: no error, either way
+    @test C(long) == long && C(long * "x_") == long * "x_" && !ismath(C(long * "x_"))
+    @test ismath(C(long))
+    # a name the math engine can't lay out stays text, as a whole and inside a composed text
+    set_label!(:Solution, raw"$\frac{1$")
+    @test !ismath(PDEStudio._math_label(raw"$\frac{1$")) && !ismath(C(raw"|$\frac{1$|"))
+    @test !ismath(PDEStudio._math_label(raw"$x^{$"))
+    set_label!(:Solution, raw"$\rho$")
+    # the labels options keep the whole-text rule: a typed "$5 to $10" or "|$\rho$|" is text
+    @test !ismath(PDEStudio._math_label(raw"|$\rho$|")) && !ismath(PDEStudio._math_label(raw"$5 to $10"))
+
+    # 2. in the plot: title "name = value", the transformed y label, the legend entry of a series named with a name
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    studio_set!(:x_axis => :x, :u_axis => :Solution)
+    ax() = first(PDEStudio._plot_axes())
+    legend() = only(c.content for c in PDEStudio._plot_layout().content if c.content isa M.Legend)
+    entries() = Dict(string(M.to_value(e.label)) => M.to_value(e.label) for (_, es) in legend().entrygroups[] for e in es)
+    @test ismath(ax().title[]) && occursin(raw"$t$ = ", string(ax().title[]))
+    @test only(studio_state().plots).title == string(ax().title[])                 # (the state reports the text)
+    @test ismath(ax().ylabel[]) && ax().ylabel[] == raw"$\rho$" && ax().xlabel[] == "position"
+    studio_option!(:y_axis_1d, :transform, :abs)
+    @test ismath(ax().ylabel[]) && ax().ylabel[] == raw"|$\rho$|"
+    studio_option!(:y_axis_1d, :transform, :none)
+    studio_add_series!(raw"$\rho$ (paper)", [0.0, 0.5, 1.0], [0.1, 0.2, 0.1])
+    studio_add_series!("ref_a (table)", [0.0, 0.5, 1.0], [0.2, 0.3, 0.2])
+    e = entries()
+    @test ismath(e[raw"$\rho$ (paper)"]) && !ismath(e["ref_a (table)"])
+    # options win and keep their rule; "default" composes again
+    studio_option!(:labels, :title, raw"$t$ = custom")
+    @test !ismath(ax().title[]) && ax().title[] == raw"$t$ = custom"
+    studio_option!(:labels, :title, "default")
+    @test ismath(ax().title[])
+    # a name that is no longer math: the same texts are literal again (the cache follows the names)
+    set_label!(:t, "time")
+    studio_press!(:update_plot)
+    @test !ismath(ax().title[]) && occursin("time = ", string(ax().title[]))
+    set_label!(:t, raw"$t$")
+    studio_press!(:update_plot)
+    @test ismath(ax().title[])
+    # the export draws them (CairoMakie lays the mixed texts out)
+    dir = mktempdir()
+    png = only(filter(endswith(".png"), Base.CoreLogging.with_logger(() -> studio_export(joinpath(dir, "composed"); formats = [:png, :pdf]),
+                                                                    Base.CoreLogging.NullLogger())))
+    @test isfile(png) && isfile(joinpath(dir, "composed.pdf"))
+
+    # 3. heatmap: the default colourbar label composed from the name
+    studio_clear_series!()
+    launch_plotter(test_heat_2d(); style = :heatmap_flat)
+    studio_set!(:x_axis => :x, :y_axis => :y)
+    cb = only(c.content for c in PDEStudio._plot_layout().content if c.content isa M.Colorbar)
+    @test ismath(cb.label[]) && cb.label[] == raw"$\rho$"
     reset_plotter!()
 end
 

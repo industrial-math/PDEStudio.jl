@@ -23,6 +23,27 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   are stored in state files and looks (additive keys; TOML writes `tick_labels` as `[value, text]` pairs, `[]` when
   empty, and adds a `[types]` entry for dictionaries with integer keys);
   an export written before them draws automatic ticks.
+### Changed
+
+- **Composed texts with math names are drawn as mixed text and math** (maintainer decision 8). Titles
+  (`$t$ = 0.25`), default axis and colourbar labels (`|$\rho$|` of a transform) and legend entries (`$\rho$ (paper)`)
+  that the studio composes of names that are math as a whole (`set_label!`, `set_value_label!`, External Series
+  labels) were drawn with their dollar signs. They are drawn as a `LaTeXString` now, only when that is safe: every
+  part in dollar signs is such a name, the text around them has no `\ { } _ ^ ~` (TeX would read them as commands,
+  e.g. `mood_u2`), no escaped `\$` and no line break, and the math engine lays the text out; otherwise the text is
+  drawn as before. The text parts are set in the math font. The `labels` options keep the whole-text rule.
+
+### Fixed
+
+- **A whole-math label the math engine can't lay out no longer fails the plot.** A name given with `set_label!` or an
+  External Series label such as `$\frac{1$` is drawn as text instead.
+- **External Series in the order added.** Legend entries, colours and markers of the External Series followed the
+  alphabetical order of their labels, since the series were kept in a dictionary. They follow the order added now
+  (`studio_add_series!`, Load, a drop; the same label again keeps its place), kept in the new look key
+  `series_order` of the UI scope `series` (a list of labels, editable on the page *UI → External Series*, written to
+  state CSV and TOML files). Series it doesn't list follow alphabetically: a look or state file written before it has
+  no `series_order` and draws its series alphabetically, as before. Sessions that add series in another order than
+  the alphabetical one get other colours and legend orders than before.
 
 ## 0.9.7 - 2026-12-27
 

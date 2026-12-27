@@ -67,8 +67,10 @@ Registers a custom display name for a backend Symbol: a method (`set_label!(:rk4
 (`set_label!(:Grid_Ns__1, "N")` instead of the automatic "Grid Ns[1]"), a statistic or a dimension. It is used in
 menus, axis labels, titles, legends and slider labels. Labels only change what is displayed; files always store the
 backend names. A label that is math as a whole (`set_label!(:x, raw"\$\\xi\$")`) is drawn as math in the default
-axis and colourbar labels and in the legend, as the `labels` options are; texts composed of it and more (titles
-`name = value`, "`\$\\rho\$` (Euler)") stay text.
+axis and colourbar labels and in the legend, as the `labels` options are. Texts the studio composes of such names
+and more (titles `name = value`, a transformed label "|`\$\\rho\$`|", legend entries) are drawn as mixed text and math
+when that is safe (each part in dollar signs is such a name, no TeX characters `\\ { } _ ^ ~` in the text around
+them), else as text; the text parts are then set in the math font.
 """
 function set_label!(sym::Symbol, label::AbstractString)
     return manager.labels[sym] = String(label)
@@ -314,7 +316,9 @@ function create_master_ui_dict()
     # colour (label => a colour, or the name of a method, whose colour it takes), `series_styles` its own look (label =>
     # Dict(:style => :lines | :markers | :markers_lines, :marker, :marker_size, :line_style, :line_width), each optional:
     # the scope's options below otherwise), `series_errors` its error bars (label => [(down, up), …], one per point,
-    # the lengths below and above the value). `csv_x`, `csv_y`, `csv_errors` (one column, or two: "low, high") and
+    # the lengths below and above the value), `series_order` the order of legend entries, colours and markers (the
+    # labels as added; labels it doesn't list follow alphabetically, so a look written before the key draws as then).
+    # `csv_x`, `csv_y`, `csv_errors` (one column, or two: "low, high") and
     # `csv_group` name the columns of a CSV with a header that Load / a drop reads (empty: the first two numbers).
     master[:series] = Dict{Symbol, Any}(
         :visible     => true,
@@ -322,6 +326,7 @@ function create_master_ui_dict()
         :series_colors => Dict{String, Any}(),
         :series_styles => Dict{String, Any}(),
         :series_errors => Dict{String, Any}(),
+        :series_order => String[],
         :csv_x       => "",
         :csv_y       => "",
         :csv_errors  => "",

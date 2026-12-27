@@ -1471,6 +1471,8 @@ function _invalid_ui_reason(key::Symbol, val)
                ":line_style => :solid, :line_width => 1.5)), each entry optional (:style: :lines, :markers or :markers_lines)"
     key === :series_errors && !_valid_series_errors(val) &&
         return "error bars of series: Dict(\"label\" => [(down, up), …]), one pair of numbers ≥ 0 per point"
+    key === :series_order && !_valid_series_order(val) &&
+        return "order of series: a list of labels, e.g. [\"paper\", \"fit\"] (series it doesn't list follow alphabetically)"
     key in (:csv_x, :csv_y, :csv_group) && !(val isa AbstractString) && return "column name (text; empty: the first numbers)"
     key === :csv_errors && !(val isa AbstractString && length(_csv_column_names(val)) <= 2) &&
         return "error column(s): one column name, or two (\"low, high\"); empty: none"
@@ -1553,6 +1555,9 @@ _valid_series_data(val) = val isa AbstractDict && all(kv -> (first(kv) isa Union
 _valid_series_points(pts) = pts isa Union{AbstractVector, Tuple} && !isempty(pts) &&
                             all(p -> p isa Union{Tuple, AbstractVector} && length(p) == 2 &&
                                      all(v -> v isa Real && isfinite(v), p), pts)
+
+# `series_order` of the External Series: labels (the order added; labels of `data` it doesn't list follow alphabetically)
+_valid_series_order(val) = val isa Union{AbstractVector, Tuple} && all(v -> v isa Union{AbstractString, Symbol}, val)
 
 # `series_styles` of the External Series: labels => Dict of the optional entries below (Symbol keys)
 const _SERIES_STYLE_KEYS = (:style, :marker, :marker_size, :line_style, :line_width)

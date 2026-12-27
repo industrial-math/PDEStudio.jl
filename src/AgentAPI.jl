@@ -1708,6 +1708,9 @@ have its own:
   `:none`), `marker_size`, `line_style` (`:solid`, `:dot`, …) and `line_width` (`0`: markers only). Kept in
   `series_styles` (`label => Dict(:style => :markers, :marker => :rect, …)`), only the entries given.
 The same label added again without them keeps its colour and look (given ones replace those entries).
+Legend entries, colours and markers follow the order the series were added (the same label again keeps its place),
+kept in `series_order` (a list of labels; series it doesn't list, e.g. of a look written before it, follow
+alphabetically).
 
 **Error bars.** `errors`: a vector (symmetric: `y ± e`) or a tuple of two vectors `(down, up)` (`y - down` to
 `y + up`), one number ≥ 0 per point; drawn as vertical bars in the series' colour and counted for the limits. Kept in
@@ -1721,7 +1724,7 @@ a semicolon, a tab or spaces (a decimal comma with a semicolon or tab); quotes a
 non-numeric value are left out. The points are copied: the look carries them, the file isn't needed again.
 
 All of it is the UI scope `series` (`data`: `Dict("label" => [(x, u), …])`, `series_colors`, `series_styles`,
-`series_errors`), editable on the page *UI → External Series* and saved by presets and exports: an exported state
+`series_errors`, `series_order`), editable on the page *UI → External Series* and saved by presets and exports: an exported state
 CSV dropped into the studio draws the series again. In the window, **Load** or a drop of a CSV file that isn't a
 studio CSV adds it the same way, named after the file: the columns named by the options `csv_x`, `csv_y`,
 `csv_errors` (`"e"` or `"low, high"`) and `csv_group` of that page, the first two numbers of each line where they
@@ -1756,6 +1759,8 @@ function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y:
     for key in (:series_colors, :series_styles, :series_errors)   # (a look saved before the option)
         haskey(ui, key) || (ui[key] = Dict{String, Any}())
     end
+    # (the order drawn so far, kept as a list: series of a look saved before `series_order` keep their alphabetical place)
+    ui[:series_order] = _series_label_order(ui)
     x_sel = haskey(manager.widgets, :x_axis) ? something(_menu_value(:x_axis), :none) : :none
     shown = _series_vertical()   # (the dependent field of a 1D plot, the y variable of a 2D one; `nothing` in 3D)
     if haskey(manager.widgets, :plot_style)
@@ -1773,9 +1778,11 @@ function studio_add_series!(label::AbstractString, x::AbstractVector{<:Real}, y:
               "they are replaced."
         empty!(ui[:data])
         empty!(ui[:series_errors])
+        empty!(ui[:series_order])
     end
     ui[:x_axis], ui[:y_axis] = x_sel, vertical
     name = String(strip(label))
+    name in ui[:series_order] || push!(ui[:series_order], name)   # (the same label again keeps its place)
     ui[:data][name] = [(Float64(xi), Float64(yi)) for (xi, yi) in zip(x, y)]
     isnothing(color) || (ui[:series_colors][name] = color)
     if !isempty(look)
@@ -1821,6 +1828,7 @@ function studio_clear_series!()
         for key in (:series_colors, :series_styles, :series_errors)
             haskey(ui, key) && empty!(ui[key])
         end
+        ui[:series_order] = String[]
     end
     _redraw_series!()
     return nothing

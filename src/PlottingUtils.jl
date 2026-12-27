@@ -294,10 +294,11 @@ function _set_title!(ax, default_title)
     elseif ax isa Axis3
         # (the space above a 3D axis doesn't grow with the title: one line, shortened to the plot width)
         width, font, size = _title_metrics(ax)
-        ax.title[] = default_title isa AbstractString ? _fit_label(default_title, ax) :
-                     _shorten_middle(text, s -> _text_width(s, font, size) <= width)
+        ax.title[] = _composed_math_label(default_title isa AbstractString ? _fit_label(default_title, ax) :
+                                          _shorten_middle(text, s -> _text_width(s, font, size) <= width))
     else
-        ax.title[] = default_title isa AbstractString ? _fit_label(default_title, ax) : _fit_title(default_title, ax)
+        ax.title[] = _composed_math_label(default_title isa AbstractString ? _fit_label(default_title, ax) :
+                                          _fit_title(default_title, ax))
     end
     return nothing
 end
@@ -1404,14 +1405,16 @@ function create_or_update_legend!(plot_layout::GridLayout, plotted_objects::Vect
         name = frontend_key(line_target === :time ? :t : line_target)
         # (compared methods are the subplots' titles: the legend names the values only)
         title_str = length(manager.methods[]) > 1 && manager.compare_state[1] !== :methods ? "Methods, $name" : name
+        title_str = _composed_math_label(title_str)   # (composed from a name: math where it is safe)
     end
     final_title = isempty(strip(title_str)) ? nothing : _math_label(title_str)
     font_size = ui_style[:font_size] 
     regular, bold = _plot_fonts()
     
     is_detached, halign, valign = _parse_legend_position()
-    # (an entry that is math as a whole, a method or series named `raw"$\theta=1$"`, is math; composed texts stay text)
-    entry_labels = Any[_math_label(l) for l in labels]
+    # (an entry that is math as a whole, a method or series named `raw"$\theta=1$"`, is math; an entry composed of
+    # names, "Euler, $\theta$ = 1", is mixed text and math where that is safe)
+    entry_labels = Any[_composed_math_label(l) for l in labels]
 
     if halign==:none && valign==:none; return; end
     leg_pos = layout_dict[:Legend]
@@ -1468,7 +1471,7 @@ function create_or_update_colorbar!(plot_layout::GridLayout, plot_object, color_
     
     ui_lbl = manager.ui[:labels]
     ui_gen = manager.ui[:axis_general]
-    final_label = _math_label(ui_lbl[:colorbar_label] == "default" ? default_label : ui_lbl[:colorbar_label])
+    final_label = ui_lbl[:colorbar_label] == "default" ? _composed_math_label(default_label) : _math_label(ui_lbl[:colorbar_label])
     regular, _ = _plot_fonts()
     
     try
@@ -1779,16 +1782,16 @@ function _outer_labels(ax::Axis)
     return !any(p -> p[2] == c && p[1] > r, plots), manager.compare_state[1] === :fields || !any(p -> p[1] == r && p[2] < c, plots)
 end
 
-function set_axis_styles!(ax::Axis, def_x::String, def_y::String, def_title::String)
+function set_axis_styles!(ax::Axis, def_x::AbstractString, def_y::AbstractString, def_title::AbstractString)
     
     gen = manager.ui[:axis_general]
     lbl = manager.ui[:labels]
     x_ui, y_ui = _axis_ui(:x_axis), _axis_ui(:y_axis)
 
     # (a default label that is math as a whole, e.g. a name `set_label!(:x, raw"$\xi$")`, is math as the options are)
-    ax.xlabel = _math_label(lbl[:x_label] == "default" ? def_x : lbl[:x_label])
-    ax.ylabel = _math_label(lbl[:y_label] == "default" ? def_y : lbl[:y_label])
-    ax.title  = lbl[:title]   == "default" ? def_title : _math_label(lbl[:title])
+    ax.xlabel = lbl[:x_label] == "default" ? _composed_math_label(def_x) : _math_label(lbl[:x_label])
+    ax.ylabel = lbl[:y_label] == "default" ? _composed_math_label(def_y) : _math_label(lbl[:y_label])
+    ax.title  = lbl[:title]   == "default" ? _composed_math_label(def_title) : _math_label(lbl[:title])
     _set_axis_fonts!(ax)
     # (a grid of subplots shows the axis labels once per row and column: they are the same in every subplot)
     show_x, show_y = _outer_labels(ax)
@@ -1936,16 +1939,16 @@ function _update_axis3_protrusions!(ax::Axis3; resize::Bool = false)
     return
 end
 
-function set_axis_styles!(ax::Axis3, def_x::String, def_y::String, def_z::String, def_title::String)
+function set_axis_styles!(ax::Axis3, def_x::AbstractString, def_y::AbstractString, def_z::AbstractString, def_title::AbstractString)
     
     gen = manager.ui[:axis_general]
     lbl = manager.ui[:labels]
     x_ui, y_ui, z_ui = _axis_ui(:x_axis), _axis_ui(:y_axis), _axis_ui(:z_axis)
 
-    ax.xlabel = _math_label(lbl[:x_label] == "default" ? def_x : lbl[:x_label])
-    ax.ylabel = _math_label(lbl[:y_label] == "default" ? def_y : lbl[:y_label])
-    ax.zlabel = _math_label(lbl[:z_label] == "default" ? def_z : lbl[:z_label])
-    ax.title  = lbl[:title]   == "default" ? def_title : _math_label(lbl[:title])
+    ax.xlabel = lbl[:x_label] == "default" ? _composed_math_label(def_x) : _math_label(lbl[:x_label])
+    ax.ylabel = lbl[:y_label] == "default" ? _composed_math_label(def_y) : _math_label(lbl[:y_label])
+    ax.zlabel = lbl[:z_label] == "default" ? _composed_math_label(def_z) : _math_label(lbl[:z_label])
+    ax.title  = lbl[:title]   == "default" ? _composed_math_label(def_title) : _math_label(lbl[:title])
     _set_axis_fonts!(ax)
 
     ax.titlesize = gen[:title_size] 
@@ -1979,10 +1982,82 @@ end
 # between them) is math: it is drawn as a `LaTeXString`, whether it was given as one (`L"\delta"`), typed into the text
 # box or read from a CSV file or look preset (which store the text). Any other text, also one with dollar signs inside
 # it ("cost in $"), is drawn as text. The same rule holds for the default axis and colourbar labels and the legend
-# entries (names given with `set_label!`, External Series labels); a composed text ("$\rho$ (Euler)") stays text.
+# entries (names given with `set_label!`, External Series labels); composed texts follow `_composed_math_label`.
+# A text the math engine can't lay out (`raw"$\frac{1$"`) is drawn as text instead of failing the plot.
 function _math_label(s)
     (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
-    return length(s) >= 3 && startswith(s, '$') && endswith(s, '$') ? Makie.LaTeXStrings.LaTeXString(String(s)) : s
+    _is_whole_math(s) || return s
+    return lock(_COMPOSED_MATH_LOCK) do
+        get!(_COMPOSED_MATH_CACHE, (String(s), UInt(0))) do
+            length(_COMPOSED_MATH_CACHE) >= 512 && empty!(_COMPOSED_MATH_CACHE)
+            _laid_out(Makie.LaTeXStrings.LaTeXString(String(s)), s)
+        end
+    end
+end
+# `tex` if the math engine lays it out, else `fallback`
+function _laid_out(tex, fallback)
+    try
+        Makie.MathTeXEngine.generate_tex_elements(tex)
+    catch e
+        e isa InterruptException && rethrow()
+        return fallback
+    end
+    return tex
+end
+_is_whole_math(s::AbstractString) = length(s) >= 3 && startswith(s, '$') && endswith(s, '$')
+
+# A text the studio composes from names (default axis and colourbar labels such as "|$\rho$|", titles
+# "$\theta$ = 0.5", legend entries "Euler, $\theta$ = 1"): math as a whole (`_math_label`), or mixed text and math
+# when it is safe, else the text as it is. Mixed means: every part in dollar signs is exactly a name that is math as a
+# whole (`set_label!`, `set_value_label!`, an External Series label), the text between them has none of the characters
+# TeX reads as commands in text (`\ { } _ ^ ~`: "mood_u2" would get a subscript), no escaped `\$`, no line break (a
+# title broken into lines), and the math engine lays the whole text out. The `labels` options are text written as a
+# whole and keep `_math_label`: "cost $5 to $10" typed there stays text. Legend entries take this rule (a method's line
+# "Euler, $\theta$ = 1" and an External Series label alike). The text parts are set in the math engine's font, as
+# Makie draws a `LaTeXString`.
+function _composed_math_label(s)
+    (s isa AbstractString && !(s isa Makie.LaTeXStrings.LaTeXString)) || return s
+    _is_whole_math(s) && return _math_label(s)
+    occursin('$', s) || return s
+    names = _math_names()
+    isempty(names) && return s
+    key = (String(s), hash(names))
+    return lock(_COMPOSED_MATH_LOCK) do
+        get!(_COMPOSED_MATH_CACHE, key) do
+            length(_COMPOSED_MATH_CACHE) >= 512 && empty!(_COMPOSED_MATH_CACHE)   # (titles change with the sliders)
+            _mixed_math(String(s), names)
+        end
+    end
+end
+const _COMPOSED_MATH_CACHE = Dict{Tuple{String, UInt}, Any}()
+const _COMPOSED_MATH_LOCK = ReentrantLock()
+const _TEX_TEXT_SPECIALS = ('\\', '{', '}', '_', '^', '~')
+
+# The names that are math as a whole: given with `set_label!` (also component names), `set_value_label!`, and the
+# labels of the External Series
+function _math_names()
+    names = Set{String}()
+    add(n) = (n isa AbstractString && _is_whole_math(n) && count(==('$'), n) == 2) && push!(names, String(n))
+    foreach(add, values(manager.labels))
+    foreach(d -> foreach(add, values(d)), values(manager.value_labels))
+    data = get(get(manager.ui, :series, Dict{Symbol, Any}()), :data, nothing)
+    data isa AbstractDict && foreach(k -> add(string(k)), keys(data))
+    return names
+end
+
+# `s` as a `LaTeXString` of text and math if it is safe (see `_composed_math_label`), else `s`
+function _mixed_math(s::String, names::Set{String})
+    (occursin('\n', s) || occursin("\\\$", s)) && return s
+    parts = split(s, '$')
+    (length(parts) >= 3 && isodd(length(parts))) || return s   # (an odd number of dollar signs: unbalanced)
+    for (i, p) in enumerate(parts)
+        if iseven(i)
+            ("\$" * p * "\$") in names || return s
+        else
+            any(c -> c in _TEX_TEXT_SPECIALS, p) && return s
+        end
+    end
+    return _laid_out(Makie.LaTeXStrings.LaTeXString(s), s)
 end
 
 _font_key(s) = join(split(lowercase(s)), " ")
@@ -2171,7 +2246,16 @@ function _series_vertical(u_field = nothing)
     return dim == 1 ? something(u_field, w[:u_axis].selection[]) : w[:y_axis].selection[]
 end
 
-# The External Series (`manager.ui[:series]`, `studio_add_series!`) as `(label, x, y, errors)`, sorted by label, if
+# The labels of the External Series in the order they are drawn: as `series_order` lists them (the order added), then
+# the labels of `data` it doesn't list, alphabetically (a look written before `series_order` draws as it did then)
+function _series_label_order(ui)
+    labels = unique!([string(k) for k in keys(ui[:data])])
+    order = get(ui, :series_order, String[])
+    listed = _valid_series_order(order) ? filter!(in(Set(labels)), unique!([string(l) for l in order])) : String[]
+    return vcat(listed, sort!(setdiff(labels, listed)))
+end
+
+# The External Series (`manager.ui[:series]`, `studio_add_series!`) as `(label, x, y, errors)`, in their order, if
 # the plot shows the x variable and the vertical variable they were added for (else none); `u_field`: the subplot's
 # field. `errors`: the `(down, up)` of each point (`series_errors`), `nothing` without (or with a different count)
 function _shown_series(u_field = nothing)
@@ -2186,7 +2270,9 @@ function _shown_series(u_field = nothing)
     (ui[:y_axis] === :none || ui[:y_axis] === vertical) || return out
     all_errors = get(ui, :series_errors, nothing)
     all_errors = _valid_series_errors(all_errors) ? all_errors : Dict{String, Any}()
-    for (label, pts) in sort!(collect(ui[:data]); by = p -> string(first(p)))
+    points = Dict(string(k) => v for (k, v) in ui[:data])
+    for label in _series_label_order(ui)
+        pts = points[label]
         errs = get(all_errors, string(label), nothing)
         errs = isnothing(errs) || length(errs) != length(pts) ? nothing :
                NTuple{2, Float64}[(Float64(e[1]), Float64(e[2])) for e in errs]
