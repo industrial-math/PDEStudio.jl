@@ -4,6 +4,16 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **External Series in the order added.** Legend entries, colours and markers of the External Series followed the
+  alphabetical order of their labels, since the series were kept in a dictionary. They follow the order added now
+  (`studio_add_series!`, Load, a drop; the same label again keeps its place), kept in the new look key
+  `series_order` of the UI scope `series` (a list of labels, editable on the page *UI → External Series*, written to
+  state CSV and TOML files). Series it doesn't list follow alphabetically: a look or state file written before it has
+  no `series_order` and draws its series alphabetically, as before. Sessions that add series in another order than
+  the alphabetical one get other colours and legend orders than before.
+
 ## 0.9.7 - 2026-12-27
 
 ### Fixed

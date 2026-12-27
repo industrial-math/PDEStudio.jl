@@ -2043,7 +2043,16 @@ function _series_vertical(u_field = nothing)
     return dim == 1 ? something(u_field, w[:u_axis].selection[]) : w[:y_axis].selection[]
 end
 
-# The External Series (`manager.ui[:series]`, `studio_add_series!`) as `(label, x, y, errors)`, sorted by label, if
+# The labels of the External Series in the order they are drawn: as `series_order` lists them (the order added), then
+# the labels of `data` it doesn't list, alphabetically (a look written before `series_order` draws as it did then)
+function _series_label_order(ui)
+    labels = unique!([string(k) for k in keys(ui[:data])])
+    order = get(ui, :series_order, String[])
+    listed = _valid_series_order(order) ? filter!(in(Set(labels)), unique!([string(l) for l in order])) : String[]
+    return vcat(listed, sort!(setdiff(labels, listed)))
+end
+
+# The External Series (`manager.ui[:series]`, `studio_add_series!`) as `(label, x, y, errors)`, in their order, if
 # the plot shows the x variable and the vertical variable they were added for (else none); `u_field`: the subplot's
 # field. `errors`: the `(down, up)` of each point (`series_errors`), `nothing` without (or with a different count)
 function _shown_series(u_field = nothing)
@@ -2058,7 +2067,9 @@ function _shown_series(u_field = nothing)
     (ui[:y_axis] === :none || ui[:y_axis] === vertical) || return out
     all_errors = get(ui, :series_errors, nothing)
     all_errors = _valid_series_errors(all_errors) ? all_errors : Dict{String, Any}()
-    for (label, pts) in sort!(collect(ui[:data]); by = p -> string(first(p)))
+    points = Dict(string(k) => v for (k, v) in ui[:data])
+    for label in _series_label_order(ui)
+        pts = points[label]
         errs = get(all_errors, string(label), nothing)
         errs = isnothing(errs) || length(errs) != length(pts) ? nothing :
                NTuple{2, Float64}[(Float64(e[1]), Float64(e[2])) for e in errs]
