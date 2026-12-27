@@ -64,7 +64,9 @@ const SYMBOL_TO_LABEL_MAP = Dict{Symbol, String}(
 Registers a custom display name for a backend Symbol: a method (`set_label!(:rk4, "RK4")`), a parameter
 (`set_label!(:Grid_Ns__1, "N")` instead of the automatic "Grid Ns[1]"), a statistic or a dimension. It is used in
 menus, axis labels, titles, legends and slider labels. Labels only change what is displayed; files always store the
-backend names.
+backend names. A label that is math as a whole (`set_label!(:x, raw"\$\\xi\$")`) is drawn as math in the default
+axis and colourbar labels and in the legend, as the `labels` options are; texts composed of it and more (titles
+`name = value`, "`\$\\rho\$` (Euler)") stay text.
 """
 function set_label!(sym::Symbol, label::AbstractString)
     return manager.labels[sym] = String(label)

@@ -6,6 +6,9 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed pictures: a name given with `set_label!` or an External Series label that is math as a whole (`$\xi$`) is
+  drawn as math in the default axis and colourbar labels and the legend, as the `labels` options are; composed texts
+  stay text.
 - Fixed: `launch_plotter(files)` and `set_sim_config!(files)` take any vector of paths (e.g.
   `filter(!isnothing, s.files)`); a `nothing` entry is refused with a clear message.
 - Changed pictures: after `set_plot_preset!(:publication)` the labels of 3D axes keep their default distance (they sat
