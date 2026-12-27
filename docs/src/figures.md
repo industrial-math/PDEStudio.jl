@@ -162,6 +162,14 @@ out at that size and then scales the **whole page uniformly** to the manifest's 
   The laid-out page has a whole number of units, so up to 1/96 inch (before scaling) of extra space can appear at the
   right and bottom edges.
 - The report records the scale, the page size in cm and pt and the rounded PDF and PNG sizes.
+- **Text at the page edge.** Makie's layout doesn't count the half of an end tick label that overhangs the plot area
+  sideways, so with the default `margin = 0` the last x tick label of the rightmost panel (or a label's glyphs) could
+  reach over the page's edge and be cut. After the page is fitted, every visible text of the page is checked against
+  its edges; where one reaches over, the margin on that side is widened by as much (the page keeps its width, the
+  panels get a little smaller) and the page is laid out again. The report's operations list it ("page margin widened
+  for text reaching over the page edge: right +2.76 pt"). A page whose texts lie inside (e.g. with a `margin` that
+  holds them) is drawn exactly as before. Text still over the edge after the last fitting step fails the render
+  ("reaches over its edge", repair: set `margin`).
 - **Minimum scale.** Without `min_scale`, a scale below 0.5 (the panels' text at less than half its size) is warned
   about, in the log and in the report, and the page is rendered. With `min_scale = Y` in `[figure]` (a number in
   (0, 1]) a scale below `Y` is an error instead: "page scale X is below min_scale Y: widen the page or shrink the
@@ -216,6 +224,7 @@ kind = "colorbar"
 members = ["c", "d"]
 row = 2                 # ... or a cell of its own (row, col, optionally rowspan, colspan), like a panel's
 col = 3
+collapse = true         # optional: give the space of the members' hidden colourbars back (default false)
 ```
 
 - **Placement.** At the right or left edge the guide gets a column of its own outside the panel grid, spanning the rows
@@ -236,6 +245,14 @@ col = 3
   space). At scale 1 the plot areas keep their size exactly; since the
   page is a whole number of units, they can move by less than a unit (1/96 inch before scaling) when the shared guide
   changes the page's rounding.
+- **`collapse = true` gives the space back.** The members' hidden guides are taken out of their panels' layouts, and
+  the row or column a detached legend or a colourbar had to itself goes with the gap beside it: no empty band is left
+  where the own guide was. The plot areas keep their size (in the panels' units) and limits but move (a legend row
+  above them: they start higher; a colourbar column beside them: the panels come closer, and with the same page width
+  the page scale grows). The drawn copy at an edge keeps the gap the members' guides had to their plot areas (so a
+  colourbar doesn't touch the plots, also with `colgap = 0`). A legend inside the plot area took no space, so collapsing it changes nothing. Without the
+  key (or with `false`) the space is kept, as described above. If only some panels of a row are members, their plot
+  areas may no longer line up with those of the others.
 
 **When guides agree.** The checks read the guides as the panels drew them, not the options in the CSVs:
 
@@ -244,6 +261,11 @@ col = 3
   an External Series entry is identified by its label alone (its data is embedded in the CSV and not compared), so
   two panels whose series of the same label and glyph show different samples share one entry. Label equality alone
   is not enough for methods.
+- *Fonts* (of entries, titles, tick labels) are compared by family, style and the bytes of their file, not as loaded
+  objects: panels with the same font file (`axis_general.font` = a path; it is read again for each panel), or copies
+  of one file in different places, agree; different files of one family (e.g. Latin Modern Roman 10 and 12) don't.
+  A legend refused for a glyph names the element and attribute that differ ("glyph of entry 1 (\"Euler\"): attribute
+  `labelfont` of its LineElement: font … (file …) vs font … (file …)").
 - *Colourbars:* each member draws exactly one continuous colourbar, and they agree on the shown field and component,
   the effective colour range (a fixed `color_range` or, if automatic, the range of the data, which must then be equal),
   the norm (colour scale) and its parameters, the colour map (compared as colours, so `:viridis` matches its colour
@@ -289,7 +311,8 @@ an environment's manifest. Rendering in the project environment you check with g
 records its first axis's limits (`first_axis_limits`, `[x_lo, y_lo, x_hi, y_hi]`) and its colour range
 (`color_range`, if it has a colour plot). Each shared guide gets a `[[guide]]` entry: its id, kind, members, the
 source panel, the placement (edge or cell, with rows and columns), the hidden guides (`removed`, with their boxes
-`removed_boxes`) and the box of the drawn copy (`box`, with its tick labels and label); the applied operations list
+`removed_boxes`; with `collapse = true` the entry has `collapse = true` and no boxes, the hidden guides have no place
+any more) and the box of the drawn copy (`box`, with its tick labels and label); the applied operations list
 it too. `first_axis_limits` has six values (`[x_lo, y_lo, z_lo, x_hi, y_hi, z_hi]`) for a 3D axis.
 
 ### Digests and verification (release builds)

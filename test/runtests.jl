@@ -4692,9 +4692,11 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         yield()
         @test manager.ui[:labels][:title] == ""
         @test manager.ui[:plot_style][:line_width] == 2.5
-        # publication sets every axis variant, compact3d those of the 3D styles (whatever style is shown)
-        @test all(s -> manager.ui[s][:label_offset] == 5.0, PDEStudio.UI_AXIS_SCOPES)
-        @test manager.ui[:x_axis_nd][:label_offset_3d] == 5.0 && manager.ui[:y_axis_nd][:label_offset_3d] == 5.0
+        # publication sets every 2D axis variant (3D label offsets keep their defaults), compact3d those of the 3D
+        # styles (whatever style is shown)
+        @test all(s -> manager.ui[s][:label_offset] == 5.0, filter(!=(:z_axis_3d), PDEStudio.UI_AXIS_SCOPES))
+        @test manager.ui[:z_axis_3d][:label_offset] == PDEStudio.MASTER_UI_DICT[:z_axis_3d][:label_offset]
+        @test manager.ui[:x_axis_nd][:label_offset_3d] == PDEStudio.MASTER_UI_DICT[:x_axis_nd][:label_offset_3d]
         @test manager.ui[:x_axis_1d][:padding] == 0.0 && manager.ui[:x_axis_nd][:padding] == 0.0
         set_plot_preset!()
         yield()
@@ -6195,6 +6197,41 @@ ingroup("rendering") && @testset "3D axis labels and colourbar gap (headless)" b
     reset_manager!()   # (the preset and the colourbar gap are UI options: later testsets start fresh)
 end
 
+ingroup("rendering") && @testset "Publication preset keeps the 3D label offsets (B11, headless)" begin
+    # `:publication` set the label offset 5 for every axis scope, `:z_axis_3d` and `label_offset_3d` included: in 3D
+    # plots the axis labels then sat on the tick labels. It sets the 2D axes only now; `:compact3d` is unchanged.
+    fresh_studio!()
+    D = PDEStudio.MASTER_UI_DICT
+    @eval Main function cube_particles_3d(p)
+        n = p[:n]
+        pts = vec([SVector(0.15 * i / n, 0.2 * j / n, 0.6 * k / n) for i in 1:n, j in 1:n, k in 1:n])
+        return create_sim_data([pts, pts], [[SVector(1000.0 + 50 * q[3]) for q in pts] for _ in 1:2], [0.0, 1.0], p)
+    end
+    cube = SimulationConfig(create_param_dict(:n => 4, :sim_func_name => :cube_particles_3d),
+                            create_method_dict(:a => create_param_dict()), [:a])
+    launch_plotter(cube; style = :particles_3d)
+    set_plot_preset!(:publication)
+    # 1. the 3D offsets are the defaults, the 3D axis draws with them
+    @test manager.ui[:x_axis_nd][:label_offset_3d] == D[:x_axis_nd][:label_offset_3d] == 60.0
+    @test manager.ui[:y_axis_nd][:label_offset_3d] == D[:y_axis_nd][:label_offset_3d] == 60.0
+    @test manager.ui[:z_axis_3d][:label_offset] == D[:z_axis_3d][:label_offset] == 65.0
+    ax = only(PDEStudio._plot_axes())
+    @test ax isa Makie.Axis3 && (ax.xlabeloffset[], ax.ylabeloffset[], ax.zlabeloffset[]) == (60.0, 60.0, 65.0)
+    # 2. the 2D values as before: offset 5 on the 2D axes, no padding, the sizes and line styles of the preset
+    @test all(s -> manager.ui[s][:label_offset] == 5.0, (:x_axis_1d, :y_axis_1d, :x_axis_nd, :y_axis_nd))
+    @test manager.ui[:x_axis_1d][:padding] == 0.0 && manager.ui[:x_axis_nd][:padding] == 0.0
+    @test manager.ui[:axis_general][:label_size] == 18 && manager.ui[:plot_style][:line_width] == 2.5
+    launch_plotter(test_heat_2d(); style = :heatmap_flat)
+    studio_set!(:x_axis => :x, :y_axis => :y)
+    ax2 = only(PDEStudio._plot_axes())
+    @test ax2 isa Makie.Axis && ax2.xlabelpadding[] == 5.0 && ax2.ylabelpadding[] == 5.0
+    # 3. `:compact3d` still pulls the 3D labels in
+    set_plot_preset!(:compact3d)
+    @test manager.ui[:x_axis_nd][:label_offset_3d] == 5.0 && manager.ui[:z_axis_3d][:label_offset] == 15.0
+    reset_plotter!()
+    reset_manager!()   # (look options: later testsets start fresh)
+end
+
 ingroup("rendering") && @testset "Log axes with zeros: floor and symlog scale (R4, headless)" begin
     fresh_studio!()
     # The mass drift of the R3 tests: M(t) = M(0)(1 + a t²); its relative change is 0 at t = 0, and 0 everywhere for
@@ -7639,7 +7676,9 @@ ingroup("figures-1") && @testset "Figure guides: shared legends and colourbars i
     # 1. Sharing off: no [[guide]], every panel keeps its own guides (the page as before phase 3)
     L = [("a", "lines_a.csv", 1, 1), ("b", "lines_b.csv", 1, 2)]
     off = render1(joinpath(paper, "off.figure.toml"), L)
-    @test !haskey(report(off), "guide") && length(report(off)["render"]["operations"]) == 2
+    # (the operations: the scale, the tags and the margin widened for text at the page edge, none of a guide)
+    @test !haskey(report(off), "guide") &&
+          count(!contains("page margin widened"), report(off)["render"]["operations"]) == 2
 
     # 2. A shared legend at the bottom edge: only the logged guide operations change the page
     on = render1(joinpath(paper, "on.figure.toml"), L, guide("leg", "legend", ["a", "b"], "edge = \"bottom\""))
@@ -7776,6 +7815,78 @@ ingroup("figures-1") && @testset "Figure guides: shared legends and colourbars i
     @test occursin("disagree in entries", only(P._guide_problems(gleg, Dict("a" => la, "b" => other_ids))))
     categorical = merge(ha2, (categorical = true,))
     @test occursin("shows categories", only(P._guide_problems(gcb, Dict("a" => ha, "b" => categorical))))
+    fresh_studio!()
+end
+
+ingroup("figures-1") && @testset "Shared guides with font files: fonts compared by family, style and bytes (B1, headless)" begin
+    # A font read from a file is read again for each panel (`_forget_font_files!`), and `FTFont` is mutable (`isequal`
+    # is identity): the guides of two panels with the same font file disagreed in "glyph of entry 1", with both glyphs
+    # cut before the attribute that differed. A font is now compared by family, style and the SHA-256 of its bytes, and
+    # a refusal names the attribute and both fonts with their files.
+    P = PDEStudio
+    FT = P.Makie.FreeTypeAbstraction
+    fresh!() = (studio_headless!(); reset_plotter!(); reset_manager!(); studio_clear_series!(); set_compute!(true))
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); fonts = joinpath(paper, "fonts"); mkpath(fonts)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    fa, fa_copy, fb = joinpath(fonts, "a.ttf"), joinpath(fonts, "a-copy.ttf"), joinpath(fonts, "b.ttf")
+    cp(P.Makie.assetpath("fonts", "DejaVuSans.ttf"), fa); cp(fa, fa_copy)
+    cp(P.Makie.assetpath("fonts", "NotoSans-Regular.ttf"), fb)
+
+    # the identity of a font: two loads of one file agree, a copy of it agrees, another file doesn't
+    id(f) = P._guide_value(:labelfont, FT.FTFont(f))
+    @test id(fa) isa P._FontId && P._same_value(id(fa), id(fa)) && P._same_value(id(fa), id(fa_copy))
+    @test !P._same_value(id(fa), id(fb))
+    @test P._guide_value(:x, Any[FT.FTFont(fa), 1]) == Any[id(fa), 1]
+
+    launch_plotter(test_heat_1d(); style = :lines)
+    for (name, font) in (("pa", fa), ("pa2", fa), ("pcopy", fa_copy), ("pb", fb))
+        studio_option!(:axis_general, :font, font)
+        studio_export(joinpath(paper, name); formats = [:png])
+    end
+    studio_option!(:axis_general, :font, "default")
+    fresh!()
+    function manifest(name, csv_a, csv_b)
+        file = joinpath(paper, "$name.figure.toml")
+        write(file, """
+        [figure]
+        version = 1
+        width = 12
+        [[panel]]
+        id = "a"
+        csv = "$csv_a"
+        row = 1
+        col = 1
+        [[panel]]
+        id = "b"
+        csv = "$csv_b"
+        row = 1
+        col = 2
+        [[guide]]
+        id = "legend"
+        kind = "legend"
+        members = ["a", "b"]
+        edge = "bottom"
+        """)
+        return file
+    end
+    shared(files) = only(P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))["guide"])["members"] == ["a", "b"]
+
+    # 1. the same font file in both panels (read for each panel): one shared legend
+    @test shared(render_figure(manifest("same", "pa.csv", "pa2.csv"); formats = [:png]))
+    # 2. a copy of the file in another place (the same bytes): shared too
+    @test shared(render_figure(manifest("copy", "pa.csv", "pcopy.csv"); formats = [:png]))
+    # 3. another font file: refused, the message names the attribute and both fonts with their files
+    err = try
+        render_figure(manifest("other", "pa.csv", "pb.csv"); formats = [:png]); ""
+    catch e
+        sprint(showerror, e)
+    end
+    @test occursin("disagree in glyph of entry 1", err) && occursin("attribute `labelfont`", err)
+    @test occursin(repr(normpath(abspath(fa))), err) && occursin(repr(normpath(abspath(fb))), err)
+    @test occursin("DejaVu Sans", err) && occursin("Noto Sans", err) && !occursin("…\" vs", err)
+    @test !isfile(joinpath(paper, "other.png"))
     fresh_studio!()
 end
 
@@ -8998,6 +9109,143 @@ ingroup("figures-2") && @testset "Figure hardening 4: comparisons, references, r
         err = errtext(() -> render_figure(lgfig; out = joinpath(build, "leg"), formats = [:png]))
         @test occursin("shared legend \"leg\" doesn't fit", err) && occursin("in a cell of its own", err)
         @test !occursin("`cols`", err) && isempty(readdir(build))
+    finally
+        P._FIT_STEPS[] = 1000
+    end
+    fresh_studio!()
+end
+
+ingroup("figures-2") && @testset "Collapsed shared guides and text at the page edge (B2, B12, headless)" begin
+    # B2: `[[guide]] collapse = true` gives the hidden guides' space in the panels back (default: kept, as before).
+    # B12: text reaching over the page's edge (the half of an end tick label that overhangs the plot area sideways,
+    # with the manifest's default margin 0) widens the margin on that side; the page keeps its width, and the report
+    # lists the operation. Expected values come from the fixtures and the PNGs' pixels.
+    P = PDEStudio
+    fresh_studio!()
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store); set_figure_path!(mktempdir())
+    report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
+    png(files) = only(filter(endswith(".png"), files))
+    loadpng(f) = P.Makie.FileIO.load(f)
+    white(c) = P.Makie.red(c) >= 0.98 && P.Makie.green(c) >= 0.98 && P.Makie.blue(c) >= 0.98
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+    function manifest(file, panels, extra = ""; figure = "unit = \"pt\"\nwidth = 534")
+        body = "[figure]\nversion = 1\n$figure\n"
+        for (id, csv, r, c) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n"
+        end
+        write(file, body * extra)
+        return file
+    end
+    guide(kind, edge, collapse = "") = "\n[[guide]]\nid = \"g\"\nkind = \"$kind\"\nmembers = [\"a\", \"b\"]\n" *
+                                       "edge = \"$edge\"\n$collapse"
+    from_top(r, b) = [b[1], r["page"]["panel_units"][2] - b[2] - b[4], b[3], b[4]]
+    # (the first image row that isn't white: the empty band at the top of a page)
+    top_band(file) = (img = loadpng(file); something(findfirst(i -> !all(white, img[i, :]), 1:size(img, 1)), 0))
+
+    # --- fixtures: lines with a detached legend at the top, lines with the legend inside, heatmaps (fixed range) ---
+    launch_plotter(test_heat_1d(); style = :lines)
+    studio_set!(:legend_base => :top, :legend_add => :detached)
+    studio_export(joinpath(paper, "top"); formats = [:png])
+    studio_set!(:legend_add => :top)                                         # (inside the plot area: no space)
+    studio_export(joinpath(paper, "inside"); formats = [:png])
+    launch_plotter(test_heat_2d(); style = :heatmap)
+    studio_option!(:plot_style, :color_range, [0.0, 1.0])
+    studio_export(joinpath(paper, "heat_a"); formats = [:png])
+    studio_set!(:t => 0.05)
+    studio_export(joinpath(paper, "heat_b"); formats = [:png])
+    reset_plotter!()
+    L = [("a", "top.csv", 1, 1), ("b", "top.csv", 1, 2)]
+
+    # 1. A shared legend: kept space by default (no `collapse` in the report), given back with `collapse = true`
+    kept = render_figure(manifest(joinpath(paper, "kept.figure.toml"), L, guide("legend", "bottom")); formats = [:png])
+    col = render_figure(manifest(joinpath(paper, "col.figure.toml"), L, guide("legend", "bottom", "collapse = true\n"));
+                        formats = [:png])
+    rk, rc = report(kept), report(col)
+    gk, gc = only(rk["guide"]), only(rc["guide"])
+    @test !haskey(gk, "collapse") && length(gk["removed_boxes"]) == 2 && all(contains("space in the panel kept"), gk["removed"])
+    @test gc["collapse"] == true && isempty(gc["removed_boxes"]) && length(gc["removed"]) == 2 &&
+          all(contains("space in the panel given back"), gc["removed"])
+    @test any(contains("own legends hidden (space given back)"), rc["render"]["operations"])
+    @test any(contains("own legends hidden (space kept)"), rk["render"]["operations"])
+    # (the legend row was above the plot areas: the page is shorter by it, as wide, at the same scale; the plot areas
+    # keep their size and limits and start higher)
+    @test rc["page"]["scale"] ≈ rk["page"]["scale"] rtol = 1e-9
+    @test rc["page"]["panel_units"][1] ≈ rk["page"]["panel_units"][1] && rc["page"]["panel_units"][2] < rk["page"]["panel_units"][2] - 10
+    for i in 1:2
+        bk, bc = from_top(rk, rk["panel"][i]["first_axis_box"]), from_top(rc, rc["panel"][i]["first_axis_box"])
+        @test bc[3:4] ≈ bk[3:4] atol = 1e-3
+        @test bc[2] < bk[2] - 10
+        @test rc["panel"][i]["first_axis_limits"] == rk["panel"][i]["first_axis_limits"]
+    end
+    @test top_band(png(col)) < top_band(png(kept)) - 10                       # (the empty band at the top is gone)
+    @test size(loadpng(png(col)), 2) == size(loadpng(png(kept)), 2)
+    # (`collapse = false` is the default: the same image)
+    off = render_figure(manifest(joinpath(paper, "off.figure.toml"), L, guide("legend", "bottom", "collapse = false\n"));
+                        formats = [:png])
+    @test read(png(off)) == read(png(kept)) && !haskey(only(report(off)["guide"]), "collapse")
+    # (a legend inside the plot area took no space: collapsing it changes nothing of the image)
+    I = [("a", "inside.csv", 1, 1), ("b", "inside.csv", 1, 2)]
+    ik = render_figure(manifest(joinpath(paper, "ik.figure.toml"), I, guide("legend", "bottom")); formats = [:png])
+    ic = render_figure(manifest(joinpath(paper, "ic.figure.toml"), I, guide("legend", "bottom", "collapse = true\n"));
+                       formats = [:png])
+    @test read(png(ic)) == read(png(ik))
+
+    # 2. A shared colourbar at the right edge: the members' colourbar columns go, the panels come closer, the page
+    # (same width) is scaled up; plot areas keep their size (in the panels' units), limits and colour range
+    C = [("a", "heat_a.csv", 1, 1), ("b", "heat_b.csv", 1, 2)]
+    ck = render_figure(manifest(joinpath(paper, "ck.figure.toml"), C, guide("colorbar", "right")); formats = [:png])
+    cc = render_figure(manifest(joinpath(paper, "cc.figure.toml"), C, guide("colorbar", "right", "collapse = true\n"));
+                       formats = [:png])
+    rk, rc = report(ck), report(cc)
+    @test rc["page"]["scale"] > rk["page"]["scale"] * 1.05
+    gap(r) = r["panel"][2]["first_axis_box"][1] - (r["panel"][1]["first_axis_box"][1] + r["panel"][1]["first_axis_box"][3])
+    @test gap(rc) < gap(rk) - 20
+    for i in 1:2
+        @test rc["panel"][i]["first_axis_box"][3:4] ≈ rk["panel"][i]["first_axis_box"][3:4] atol = 1e-3
+        @test rc["panel"][i]["first_axis_limits"] == rk["panel"][i]["first_axis_limits"]
+        @test rc["panel"][i]["color_range"] == rk["panel"][i]["color_range"] == [0.0, 1.0]
+    end
+    @test only(rc["guide"])["collapse"] == true
+    # (the copy keeps the gap the members' colourbars had to their plot areas: it doesn't touch panel b's)
+    b = rc["panel"][2]["first_axis_box"]
+    @test only(rc["guide"])["box"][1] >= b[1] + b[3] + 5
+    @test size(loadpng(png(cc)), 2) == size(loadpng(png(ck)), 2)             # (the page width contract holds)
+
+    # 3. A `collapse` that isn't true or false: refused in the manifest
+    bad = manifest(joinpath(paper, "bad.figure.toml"), L, guide("legend", "bottom", "collapse = \"yes\"\n"))
+    msg = errtext(() -> render_figure(bad; formats = [:png]))
+    @test occursin("guide \"g\": collapse = \"yes\" must be true or false", msg) && !isfile(joinpath(paper, "bad.png"))
+
+    # 4. Text at the page edge: a lines panel with margin 0 has its last x tick label half over the plot area's right
+    # end; the margin is widened, the page keeps its width, the label is drawn whole (no text over any edge of the
+    # fitted page, every image column at the right edge white)
+    overhang = Ref([NaN])
+    P._FIGURE_PAGE_HOOK[] = fig -> (overhang[] = P._text_overhang(fig))
+    try
+        files = render_figure(manifest(joinpath(paper, "edge.figure.toml"), [("a", "inside.csv", 1, 1)]); formats = [:png])
+        r = report(files)
+        @test all(<=(P._EDGE_SLACK), overhang[])
+        op = only(filter(contains("page margin widened"), r["render"]["operations"]))
+        @test occursin(r"right \+\d+(\.\d+)? pt", op)
+        img = loadpng(png(files))
+        @test abs(size(img, 2) - 534 / 72 * 300) <= 1
+        @test all(white, img[:, end-1:end])
+        # (with a margin that holds the texts, nothing is widened and the report lists no such operation)
+        files = render_figure(manifest(joinpath(paper, "margin.figure.toml"), [("a", "inside.csv", 1, 1)];
+                                       figure = "unit = \"pt\"\nwidth = 534\nmargin = 24"); formats = [:png])
+        @test !any(contains("page margin widened"), report(files)["render"]["operations"])
+        @test all(<=(P._EDGE_SLACK), overhang[])
+    finally
+        P._FIGURE_PAGE_HOOK[] = nothing
+    end
+    # (a layout that can't be fitted in the steps allowed: text still over the edge is an error, nothing written)
+    build = joinpath(root, "build"); mkpath(build)
+    P._FIT_STEPS[] = 0
+    try
+        msg = errtext(() -> render_figure(joinpath(paper, "edge.figure.toml"); out = joinpath(build, "edge"), formats = [:png]))
+        @test occursin("reaches over its edge", msg) && occursin("repair: set `margin`", msg) && isempty(readdir(build))
     finally
         P._FIT_STEPS[] = 1000
     end
