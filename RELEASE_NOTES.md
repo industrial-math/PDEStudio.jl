@@ -6,6 +6,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed pictures: after `set_plot_preset!(:publication)` the labels of 3D axes keep their default distance (they sat
+  on the tick labels); `:compact3d` pulls them in when wanted.
 - Figures with `margin = 0` (the default) change slightly: text that reached over the page's edge (typically the last
   x tick label at the right) is no longer cut; the margin on that side is widened by as much, so the panels come out a
   little smaller on a page of the same width. The report lists it under `operations`. Set `margin` to keep a fixed
