@@ -181,20 +181,24 @@ function _load_for_display(params::ParamDict, domain, mode::Val)
     try
         mode === Val(:eulerian) || return load_sim_data(params, mode)
         dim_keys, time_dim = Tuple(domain.dim_keys), domain.time_dim
-        # (a dataset with other axes than the template's, e.g. static data among transient data, is resampled over
-        # its own axes)
         info = isdefined(PDEStudioCore, :get_sim_data_info) ? (try get_sim_data_info(params) catch; nothing end) : nothing
-        own_axes = !isnothing(info) && hasproperty(info, :dim_keys) && Tuple(info.dim_keys) != dim_keys
-        own_axes && ((dim_keys, time_dim) = (Tuple(info.dim_keys), info.time_dim))
+        # (the run's own axes and time axis, from its metadata: a dataset with other axes than the template's, e.g.
+        # static data among transient data, or static data whose second axis is the template's time, is resampled
+        # over its own)
+        known = !isnothing(info) && hasproperty(info, :dim_keys) && hasproperty(info, :time_dim)
+        own_axes = known && Tuple(info.dim_keys) != dim_keys
+        known && ((dim_keys, time_dim) = (Tuple(info.dim_keys), info.time_dim))
         res = build_res_tuple(dim_keys; is_ref = false)
-        # (such data is shown at its own points, not interpolated to the display resolution: a table of a few values)
-        if own_axes && hasproperty(info, :shape) && length(info.shape) == length(res)
+        raw = Ref{Any}(nothing)   # (the stored data, once read: shared by the warning and the snapshots)
+        if known && hasproperty(info, :kind) && info.kind === :eulerian
+            # (a grid: at most its own points where the resolution wasn't set, with the uneven-axis warning)
+            res = _grid_display_res(params, info, res, dim_keys, time_dim; raw)
+        elseif own_axes && hasproperty(info, :shape) && length(info.shape) == length(res)
+            # (particle data over other axes: at most its own number of points, as before)
             res = Tuple(min(r, Int(n)) for (r, n) in zip(res, info.shape))
-        elseif !own_axes && !isnothing(info)
-            res = _grid_display_res(params, info, res, dim_keys, time_dim)
         end
         isnothing(time_dim) && return load_sim_data(params, mode, res)
-        return _load_snapshots(params, res, findfirst(==(time_dim), dim_keys))
+        return _load_snapshots(params, res, findfirst(==(time_dim), dim_keys); raw, info)
     catch e
         _is_interrupt(e) && rethrow()
         # A missing file is normal (the simulation has not run yet); anything else is worth a warning.
@@ -218,13 +222,13 @@ whose length doesn't change, also an uneven one). A finer axis is still resample
 points are uneven, a note for the one warning of the load is kept (`_note_uneven_resampling!`). Particle data drawn
 on a grid and time axes (see `_load_snapshots`) keep `res`.
 """
-function _grid_display_res(params::ParamDict, info, res::Tuple, dim_keys::Tuple, time_dim)
+function _grid_display_res(params::ParamDict, info, res::Tuple, dim_keys::Tuple, time_dim; raw = Ref{Any}(nothing))
     (hasproperty(info, :kind) && info.kind === :eulerian && hasproperty(info, :shape) &&
      length(info.shape) == length(res)) || return res
     own(d) = dim_keys[d] !== time_dim && !(dim_keys[d] in manager.resolution_set)
     new_res = ntuple(d -> own(d) ? min(res[d], Int(info.shape[d])) : res[d], length(res))
     finer = [d for d in eachindex(res) if own(d) && new_res[d] < info.shape[d]]
-    isempty(finer) || _note_uneven_resampling!(params, info, new_res, dim_keys, finer)
+    isempty(finer) || _note_uneven_resampling!(params, info, new_res, dim_keys, finer; raw)
     return new_res
 end
 
@@ -239,13 +243,15 @@ end
 
 # Keeps a note for the space axes `finer` of the stored grid that are resampled to fewer even points although their
 # stored points are uneven (they move). Whether the axes are uneven is read from the stored grid once per file.
-function _note_uneven_resampling!(params::ParamDict, info, res::Tuple, dim_keys::Tuple, finer::Vector{Int})
+function _note_uneven_resampling!(params::ParamDict, info, res::Tuple, dim_keys::Tuple, finer::Vector{Int};
+                                  raw = Ref{Any}(nothing))
     path = info.path
     key = string(path, '#', mtime(path))
     uneven = get!(manager.stored_uneven_axes, key) do
-        # (only for the warning: data that can't be read here is loaded, or reported, as before)
-        raw = try load_sim_data(params, Val(:raw)) catch e; _is_interrupt(e) && rethrow(); nothing end
-        raw isa ESimData ? Bool[_is_uneven_axis(ax) for ax in raw.axes] : Bool[]
+        # (only for the warning: data that can't be read here is loaded, or reported, as before; read data is kept in
+        # `raw` for the snapshots of the same load)
+        data = try _stored_raw!(raw, params) catch e; _is_interrupt(e) && rethrow(); nothing end
+        data isa ESimData ? Bool[_is_uneven_axis(ax) for ax in data.axes] : Bool[]
     end
     for d in finer
         d <= length(uneven) && uneven[d] || continue
@@ -276,24 +282,41 @@ snapshot shown. With at most `res[D]` stored snapshots all of them are shown (PD
 length doesn't change, and caches the conversion); with more, `res[D]` of them, evenly spread over the stored ones.
 This holds for grid data and for particle data drawn on a grid (scattered to the grid by `convert_to_eulerian`).
 """
-function _load_snapshots(params::ParamDict, res::Tuple, D::Int)
+function _load_snapshots(params::ParamDict, res::Tuple, D::Int; raw = Ref{Any}(nothing), info = nothing)
     path = get_file_name(params)
     key = string(path, '#', mtime(path))
     nt = get(manager.stored_time_counts, key, nothing)
-    raw = nothing
     if isnothing(nt)
-        raw = load_sim_data(params, Val(:raw))
-        nt = _stored_steps(raw, D)
+        # (the number of snapshots from the run's metadata where it says it for the time axis `D`, the last one;
+        # else counted in the stored data)
+        nt = _info_steps(info, D)
+        isnothing(nt) && (nt = _stored_steps(_stored_raw!(raw, params), D))
         manager.stored_time_counts[key] = nt
     end
     nt == 0 && return load_sim_data(params, Val(:eulerian), res)
     # (PDEStudioCore keeps the stored times when the time resolution is their number, for grids and particles)
     nt <= res[D] && return load_sim_data(params, Val(:eulerian), Base.setindex(res, nt, D))
-    isnothing(raw) && (raw = load_sim_data(params, Val(:raw)))
     idx = _spread_indices(nt, res[D])
-    sub = _select_snapshots(raw, idx)
+    sub = _select_snapshots(_stored_raw!(raw, params), idx)
     sub_res = Base.setindex(res, length(idx), D)
     return sub isa LSimData ? convert_to_eulerian(sub, sub_res) : resample_eulerian(sub, sub_res)
+end
+
+# The stored data of `params` (`load_sim_data(params, Val(:raw))`), read once per load into `raw`
+function _stored_raw!(raw::Ref{Any}, params)
+    isnothing(raw[]) && (raw[] = load_sim_data(params, Val(:raw)))
+    return raw[]
+end
+
+# The number of stored snapshots from the run's metadata (`get_sim_data_info`), or `nothing` if it doesn't say it for
+# the time axis `D` (as `_stored_steps` counts them: the time axis the last of the run's axes)
+function _info_steps(info, D::Int)
+    (!isnothing(info) && hasproperty(info, :n_steps) && hasproperty(info, :time_dim) && hasproperty(info, :dim_keys) &&
+     hasproperty(info, :kind) && info.kind in (:eulerian, :lagrangian)) || return nothing
+    isnothing(info.time_dim) && return 0
+    (length(info.dim_keys) == D && info.dim_keys[D] == info.time_dim) || return nothing
+    info.kind === :eulerian && length(info.shape) != D && return nothing
+    return Int(info.n_steps)
 end
 
 # The number of stored snapshots of data with the time axis `D` (grid or particles), 0 for anything else.

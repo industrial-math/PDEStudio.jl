@@ -7797,6 +7797,58 @@ ingroup("rendering") && @testset "Handover fixes A: tick labels, 3D ticks, aspec
         @test isfile(studio_snapshot(joinpath(png_dir, "title.png")))
     end
 
+    @testset "grids at their own points: the run's own axes and time axis, one raw read" begin
+        fresh_studio!()
+        g = collect(range(0.0, 1.0; length = 403))
+        tmpl(p) = create_sim_data(g, g, p).domain
+        # a run over other axes than the template (r instead of x): an explicit resolution is used exactly, a coarser
+        # axis is kept, an uneven finer one warns
+        fine = create_sim_data(g .^ 2, g, create_param_dict(:hfa => :fine); dims = :r)
+        coarse = create_sim_data([0.0, 0.1, 0.4, 0.5, 1.0], [1.0, 2.0, 3.0, 4.0, 5.0], create_param_dict(:hfa => :coarse); dims = :r)
+        foreach(save_sim_data, (fine, coarse))
+        set_allowed_dims!((:x, :r, :y, :z, :t))
+        d = P._load_for_display(coarse.params, tmpl(create_param_dict(:hfa => :t)), Val(:eulerian))
+        @test length(d.axes[1]) == 5
+        set_resolution!(:r, 10)
+        d = P._load_for_display(coarse.params, tmpl(create_param_dict(:hfa => :t)), Val(:eulerian))
+        @test length(d.axes[1]) == 10                                   # (it kept 5 points before)
+        reset_manager!(); set_allowed_dims!((:x, :r, :y, :z, :t))
+        empty!(manager.resample_notes)
+        d = P._load_for_display(fine.params, tmpl(create_param_dict(:hfa => :t)), Val(:eulerian))
+        @test length(d.axes[1]) == 100 && manager.resample_notes == ["r: 403 uneven points → 100 even ones"]
+        empty!(manager.resample_notes)
+        # static x-y data against a template whose y is time: drawn at its own 2 × 3 points (it grew to 2 × 100)
+        st = create_sim_data(([0.0, 1.0], [0.0, 0.4, 1.0]), [i + j for i in [0.0, 1.0], j in [0.0, 0.4, 1.0]],
+                             create_param_dict(:hfa => :static))
+        tr = create_sim_data([0.0, 1.0], [i + j for i in [0.0, 1.0], j in [0.0, 0.4, 1.0]], [0.0, 0.4, 1.0],
+                             create_param_dict(:hfa => :transient); dims = :x, time_dim = :y)
+        save_sim_data(st)
+        @test size(P._load_for_display(st.params, tr.domain, Val(:eulerian)).u) == (2, 3)
+
+        # the stored data is read once for the warning and the snapshots (the count of snapshots from the metadata)
+        C = PDEStudioCore
+        src = read(joinpath(dirname(pathof(C)), "IOUtils.jl"), String)
+        pos = first(findfirst("function _load_key(", src))
+        def = src[pos:prevind(src, last(Meta.parse(src, pos)))]
+        reads = String[]
+        @eval C _HFA_READS = $reads
+        try
+            Base.include_string(C, replace(def, "\n" => "\n    push!(_HFA_READS, String(key))\n"; count = 1), "hfa_count_reads.jl")
+            tg = create_sim_data((g .^ 2, g), [a + b + c for a in g, b in g, c in (0.0, 1.0, 2.0)], [0.0, 1.0, 2.0],
+                                 create_param_dict(:hfa => :transient_grid))
+            save_sim_data(tg)
+            reset_manager!()
+            set_resolution!(:t, 2)   # (fewer than the stored snapshots: they are picked from the raw data)
+            empty!(reads)
+            d = P._load_for_display(tg.params, tg.domain, Val(:eulerian))
+            @test size(d.u) == (100, 100, 2) && count(==("raw"), reads) == 1   # (three reads before)
+            @test !isempty(manager.resample_notes)
+        finally
+            Base.include_string(C, def, "IOUtils.jl")
+            empty!(manager.resample_notes)
+        end
+        reset_manager!()
+    end
     reset_plotter!(); reset_manager!()
 end
 ingroup("figures-1") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin

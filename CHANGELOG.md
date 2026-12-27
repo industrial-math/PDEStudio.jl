@@ -71,6 +71,11 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   the tallest plot) for every plot; they give the plot area as drawn now. Plots without an aspect are as before.
 - **An explicit `LaTeXString` the math engine can't lay out** (`studio_option!(:labels, :title, L"…")` with a malformed
   formula) is drawn as text instead of failing the redraw, as a plain text already was.
+- **Grids at their own points, also for runs over other axes than the configuration's** (a method on `r` next to one
+  on `x`): a resolution set with `set_resolution!` is used exactly and the warning about uneven points resampled
+  appears, as for the other runs. The time axis comes from the run itself, so static x–y data next to a template whose
+  y is time keeps its own points instead of growing to the display resolution. A cold load of a grid reads its stored
+  data once for the warning and the snapshots (it read it up to three times).
 
 ## 0.9.7 - 2026-12-27
 
