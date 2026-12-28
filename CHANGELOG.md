@@ -4,6 +4,8 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.9.8 - 2026-12-28
+
 ### Added
 
 - **Equal aspect of 2D plots.** The look option `axis_general.aspect` (`:auto`, the default, or `:equal`; a row with
