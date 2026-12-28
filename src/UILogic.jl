@@ -3241,7 +3241,8 @@ function _scatter_shows_values(p)
     sized(m) = m isa Real ? isfinite(m) && m > 0 : m isa Makie.VecTypes ? all(x -> isfinite(x) && x > 0, m) : true
     persize = ms isa AbstractVector && length(ms) == length(pts)
     persize || sized(ms) || return false
-    shown(i) = placed(pts[i]) && (!persize || sized(ms[i]))
+    inview = _scatter_in_view(p, pts, ms, persize)   # (`nothing`: the view can't be read, every point counts)
+    shown(i) = placed(pts[i]) && (!persize || sized(ms[i])) && (isnothing(inview) || inview[i])
     visible(c) = try
         Makie.alpha(Makie.to_color(c)) > 0
     catch
@@ -3271,6 +3272,41 @@ function _scatter_shows_values(p)
     col isa AbstractArray || return seen(col) && any(shown, eachindex(pts))   # (one colour for all)
     length(col) == length(pts) || return any(shown, eachindex(pts))
     return any(i -> shown(i) && seen(col[i]), eachindex(pts))
+end
+
+# Which markers of a scatter reach into the visible area of its axis (its scene, in pixels: the position projected
+# with the axis' scale and limits, the marker's size around it, so a marker crossing the edge counts), or `nothing`
+# when that can't be read here. A cloud whose particles all lie outside the axis limits draws nothing.
+function _scatter_in_view(p, pts, ms, persize)
+    try
+        to_value(p.space) === :data || return nothing
+        mspace = to_value(p.markerspace)
+        mspace in (:pixel, :data) || return nothing
+        w, h = Makie.widths(Makie.viewport(Makie.parent_scene(p))[])
+        (w > 0 && h > 0 && eltype(pts) <: Makie.VecTypes && !isempty(pts)) || return nothing
+        P = collect(pts)
+        c = Makie.plot_to_screen(p, P)
+        # (the extent around the centre: the whole marker size each way, more than it covers, so no visible marker
+        # is missed; in data space projected like the position)
+        size1(m) = m isa Real ? Float64(m) : m isa Makie.VecTypes ? Float64(maximum(m)) : Inf
+        reach = if mspace === :pixel
+            [(r = size1(persize ? ms[i] : ms); (r, r)) for i in eachindex(P)]
+        else
+            d = [(r = size1(persize ? ms[i] : ms); typeof(P[i])(ntuple(_ -> r, length(P[i])))) for i in eachindex(P)]
+            hi, lo = Makie.plot_to_screen(p, P .+ d), Makie.plot_to_screen(p, P .- d)
+            [(max(abs(hi[i][1] - c[i][1]), abs(lo[i][1] - c[i][1])), max(abs(hi[i][2] - c[i][2]), abs(lo[i][2] - c[i][2])))
+             for i in eachindex(P)]
+        end
+        return map(eachindex(P)) do i
+            (x, y), (rx, ry) = c[i], reach[i]
+            # (a position or extent the projection can't give, e.g. beyond a log scale: counted as seen)
+            all(isfinite, (x, y, rx, ry)) || return true
+            return x + rx >= 0 && x - rx <= w && y + ry >= 0 && y - ry <= h
+        end
+    catch e
+        e isa InterruptException && rethrow()
+        return nothing
+    end
 end
 
 # The setting of computing the user has: while stored runs are shown, what the next configuration gets
