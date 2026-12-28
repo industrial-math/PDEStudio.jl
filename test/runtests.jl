@@ -1765,17 +1765,21 @@ ingroup("agent") && @testset "PDEStudio: Scripting and agent API (headless)" beg
     studio_option!(:plot_style, :colors, (:red, 0.5))                     # one colour (with transparency): a list of one
     @test studio_options(:plot_style)[:colors] == [(:red, 0.5)]
     studio_option!(:plot_style, :colors, PDEStudio.MASTER_UI_DICT[:plot_style][:colors])
-    studio_option!(:x_axis_1d, :tick_format, "{:nope")                    # a drawing that fails says so
+    # (a tick format that can't label numbers is refused, see "Handover fixes 2"; a drawing failure is made here by a
+    # value no check lets through, written into the look directly)
+    @test_throws ArgumentError studio_option!(:x_axis_1d, :tick_format, "{:nope")
+    manager.ui[:x_axis_1d][:scale_offset] = "broken"
+    studio_option!(:x_axis_1d, :grid_visibility, false)                    # a drawing that fails says so
     @test studio_state().status.level === :error
-    studio_option!(:x_axis_1d, :grid_visibility, false)                    # … also when it fails again
+    studio_option!(:x_axis_1d, :grid_visibility, true)                     # … also when it fails again
     @test studio_state().status.level === :error
     studio_reset_view!()                                                  # … also through a reset of the view
     @test studio_state().status.level === :error
-    studio_option!(:x_axis_1d, :tick_format, "default"); studio_option!(:x_axis_1d, :grid_visibility, true)
+    manager.ui[:x_axis_1d][:scale_offset] = 0.0; studio_option!(:x_axis_1d, :grid_visibility, true)
     @test studio_state().status.level !== :error   # (a warning notes code outside the sources)
     PDEStudio._apply_editor_input!(:ui, :x_axis_1d, :tick_format, manager.ui[:x_axis_1d], "\"{:nope\"", nothing)
-    @test studio_state().status.level === :error                           # (the UI tab keeps it too)
-    studio_option!(:x_axis_1d, :tick_format, "default")
+    @test studio_state().status.level === :warn && manager.ui[:x_axis_1d][:tick_format] == "default"   # (the UI tab refuses it too)
+    @test occursin("tick format", studio_state().status.text)
     @test studio_options(:y_axis_1d)[:log_scale] === true && haskey(studio_options(), :labels)
     studio_option!(:y_axis_1d, :log_scale, false)
     studio_reset_view!()
@@ -7688,8 +7692,11 @@ ingroup("rendering") && @testset "Handover fixes A: tick labels, 3D ticks, aspec
         studio_option!(:x_axis_1d, :tick_labels, Dict(1.0 => "one unit"))
         studio_inset!((0.1, 10.0), (3.0, 5.5))
         ia = only(only(values(manager.inset_axes)))
-        out = ia.xtickformat[]([0.1, 1.0, 10.0])
-        @test out[2] == "one unit" && out[[1, 3]] == P._log10_labels([0.1, 10.0])
+        # (the labels Makie draws: its log locator's ticks and labels with the texts overlaid, see "Handover fixes 2")
+        l = ia.finallimits[]
+        vals, out = P.Makie.get_ticks(ia.xticks[], ia.xscale[], ia.xtickformat[], l.origin[1], l.origin[1] + l.widths[1])
+        i1 = findfirst(v -> isapprox(v, 1.0), vals)
+        @test !isnothing(i1) && out[i1] == "one unit" && all(x -> x isa P.Makie.RichText, out[setdiff(eachindex(out), i1)])
         studio_clear_insets!()
 
         # tick values are checked as the Float64 the axis draws: a finite BigFloat beyond it is refused
@@ -7851,6 +7858,132 @@ ingroup("rendering") && @testset "Handover fixes A: tick labels, 3D ticks, aspec
     end
     reset_plotter!(); reset_manager!()
 end
+ingroup("rendering") && @testset "Handover fixes 2: tick matching, inset labels, 3D bounds, tick formats (headless)" begin
+    # Regressions of the re-check of the handover fix round (plans/2026-12-28-recheck-2.md): each check fails without
+    # its fix.
+    fresh_studio!()
+    P = PDEStudio
+    ax() = first(P._plot_axes())
+    png_dir = mktempdir()
+    matches(vals, d) = sort!(P._tick_label_matches(vals, sort!([Float64(k) => v for (k, v) in d]; by = first)); by = first)
+
+    @testset "tick matching: bounded by the local spacing, no ambiguity, no overflow, sorted search" begin
+        # close ticks at a large offset: a value between them names neither (it went to the first candidate)
+        @test isempty(matches([1e12, 1e12 + 10, 1e12 + 20], Dict(1e12 + 15 => "x")))
+        @test isempty(matches([1e12, 1e12 + 10, 1e12 + 20], Dict(1e12 + 12 => "x")))
+        @test matches([1e12, 1e12 + 10, 1e12 + 20], Dict(1e12 + 10 => "x")) == [2 => "x"]
+        # ticks whose spacing overflows: no value in between is eligible at either end
+        @test isempty(matches([-1e308, 1e308], Dict(1.0 => "x")))
+        @test matches([-1e308, 1e308], Dict(1e308 => "x")) == [2 => "x"]
+        # times as numbers of milliseconds: 30 s after a tick isn't that tick
+        Dt = P.Dates   # (PDEStudio's dependency; not one of the test environment)
+        t0 = Dt.DateTime(2026, 1, 1, 1, 0); ms(t) = Float64(Dt.value(t))
+        minutes = ms.([t0, t0 + Dt.Minute(1), t0 + Dt.Minute(5)])
+        @test isempty(matches(minutes, Dict(ms(t0 + Dt.Second(30)) => "x")))
+        @test isempty(matches(minutes, Dict(ms(t0 + Dt.Second(10)) => "x")))
+        @test matches(minutes, Dict(ms(t0 + Dt.Minute(5)) => "x")) == [3 => "x"]
+        # exactly between two ticks: ambiguous, none
+        @test isempty(matches([0.0, 1.0], Dict(0.5 => "x")))
+        # round-off still matches: 0.1 + 0.2 on a tick 0.3, a computed zero tick, a lone tick
+        @test matches([0.0, 0.1, 0.2, 0.3], Dict(0.1 + 0.2 => "x")) == [4 => "x"]
+        @test matches([-0.5, 1e-17, 0.5], Dict(0 => "z")) == [2 => "z"]
+        @test matches([1e12], Dict(1e12 + 1e-4 => "x")) == [1 => "x"]
+        @test isempty(matches([1.0], Dict(2.0 => "x")))                   # (a lone tick: round-off of the value only)
+        # unsorted ticks and repeated ones
+        @test matches([3.0, 1.0, 2.0], Dict(1 => "a", 3 => "c")) == [1 => "c", 2 => "a"]
+        @test matches([1.0, 1.0, 2.0], Dict(1 => "a")) == [1 => "a", 2 => "a"]
+        # 10,000 ticks and as many texts: a sorted search, not a scan per text (231 ms and 728 MB before)
+        n = 10_000
+        vals = collect(1.0:n); d = [Float64(k) => "l$k" for k in 1:n]
+        P._tick_label_matches(vals, d)
+        st = minimum(_ -> (s = @timed(P._tick_label_matches(vals, d)); (s.time, s.bytes)), 1:3)
+        @test length(P._tick_label_matches(vals, d)) == n
+        @test st[1] < 0.05 && st[2] < 20 * 2^20
+        # the labels: the formatter with the texts (nothing changes where nothing matches)
+        f = P._TickLabels(P.Makie.automatic, Pair{Float64, Any}[1e12 + 15 => "x"])
+        @test f([1e12, 1e12 + 10, 1e12 + 20]) == P.Makie.get_ticklabels(P.Makie.automatic, [1e12, 1e12 + 10, 1e12 + 20])
+    end
+
+    @testset "log inset: Makie's own labels, the texts only where they name a tick" begin
+        @eval Main hf2_log(p) = create_sim_data(collect(10 .^ range(-2, 2, length = 41)), collect(range(1.0, 5.0, length = 41)), p)
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :hf2_log)); style = :lines)
+        studio_option!(:x_axis_1d, :log_scale, true)
+        studio_inset!((0.1, 10.0), (1.5, 4.5))
+        ia() = only(only(values(manager.inset_axes)))
+        # (the ticks and labels Makie draws in the inset, from its own locator)
+        function drawn()
+            a = ia(); l = a.finallimits[]
+            v, t = P.Makie.get_ticks(a.xticks[], a.xscale[], a.xtickformat[], l.origin[1], l.origin[1] + l.widths[1])
+            return v, map(repr, t)
+        end
+        stock = drawn()
+        @test length(stock[1]) >= 3 && all(occursin("RichText", s) for s in stock[2])   # (powers of ten)
+        stock_png = read(studio_snapshot(joinpath(png_dir, "inset-stock.png")))
+        # a text for a value the inset has no tick at: every label as before (they became 0.1, 0.316228, …), the
+        # same picture
+        studio_option!(:x_axis_1d, :tick_labels, Dict(123.0 => "absent"))
+        @test drawn() == stock
+        @test read(studio_snapshot(joinpath(png_dir, "inset-unmatched.png"))) == stock_png
+        # a text for a tick of the inset: that label changes, the others stay
+        studio_option!(:x_axis_1d, :tick_labels, Dict(1.0 => "one unit"))
+        v, t = drawn()
+        i1 = findfirst(x -> isapprox(x, 1.0), v)
+        @test v == stock[1] && t[i1] == repr("one unit") && t[setdiff(eachindex(t), i1)] == stock[2][setdiff(eachindex(t), i1)]
+        @test read(studio_snapshot(joinpath(png_dir, "inset-matched.png"))) != stock_png
+        # the main axis's tick format doesn't reach the inset, with texts or without (it did only with texts)
+        studio_option!(:x_axis_1d, :tick_format, "{:.2f}")
+        @test drawn()[2][setdiff(eachindex(t), i1)] == stock[2][setdiff(eachindex(t), i1)]
+        studio_option!(:x_axis_1d, :tick_labels, Dict{Float64, String}())
+        @test drawn() == stock
+        studio_clear_insets!()
+    end
+
+    @testset "3D ticks: the bound tolerance is the rounding of the bounds" begin
+        get(t, lo, hi) = P.Makie.get_tickvalues(P._LimitedTicks(t), lo, hi)
+        @test get([1e9 - 0.5, 1e9, 1e9 + 2048.5], 1e9, 1e9 + 2048) == [1e9]   # (both outer ones were admitted)
+        @test get([1.0, 2.0, 3.0], 1.0 + 4e-16, 3.0 - 4e-16) == [1.0, 2.0, 3.0]   # (rounding at the bounds: kept)
+        @test get([0.65, 1.0, 2.0, 3.0, 3.35], 0.9, 3.1) == [1.0, 2.0, 3.0]
+        @test get([-1e308, 0.0, 1e308], -1e308, 1e308) == [-1e308, 0.0, 1e308]
+        @test get([-1e308, 0.0, 1e308], -1.0, 1.0) == [0.0]                # (the span doesn't overflow)
+    end
+
+    @testset "tick_format is checked: refused when set, the automatic labels for an old invalid one" begin
+        @eval Main hf2_rect(p) = (x = [1.0, 2.0, 3.0]; y = [1.0, 1.5, 2.0];
+                                  create_sim_data((x, y), [a + b for a in x, b in y], p))
+        launch_plotter(SimulationConfig(create_param_dict(:sim_func_name => :hf2_rect)); style = :heatmap_surface)
+        @test ax() isa P.Makie.Axis3
+        for (scope, bad) in ((:x_axis_nd, "{"), (:z_axis_3d, "{:d}"), (:y_axis_1d, "{:nope"))
+            err = try studio_option!(scope, :tick_format, bad); nothing catch e; e end
+            @test err isa ArgumentError && occursin("tick format", err.msg)
+            @test studio_options(scope)[:tick_format] == "default"
+        end
+        @test ax().xtickformat[] === P.Makie.automatic   # (a formatter that throws was installed)
+        studio_option!(:x_axis_nd, :tick_format, "{:.2f}")
+        @test ax().xtickformat[] == "{:.2f}"
+        # the UI tab refuses it as well
+        P._apply_editor_input!(:ui, :x_axis_nd, :tick_format, manager.ui[:x_axis_nd], "\"{\"", nothing)
+        @test manager.ui[:x_axis_nd][:tick_format] == "{:.2f}" && studio_state().status.level === :warn
+        # a format kept in the look by an older version: the automatic labels, the drawing works
+        @test P._ui_tick_format(Dict{Symbol, Any}(:tick_format => "{"), false) === P.Makie.automatic
+        manager.ui[:x_axis_nd][:tick_format] = "{"
+        studio_option!(:x_axis_nd, :grid_visibility, true)
+        @test ax().xtickformat[] === P.Makie.automatic && studio_state().status.level !== :error
+        @test isfile(studio_snapshot(joinpath(png_dir, "axis3-old-format.png")))
+        # … and one in a state file written before: refused with a warning when read
+        manager.ui[:x_axis_nd][:tick_format] = "{:.3f}"
+        files = studio_export("hf2_state"; formats = [:png])
+        state = only(filter(f -> endswith(f, ".csv") || endswith(f, ".toml"), files))
+        text = read(state, String)
+        @test occursin("{:.3f}", text)
+        write(state, replace(text, "{:.3f}" => "{"))
+        reset_plotter!(); reset_manager!()
+        logs = first(Test.collect_test_logs(() -> P.load_and_apply_csv!(state); min_level = Base.CoreLogging.Warn))
+        @test any(l -> occursin("tick_format", string(l.message)) && occursin("tick format", string(l.message)), logs)
+        @test studio_options(:x_axis_nd)[:tick_format] == "default"
+    end
+    reset_plotter!(); reset_manager!()
+end
+
 ingroup("figures-1") && @testset "Panel renderer seam: a state CSV drawn into a cell, frozen and read-only (headless)" begin
     # Phase 1 of the publication figures (plans/2026-12-25-review-publication-plan.md §5): the private
     # `_render_panel!` / `_render_panel_csv!` draw what the export draws into a layout of another figure.

@@ -93,12 +93,22 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 - **Tick labels of one's own land on their own ticks.** `tick_labels` with several values set only the first one
   (`Dict(1 => "first", 2 => "second", 3 => "third")` drew `first, 2, 3`), and in a wide log or symlog range a value
   could label a neighbouring tick (a text for 0 on `-1e-6`, one for 0.1 on 0.01), since the tolerance grew with the
-  largest tick. Each value now goes to its nearest tick, within round-off of the value and of the tick spacing.
-- **3D axes draw only the ticks of one's own inside their limits** (also after the limits change); before, ticks
-  outside the box were drawn beyond it. The `tick_format` and `scale_offset` of the axis scopes now apply to 3D axes
+  largest tick. Each value now goes to its nearest tick, found by a sorted search (10,000 ticks and texts take a few
+  milliseconds), within round-off of the value and of the tick spacing but at most a millionth of the spacing: close
+  ticks at a large offset (`1e12 + 15` between `1e12 + 10` and `1e12 + 20`, times in milliseconds) don't take a text
+  of a value between them, a value exactly between two ticks labels neither, and ticks such as `[-1e308, 1e308]`
+  don't overflow the spacing.
+- **3D axes draw only the ticks of one's own inside their limits** (also after the limits change, and up to the
+  rounding of the limits only, also at a large offset); before, ticks outside the box were drawn beyond it. The `tick_format` and `scale_offset` of the axis scopes now apply to 3D axes
   as well (before, 3D axes always drew Makie's own labels, also with `tick_labels`).
 - **A text of one tick no longer changes the other labels of a log inset** (they were written as decimals such as
-  `0.31622777`); the inset keeps the log labels of the main axis.
+  `0.31622777`); the inset keeps its own log labels (Makie's powers of ten) and only the ticks the texts name change.
+  A text for a value the inset has no tick at leaves its labels as they are, and a `tick_format` of the main axis
+  doesn't reach the inset, with or without texts (before this fix round's follow-up the inset took the main axis's
+  format while it had texts).
+- **An invalid `tick_format` is refused** (`studio_option!`, the UI tab, state files and looks): a format Makie can't
+  label numbers with, such as `"{"` or `"{:d}"`, failed every drawing of a 2D axis and, since 3D axes take the format,
+  of a 3D axis too. A state or look file that holds one draws the automatic labels (reading a state file warns).
 - **Tick values are checked as the axis draws them**: a finite number beyond Float64 (`big"1e500"`) is refused like
   `Inf` instead of drawing a tick at infinity.
 - **Equal-aspect export sizes**: with `axis_general.aspect = :equal` in a comparison grid, `last_export_axes`, the
@@ -109,8 +119,10 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 - **Grids at their own points, also for runs over other axes than the configuration's** (a method on `r` next to one
   on `x`): a resolution set with `set_resolution!` is used exactly and the warning about uneven points resampled
   appears, as for the other runs. The time axis comes from the run itself, so static x–y data next to a template whose
-  y is time keeps its own points instead of growing to the display resolution. A cold load of a grid reads its stored
-  data once for the warning and the snapshots (it read it up to three times).
+  y is time keeps its own points instead of growing to the display resolution. A cold load of a grid that shows fewer
+  snapshots than it stores reads its stored data once for the warning and the picked snapshots (it read it up to
+  three times); a static grid, or one whose stored snapshots are all shown, still reads it once for the warning and
+  once more through PDEStudioCore's conversion (which keeps its conversion cache).
 
 ## 0.9.7 - 2026-12-27
 

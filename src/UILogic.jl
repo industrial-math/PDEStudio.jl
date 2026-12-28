@@ -1453,6 +1453,9 @@ function _invalid_ui_reason(key::Symbol, val)
     key === :log_floor && !(val isa Real && !(val isa Bool) && isfinite(val) && val >= 0) &&
         return "floor of the log scale (a number > 0, or 0 for none)"
     key === :aspect && !(val in ASPECT_MODES) && return "aspect of the 2D plots: :auto or :equal"
+    key === :tick_format && !_valid_tick_format(val) &&
+        return "tick format: \"default\" or a format string for numbers, e.g. \"{:.2f}\" or \"{:.1e}\" (a brace " *
+               "opens a field, written {} or {:spec}; whole-number specs such as {:d} fail on fractional ticks)"
     key === :ticks && !(val isa Union{AbstractVector, Tuple} && all(_finite_tick, val)) &&
         return "list of tick values: [] (automatic) or finite numbers, e.g. [0.01, 0.1, 1, 1000]"
     key === :tick_labels && !(val isa AbstractDict && all(kv -> _finite_tick(first(kv)) && last(kv) isa AbstractString, val)) &&

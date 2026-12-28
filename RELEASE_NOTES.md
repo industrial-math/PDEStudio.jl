@@ -16,6 +16,15 @@ stores the simulations; each note says when a release needs a newer one. Before 
   drawn as mixed text and math where that is safe (set in the math font), else as text.
 - Changed: External Series are drawn in the order added (legend, colours, markers), kept in the new look key
   `series_order`; files written before it draw their series alphabetically, as before.
+- Changed pictures: 3D axes take the `tick_format` and `scale_offset` of their axis scope (before, they drew Makie's
+  labels) and draw ticks of one's own only inside their limits; log insets keep their own powers-of-ten labels when
+  the main axis has `tick_labels`. A state file with a 3D `tick_format` or with insets and `tick_labels` can draw
+  other labels than before.
+- Changed: with `axis_general.aspect = :equal` in a comparison grid, `last_export_axes`, the status line and the
+  render report's `first_axis_box` give each plot's drawn area instead of the row's cell; a figure rerendered from
+  such a state reports other dimensions (the picture is the same).
+- Changed: `tick_format` is checked when set; an invalid one (`"{"`, `"{:d}"`) is refused, and one kept by an older
+  file draws the automatic labels.
 - New: figure panels can name their own store (`[[panel]] save_path`, relative to the manifest); reports of such
   figures are `report_version = 4`, which older versions don't read.
 - Changed: `render_figure` now fails a panel whose blueprint points the save path at another store, and pages whose
