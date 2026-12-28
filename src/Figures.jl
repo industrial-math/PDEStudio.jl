@@ -288,7 +288,7 @@ function _panel_store(bad!, name, dir, given)
         bad!("$name: save_path = $(repr(given)) " * _store_path_ambiguity(dir, given))
     else
         store = normpath(joinpath(dir, given))
-        isdir(joinpath(store, "data")) && return dirname(joinpath(store, "data")), String(given)
+        isdir(joinpath(store, "data")) && return _norm_dir(store), String(given)
         bad!("$name: save_path = $(repr(given)) ($store) is no store: " *
              (isdir(store) ? "it has no data folder with run files" : "no such folder") *
              " (give the folder the studio's save path pointed to when the panel's runs were made)")
@@ -708,7 +708,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
     spec = _read_figure(path)
     fmts = _figure_formats(formats)
     base = _figure_base(spec.path, out)
-    store = abspath(save_path)
+    store = _norm_dir(abspath(save_path))   # (as a panel's own store: `runs/` and `runs` are the same folder)
     # (needed by the panels without a store of their own in the manifest)
     any(p -> isempty(p.store), spec.panels) && !isdir(joinpath(store, "data")) &&
         throw(ArgumentError("save_path = $(repr(save_path)) is no store: it has no data folder with run files " *

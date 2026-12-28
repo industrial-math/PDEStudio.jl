@@ -230,8 +230,15 @@ function _report_path_ok(role::AbstractString, base::AbstractString, path::Abstr
     return true
 end
 
-# A folder's path, normalized, without a trailing `/`
-_norm_dir(x::AbstractString) = (n = normpath(x); length(n) > 1 ? String(rstrip(n, '/')) : n)
+# A folder's path, normalized, without a trailing separator (`seps`: those of the platform, `/` and also `\` on
+# Windows, whose `normpath` keeps a folder's trailing `\`); a root (`/`, `C:\`) stays as it is. Rendering
+# (`_panel_store`) and verification compare stores in this form.
+const _PATH_SEPS = Sys.iswindows() ? ('/', '\\') : ('/',)
+function _norm_dir(x::AbstractString; seps = _PATH_SEPS)
+    n = normpath(x)
+    s = rstrip(n, seps)
+    return isempty(s) || endswith(s, ':') ? n : String(s)
+end
 
 # The path of a panel's CSV relative to the manifest's folder `mdir` (as the report's digest entry has it), from the path
 # the manifest gives (`csv_in_manifest`, e.g. `../paper/heat.csv` for `heat.csv` beside a manifest in `paper/`):
@@ -317,6 +324,16 @@ function _load_report(rfile::AbstractString)
     (panels isa AbstractVector && !isempty(panels) && all(p -> p isa AbstractDict, panels)) ||
         bad("it has no [[panel]] entries")
     mentry = only(e for e in entries if e["role"] == "manifest")
+    if version >= 4   # (the render's store and the manifest, each recorded twice: both copies agree)
+        rs, ds, rman = get(r, "store", nothing), get(d, "store", nothing), get(r, "manifest", nothing)
+        absdir(x) = x isa AbstractString && isabspath(x) && !occursin('\0', x)
+        (absdir(rs) && absdir(ds) && _norm_dir(rs) == _norm_dir(ds)) ||
+            bad("render.store = $(_short(repr(rs), 120)) and digests.store = $(_short(repr(ds), 120)) (the render's " *
+                "store, recorded twice: the same absolute folder expected)")
+        (absdir(rman) && _norm_dir(dirname(rman)) == _norm_dir(mdir) && basename(rman) == mentry["path"]) ||
+            bad("render.manifest = $(_short(repr(rman), 120)) is not the manifest $(_short(repr(mentry["path"]), 80)) " *
+                "in digests.manifest_folder = $(_short(repr(mdir), 120))")
+    end
     want = Dict{Tuple{String, String}, Tuple{String, Vector{String}}}((mentry["base"], mentry["path"]) => ("manifest", String[]))
     ids = String[]
     function use!(role, k, id)
@@ -393,9 +410,16 @@ function _load_report(rfile::AbstractString)
         isnothing(sha) || sha == byname[("manifest", csv)]["sha256"] ||
             bad("panel \"$id\": csv_sha256 is not the sha256 of its CSV's digest entry")
         for f in rfs
-            fsha = get(f, "sha256", nothing)
-            isnothing(fsha) || fsha == byname[runkey(f["name"])]["sha256"] ||
-                bad("panel \"$id\": the sha256 of its run file $(_short(f["name"], 80)) is not that of its digest entry")
+            fsha, e = get(f, "sha256", nothing), byname[runkey(f["name"])]
+            if version >= 4   # (a version 4 render repeats both, from the files it read: present and the entry's)
+                fbytes = get(f, "bytes", nothing)
+                (fsha isa AbstractString && fsha == e["sha256"] && _is_whole(fbytes) && fbytes == e["bytes"]) ||
+                    bad("panel \"$id\": its run file $(_short(f["name"], 80)) repeats sha256 = $(_short(repr(fsha), 80)), " *
+                        "bytes = $(_short(repr(fbytes), 40)); its digest entry has $(e["sha256"]), $(e["bytes"])")
+            else
+                isnothing(fsha) || fsha == e["sha256"] ||
+                    bad("panel \"$id\": the sha256 of its run file $(_short(f["name"], 80)) is not that of its digest entry")
+            end
         end
     end
     if version >= 3   # (the outputs: format, file name, size and SHA-256)
@@ -415,7 +439,7 @@ end
 # Checks the files a report fingerprints, resolved for the manifest `manifest` (whose bytes, read once, are `mbytes`)
 # and the store `store` (`fp`: file -> fingerprint); nothing is drawn or written
 function _verify(manifest::AbstractString, rep::_RenderReport, store::AbstractString, fp, mbytes::AbstractVector{UInt8})
-    manifest, store = normpath(abspath(manifest)), normpath(abspath(store))
+    manifest, store = normpath(abspath(manifest)), _norm_dir(abspath(store))
     dir, data = dirname(manifest), joinpath(store, "data")
     drift = NamedTuple{(:role, :path, :file, :expected, :observed), NTuple{5, String}}[]
     notes = String[]
@@ -425,17 +449,22 @@ function _verify(manifest::AbstractString, rep::_RenderReport, store::AbstractSt
     # or that panels sharing it would now read in different folders, is drift: the binding changed)
     rebound = Dict{String, Vector{String}}()   # (entry path => why each using panel now resolves it elsewhere)
     mdir = string(get(rep.digests, "manifest_folder", dir))
+    # (a link before `..` is judged on the path as the fingerprinted manifest spells it, not on the report's spelling:
+    # `via/../runs` and `runs` are the same folder lexically, but only the first goes through the link `via`)
+    spelled = _manifest_save_paths(mbytes)
     for p in rep.panels
         own = get(p, "save_path_in_manifest", nothing)
         own isa AbstractString || continue
-        why = _store_path_ambiguity(dir, own)
+        given = get(spelled, string(p["id"]), own)
+        _norm_dir(given) == _norm_dir(own) || (given = own)   # (another folder: `_check_report_panels` refuses it)
+        why = _store_path_ambiguity(dir, given)
         for f in p["run_files"]
             path = _report_csv_path(mdir, joinpath(own, "data", f["name"]))
             now = normpath(joinpath(dir, own, "data", f["name"]))
             if !isnothing(why)
-                push!(get!(rebound, path, String[]), "panel \"$(p["id"])\": its save_path $(repr(own)) $why")
+                push!(get!(rebound, path, String[]), "panel \"$(p["id"])\": its save_path $(repr(given)) $why")
             elseif now != normpath(joinpath(dir, path))
-                push!(get!(rebound, path, String[]), "panel \"$(p["id"])\": its save_path $(repr(own)) now leads to $now")
+                push!(get!(rebound, path, String[]), "panel \"$(p["id"])\": its save_path $(repr(given)) now leads to $now")
             end
         end
     end
@@ -465,7 +494,7 @@ function _verify(manifest::AbstractString, rep::_RenderReport, store::AbstractSt
     normpath(was) == dir || push!(notes, "the figure was rendered in $was, now it is in $dir: files compared by content " *
                                          "(paths relative to the manifest)")
     was = string(get(d, "store", store))
-    normpath(was) == store || push!(notes, "the report's render used the store $was, this check $store: run files " *
+    _norm_dir(was) == store || push!(notes, "the report's render used the store $was, this check $store: run files " *
                                            "compared by content")
     loaded, now = get(rep.render, "loaded", Dict{String, Any}()), _loaded_versions()
     loaded isa AbstractDict || (loaded = Dict{String, Any}())
@@ -479,6 +508,23 @@ function _verify(manifest::AbstractString, rep::_RenderReport, store::AbstractSt
                          "files, not the code that draws them)")
     end
     return FigureVerification(isempty(drift), manifest, rep.file, store, length(rep.entries), drift, notes)
+end
+
+# The `save_path` of each panel (id => path, as written) in the manifest bytes `mbytes`; unreadable bytes give none
+function _manifest_save_paths(mbytes)
+    out = Dict{String, String}()
+    toml = try
+        TOML.parse(String(copy(mbytes)))
+    catch e
+        e isa InterruptException && rethrow()
+        return out
+    end
+    mp = toml isa AbstractDict ? get(toml, "panel", nothing) : nothing
+    mp isa AbstractVector || return out
+    for x in mp
+        x isa AbstractDict && get(x, "save_path", nothing) isa AbstractString && (out[string(get(x, "id", ""))] = x["save_path"])
+    end
+    return out
 end
 
 # The panels (id, CSV path) of the manifest bytes a report fingerprints must be the report's panels
