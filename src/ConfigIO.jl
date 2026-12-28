@@ -531,13 +531,16 @@ export (`_record_extras!`). A dry run that records the missing runs (`manager.mi
 function _run_simulations(config::SimulationConfig; kwargs...)
     # (`set_compute!(false)`: a dry run, the missing runs are listed; stored runs opened as the configuration are never
     # computed: nothing is written into their files)
+    # (the permission is read before the sources run: a source that calls `set_compute!(true)` sets what later runs
+    # get, never this one)
+    may_compute = _COMPUTE[] && isempty(manager.opened_files)
     within = _blueprint_within(config)
     isnothing(within) || _check_blueprint(manager.blueprint)
     _record_extras!(config, include_sources(config.sources; within = within))
     # (a read-only panel load: the sources that just ran may have switched computing or the cache on, or set another
     # save path; a dry run in the panel's store, or nothing)
     _panel_guard!()
-    compute = _COMPUTE[] && isempty(manager.opened_files) && !_panel_read_only()
+    compute = may_compute && isempty(manager.opened_files) && !_panel_read_only()
     summary = run_all_simulations(config; kwargs..., dry_run = !compute, load_sources = false)
     manager.missing_runs = compute ? ParamDict[] : copy(summary.ran)
     # (what the run resolved, for publication figures: its failed tasks and the files it found)
