@@ -7688,8 +7688,11 @@ ingroup("rendering") && @testset "Handover fixes A: tick labels, 3D ticks, aspec
         studio_option!(:x_axis_1d, :tick_labels, Dict(1.0 => "one unit"))
         studio_inset!((0.1, 10.0), (3.0, 5.5))
         ia = only(only(values(manager.inset_axes)))
-        out = ia.xtickformat[]([0.1, 1.0, 10.0])
-        @test out[2] == "one unit" && out[[1, 3]] == P._log10_labels([0.1, 10.0])
+        # (the labels Makie draws: its log locator's ticks and labels with the texts overlaid, see "Handover fixes 2")
+        l = ia.finallimits[]
+        vals, out = P.Makie.get_ticks(ia.xticks[], ia.xscale[], ia.xtickformat[], l.origin[1], l.origin[1] + l.widths[1])
+        i1 = findfirst(v -> isapprox(v, 1.0), vals)
+        @test !isnothing(i1) && out[i1] == "one unit" && all(x -> x isa P.Makie.RichText, out[setdiff(eachindex(out), i1)])
         studio_clear_insets!()
 
         # tick values are checked as the Float64 the axis draws: a finite BigFloat beyond it is refused

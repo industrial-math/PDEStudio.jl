@@ -916,36 +916,69 @@ struct _TickLabels <: Function
 end
 function (f::_TickLabels)(values)
     base = Makie.get_ticklabels(f.base, values)
+    return _overlay_tick_labels(base, values, f.labels)
+end
+
+# The labels `base` of the tick values `values` with the texts of `labels` (`value => text`) on the ticks they name
+function _overlay_tick_labels(base, values, labels)
     out = Any[l for l in base]
     isempty(values) && return out
-    for (i, label) in _tick_label_matches(values, f.labels)
+    for (i, label) in _tick_label_matches(values, labels)
         out[i] = label
     end
     return out
 end
 
-# The ticks of `values` that the `value => label` pairs `labels` name, as `index => label`: each value goes to its
-# nearest tick if it is equal to it up to round-off, relative to the value and to the spacing of the ticks around
-# it (never to the largest tick, which would let a far-off value of a wide log or symlog range match); a tick named by
-# several values gets the nearest one's text
+# A log axis with Makie's automatic labels (an inset): the values and labels of Makie's own log locator (powers of
+# ten as rich text, which `get_ticklabels` of the automatic formatter can't give: it writes decimals), with the texts
+# on the ticks they name; an override that names no tick leaves every label as Makie draws it
+function Makie.get_ticks(l::Makie.LogTicks, scale::Makie.LogFunctions, f::_TickLabels, vmin, vmax)
+    values, base = Makie.get_ticks(l, scale, f.base, vmin, vmax)
+    return values, _overlay_tick_labels(base, values, f.labels)
+end
+
+# The ticks of `values` that the `value => label` pairs `labels` name, as `index => label`. Each value goes to its
+# nearest tick (found by a sorted search) if it is equal to it up to round-off: within 1e-9 of the value or of the
+# spacing to the neighbouring ticks (a zero tick of a linear range), but at most 1e-6 of that spacing (a value between
+# two close ticks at a large offset, such as 1e12 + 15 between 1e12 + 10 and 1e12 + 20, or 30 s between two minute
+# ticks in milliseconds, names neither), and always within a few units in the last place. A value exactly between two
+# ticks names none; a tick named by several values gets the nearest one's text. Distances and spacings are taken in
+# halves, so that ticks such as [-1e308, 1e308] don't overflow.
 function _tick_label_matches(values, labels)
     ticks = Float64[Float64(v) for v in values]
-    best = Dict{Int, Tuple{Float64, Any}}()   # tick => (distance, label)
+    order = Int[j for j in sortperm(ticks) if isfinite(ticks[j])]
+    sorted = ticks[order]
+    n = length(sorted)
+    best = Dict{Int, Tuple{Float64, Any}}()   # position in `sorted` => (half distance, label)
+    n == 0 && return Pair{Int, Any}[]
+    half_gap(a, b) = abs(a / 2 - b / 2)
     for (k, label) in labels
-        i, d = 0, Inf
-        for (j, t) in enumerate(ticks)
-            isfinite(t) || continue
-            dj = abs(t - k)
-            dj < d && ((i, d) = (j, dj))
-        end
-        i == 0 && continue
-        gaps = Float64[abs(ticks[j] - ticks[i]) for j in (i - 1, i + 1)
-                       if checkbounds(Bool, ticks, j) && isfinite(ticks[j]) && ticks[j] != ticks[i]]
-        tol = max(1e-9 * max(abs(k), abs(ticks[i])), isempty(gaps) ? 0.0 : 1e-9 * minimum(gaps))
+        k = Float64(k)
+        isfinite(k) || continue
+        p = searchsortedfirst(sorted, k)   # (the first tick ≥ k: the nearest is it or the one before)
+        lo, hi = max(p - 1, 1), min(p, n)
+        dlo, dhi = half_gap(sorted[lo], k), half_gap(sorted[hi], k)
+        lo != hi && dlo == dhi && sorted[lo] != sorted[hi] && continue   # (exactly between two ticks: ambiguous)
+        i, d = dlo <= dhi ? (lo, dlo) : (hi, dhi)
+        # (the half spacing to the distinct neighbouring ticks; a lone tick: round-off of the value alone)
+        j0 = i; while j0 > 1 && sorted[j0 - 1] == sorted[i]; j0 -= 1; end
+        j1 = i; while j1 < n && sorted[j1 + 1] == sorted[i]; j1 += 1; end
+        gap = min(j0 > 1 ? half_gap(sorted[i], sorted[j0 - 1]) : Inf, j1 < n ? half_gap(sorted[i], sorted[j1 + 1]) : Inf)
+        ulps = 4 * eps(max(abs(k), abs(sorted[i]))) / 2
+        rel = 1e-9 * max(abs(k), abs(sorted[i])) / 2
+        tol = isfinite(gap) ? min(max(min(max(rel, 1e-9 * gap), 1e-6 * gap), ulps), gap / 2) : max(rel, ulps)
         d <= tol || continue
         (!haskey(best, i) || d < first(best[i])) && (best[i] = (d, label))
     end
-    return [i => last(dl) for (i, dl) in best]
+    out = Pair{Int, Any}[]
+    for (i, (_, label)) in best
+        v = sorted[i]
+        # (every tick of that value: duplicates are labelled alike)
+        for j in searchsortedfirst(sorted, v):searchsortedlast(sorted, v)
+            push!(out, order[j] => label)
+        end
+    end
+    return out
 end
 
 # The formatter `base` with the texts of the axis page's `tick_labels` (`base` itself without them)
@@ -986,7 +1019,11 @@ end
 Base.:(==)(a::_LimitedTicks, b::_LimitedTicks) = a.values == b.values
 function Makie.get_tickvalues(t::_LimitedTicks, vmin, vmax)
     lo, hi = minmax(Float64(vmin), Float64(vmax))
-    tol = 1e-9 * max(hi - lo, abs(lo), abs(hi))
+    # (a tick on a bound may miss it by the rounding of the bounds: within 1e-9 of them, but at most 1e-6 of the span,
+    # so a large offset (1e9 + 2048) doesn't admit ticks half a unit outside; and a few units in their last place.
+    # The span in halves: [-1e308, 1e308] doesn't overflow)
+    half_span = hi / 2 - lo / 2
+    tol = max(min(1e-9 * max(abs(lo), abs(hi)), 2e-6 * half_span), 4 * max(eps(lo), eps(hi)))
     return Float64[v for v in t.values if lo - tol <= v <= hi + tol]
 end
 
