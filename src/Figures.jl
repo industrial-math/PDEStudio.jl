@@ -1105,54 +1105,101 @@ function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
     return s, W, ops
 end
 
-# The first two panels (indices in the manifest's order) whose horizontal texts (each tick label, title or label on
-# its own; rotated texts aren't compared) overlap by more than a fifth of the smaller box (and half a unit) both
-# ways, with the largest shift across and along that separates their overlapping texts, in units; or `nothing`
+# The first two panels (indices in the manifest's order) whose texts (each tick label, title or label, also rotated
+# ones such as a y label) have glyphs closer than `_INK_CLEARANCE` units to each other on the page, with the shift
+# across and along that separates all their glyphs (by the clearance), in units; or `nothing`. Glyphs are measured
+# by their ink (FreeType's ink boxes, the glyph's own rotation applied): the font's line height and the advances of
+# blanks (trailing spaces, an empty label) don't count, so texts whose boxes overlap only in unused space pass.
 function _panel_text_clash(drawn)
-    boxes = [_string_boxes(_layout_blocks(target)) for (_, _, target) in drawn]
-    for i in eachindex(boxes), j in (i + 1):lastindex(boxes)
-        ox = oy = 0.0
-        for a in boxes[i], b in boxes[j]
-            x, y = min(a[3], b[3]) - max(a[1], b[1]), min(a[4], b[4]) - max(a[2], b[2])
-            # (the shift that separates the two boxes, the smaller of the two directions: a long label reaching over
-            # a short one needs more than the width they share)
-            # (boxes hold the font's line height, so neighbours whose boxes only touch are fine: the overlap must
-            # be more than a fifth of the smaller box each way)
-            x > max(0.5, 0.2 * min(a[3] - a[1], b[3] - b[1])) && y > max(0.5, 0.2 * min(a[4] - a[2], b[4] - b[2])) && (ox = max(ox, min(a[3] - b[1], b[3] - a[1])); oy = max(oy, min(a[4] - b[2], b[4] - a[2])))
+    texts = [_ink_boxes(_layout_blocks(target)) for (_, _, target) in drawn]
+    c = _INK_CLEARANCE
+    xnear(a, b) = min(a[3], b[3]) - max(a[1], b[1]) > -c
+    ynear(a, b) = min(a[4], b[4]) - max(a[2], b[2]) > -c
+    for i in eachindex(texts), j in (i + 1):lastindex(texts)
+        clash = false
+        for (ua, ga) in texts[i], (ub, gb) in texts[j]
+            xnear(ua, ub) && ynear(ua, ub) || continue   # (strings far apart: their glyphs are, too)
+            clash = any(a -> any(b -> xnear(a, b) && ynear(a, b), gb), ga)
+            clash && break
         end
-        ox > 0 && return (i, j, ox, oy)
+        clash || continue
+        # (the shift of one panel's texts against the other's that separates all their glyphs by the clearance: across,
+        # every pair at the same height must clear, in the cheaper direction; along, every pair side by side)
+        right = left = up = down = 0.0
+        for (_, ga) in texts[i], (_, gb) in texts[j], a in ga, b in gb
+            if ynear(a, b)
+                right = max(right, a[3] - b[1] + c); left = max(left, b[3] - a[1] + c)
+            end
+            if xnear(a, b)
+                up = max(up, a[4] - b[2] + c); down = max(down, b[4] - a[2] + c)
+            end
+        end
+        return (i, j, min(right, left), min(up, down))
     end
     return nothing
 end
 
-# Whether a text's rotation (an angle, a quaternion (x, y, z, w), or one per string) leaves it horizontal
-_unrotated(r) = r isa Real ? iszero(r) : r isa Makie.Quaternion ? all(x -> abs(x) < 1e-6, r.data[1:3]) :
-                r isa AbstractVector ? all(_unrotated, r) : false
+const _INK_CLEARANCE = 0.5   # (units: glyphs of two panels closer than this touch on the page, antialiased)
 
-# The boxes [x0, y0, x1, y1] (units of the page figure) of each string of the visible, unrotated texts of `blocks`
-function _string_boxes(blocks)
-    out = NTuple{4, Float64}[]
+# The visible strings of the texts of `blocks` (units of the page figure), each as (the box around its glyphs, the
+# ink box [x0, y0, x1, y1] of each glyph that has ink); blanks have none, a string of only blanks is left out. A text
+# whose glyphs can't be read here is measured by its string boxes (advances included).
+function _ink_boxes(blocks)
+    out = Tuple{NTuple{4, Float64}, Vector{NTuple{4, Float64}}}[]
     for b in blocks
         hasproperty(b, :blockscene) || continue
         sc = b.blockscene
         sc.visible[] || continue
         for p in sc.plots
             p isa Makie.Text && p.visible[] || continue
-            _unrotated(to_value(p.rotation)) || continue
-            bbs = try
-                Makie.string_boundingboxes(p)
+            strings = try
+                _glyph_ink_boxes(p)
             catch e
                 e isa InterruptException && rethrow()
-                [Makie.boundingbox(p, :data)]
+                nothing
             end
-            for bb in bbs
-                lo, w = Makie.origin(bb), Makie.widths(bb)
-                (w[1] > 0 && w[2] > 0 && all(isfinite, lo) && all(isfinite, w)) || continue
-                push!(out, (lo[1], lo[2], lo[1] + w[1], lo[2] + w[2]))
+            if isnothing(strings)
+                strings = Vector{NTuple{4, Float64}}[]
+                for bb in Makie.string_boundingboxes(p)
+                    lo, w = Makie.origin(bb), Makie.widths(bb)
+                    (w[1] > 0 && w[2] > 0 && all(isfinite, lo) && all(isfinite, w)) || continue
+                    push!(strings, [(lo[1], lo[2], lo[1] + w[1], lo[2] + w[2])])
+                end
+            end
+            for g in strings
+                isempty(g) && continue
+                push!(out, ((minimum(x[1] for x in g), minimum(x[2] for x in g), maximum(x[3] for x in g),
+                             maximum(x[4] for x in g)), g))
             end
         end
     end
     return out
+end
+
+# The ink boxes of the glyphs of a text plot, one list per string, in its marker space (as Makie places them: glyph
+# origin, rotation, offset and the string's position; cf. `Makie.glyph_boundingboxes`, which uses the advance and the
+# font's line height instead of the ink). Lines of LaTeX strings (fraction bars) aren't glyphs and aren't included.
+function _glyph_ink_boxes(p)
+    Makie.register_markerspace_positions!(p)
+    gi, ext, scales = p.glyphindices[], p.glyph_extents[], p.text_scales[]
+    offsets, rots, blocks, pos = p.marker_offset[], p.text_rotation[], p.text_blocks[], p.markerspace_positions[]
+    perblock = length(pos) == length(blocks)
+    return map(enumerate(blocks)) do (k, idxs)
+        boxes = NTuple{4, Float64}[]
+        for i in idxs
+            gi[i] == 0 && continue
+            ink = ext[i].ink_bounding_box
+            s = scales[i]
+            w, o = Makie.widths(ink) .* s, Makie.origin(ink) .* s
+            (w[1] > 0 && w[2] > 0) || continue   # (a blank: no ink)
+            bb = Makie.rotate_bbox(Rect3d(Point3d(o[1], o[2], 0), Vec3d(w[1], w[2], 0)), rots[i]) +
+                 Makie.to_ndim(Point3d, offsets[i], 0) + Makie.to_ndim(Point3d, perblock ? pos[k] : pos[i], 0)
+            lo, ww = Makie.origin(bb), Makie.widths(bb)
+            all(isfinite, lo) && all(isfinite, ww) || continue
+            push!(boxes, (lo[1], lo[2], lo[1] + ww[1], lo[2] + ww[2]))
+        end
+        boxes
+    end
 end
 
 const _EDGE_SLACK = 0.5   # (units a glyph box may reach over the page's edge: Makie's text boxes are float32 lengths)
