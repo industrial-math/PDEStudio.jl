@@ -14,7 +14,7 @@ const _FIGURE_SUFFIX = ".figure.toml"
 const _FIGURE_VERSIONS = (1,)
 const _FIGURE_KEYS = ("version", "unit", "width", "colgap", "rowgap", "margin", "dpi", "background",
                       "tag_fontsize", "tag_font", "tag_color", "min_scale")
-const _PANEL_KEYS = ("id", "csv", "row", "col", "rowspan", "colspan", "tag")
+const _PANEL_KEYS = ("id", "csv", "row", "col", "rowspan", "colspan", "tag", "save_path")
 const _GUIDE_KEYS = ("id", "kind", "members", "edge", "row", "col", "rowspan", "colspan", "collapse")
 const _GUIDE_KINDS = ("legend", "colorbar")
 const _GUIDE_EDGES = ("right", "left", "top", "bottom")
@@ -38,7 +38,11 @@ struct _FigurePanel
     rowspan::Int
     colspan::Int
     tag::String
+    store::String        # (the panel's own store, absolute, from its `save_path`; "": the render's `save_path`)
+    store_given::String  # (its `save_path` as written in the manifest, relative to the manifest's folder)
 end
+_FigurePanel(id, csv, given, row, col, rowspan, colspan, tag) =
+    _FigurePanel(id, csv, given, row, col, rowspan, colspan, tag, "", "")
 
 # A shared guide (`[[guide]]`): one legend or colourbar drawn for its member panels, at an edge of the page (spanning
 # the members' rows or columns) or in a cell of its own
@@ -233,7 +237,9 @@ function _read_figure(path::AbstractString)
             problem = _state_csv_problem(csv)
             isnothing(problem) || bad!("$name: $(repr(given)) ($csv): $problem")
         end
-        push!(panels, _FigurePanel(String(id), csv, String(given), row, col, rowspan, colspan, String(tag)))
+        store, store_given = _panel_store(bad!, name, dir, get(e, "save_path", nothing))
+        push!(panels, _FigurePanel(String(id), csv, String(given), row, col, rowspan, colspan, String(tag), store,
+                                   store_given))
     end
     ids = [p.id for p in panels]
     for id in unique(ids)
@@ -263,6 +269,51 @@ function _read_figure(path::AbstractString)
     isempty(errs) || throw(ArgumentError("invalid figure manifest $(basename(file)):\n  - " * _error_list(errs)))
     return _FigureSpec(file, bytes, version, unit, width, colgap, rowgap, margin, dpi, background, tag_fontsize,
                        Symbol(tf), tag_color, min_scale, panels, guides)
+end
+
+# A panel's own store (`[[panel]] save_path`, `nothing`: none), relative to the manifest's folder `dir` like its CSV
+# (so the tree can move with its stores): the absolute folder and the path as given, or ("", ""). A path that isn't a
+# store (no `data` folder with the run files) goes to `bad!`.
+function _panel_store(bad!, name, dir, given)
+    isnothing(given) && return "", ""
+    if !(given isa AbstractString) || isempty(strip(given))
+        bad!("$name: save_path = $(_short(repr(given), 80)) must be a non-empty text (the folder of a store, holding " *
+             "`data/` with the run files, relative to the manifest's folder)")
+    elseif occursin('\0', given)
+        bad!("$name: save_path = $(_short(repr(given), 80)) contains a NUL character (no path can)")
+    elseif isabspath(given)
+        bad!("$name: save_path = $(repr(given)) must be relative to the manifest's folder (so the tree can move with " *
+             "its stores), e.g. \"../runs\"")
+    elseif !isnothing(_store_path_ambiguity(dir, given))
+        bad!("$name: save_path = $(repr(given)) " * _store_path_ambiguity(dir, given))
+    else
+        store = normpath(joinpath(dir, given))
+        isdir(joinpath(store, "data")) && return _norm_dir(store), String(given)
+        bad!("$name: save_path = $(repr(given)) ($store) is no store: " *
+             (isdir(store) ? "it has no data folder with run files" : "no such folder") *
+             " (give the folder the studio's save path pointed to when the panel's runs were made)")
+    end
+    return "", ""
+end
+
+# Why the folder `given` (relative to `dir`) is ambiguous, or `nothing`: rendering and verification resolve a panel's
+# `save_path` lexically (`normpath`: `a/../b` is `b`), the file system follows a link first (`sym/../b` is `b` beside
+# the link's target). A path with `..` whose two readings are different folders (or only one of them exists) is
+# refused, so the same rule holds everywhere; ordinary links and `../` up from the manifest's folder are fine.
+function _store_path_ambiguity(dir::AbstractString, given::AbstractString)
+    ".." in splitpath(given) || return nothing
+    literal, lexical = joinpath(dir, given), normpath(joinpath(dir, given))
+    real(f) = try
+        ispath(f) ? realpath(f) : nothing
+    catch e
+        e isa InterruptException && rethrow()
+        nothing
+    end
+    rl, rn = real(literal), real(lexical)
+    rl == rn && return nothing
+    return "is ambiguous: `..` after a link leads to $(something(rl, "no folder")) on the file system, but to " *
+           "$lexical when read as a path (a link in it points elsewhere); give the path without going up through " *
+           "the link (e.g. relative to the manifest's folder directly)"
 end
 
 # A position in the page grid and its span (`key`, `spankey` of the table `e`), both whole numbers ≥ 1 that end at row
@@ -408,10 +459,14 @@ function Base.CoreLogging.handle_message(l::_WarnCollector, level, message, _mod
 end
 
 # What to do about a panel that failed, from its error message
-function _panel_repair_hint(msg::AbstractString, store::AbstractString)
+function _panel_repair_hint(msg::AbstractString, store::AbstractString, own::Bool = false)
     (occursin("not in the store", msg) || occursin("can't be shown", msg)) &&
         return "the runs are looked up in $(joinpath(store, "data")): pass the store that holds them " *
-               "(`render_figure(path; save_path = ...)`), or open the CSV in the studio and run it there first"
+               (own ? "(the panel's `save_path` in the manifest)" : "(`render_figure(path; save_path = ...)`, or " *
+                      "the panel's `save_path` in the manifest)") * ", or open the CSV in the studio and run it there first"
+    occursin("set the save path to", msg) &&
+        return "remove `set_save_path!` from the blueprint's code (the panel's runs are taken from " *
+               "$(joinpath(store, "data"))), or name the store that holds them as the panel's `save_path` in the manifest"
     occursin("plot style", msg) &&
         return "open the CSV in the studio, choose one of the supported plot styles and export it again"
     occursin("pending", msg) &&
@@ -430,7 +485,7 @@ end
 
 _panel_error(spec, p, msg, store) =
     ErrorException("figure $(basename(spec.path)): panel \"$(p.id)\" ($(p.csv)): $msg\n  repair: " *
-                   _panel_repair_hint(msg, store))
+                   _panel_repair_hint(msg, isempty(p.store) ? store : p.store, !isempty(p.store)))
 
 # The blueprint a panel CSV names (folder and digest of its code), or an empty table
 function _panel_blueprint(csv::AbstractString)
@@ -447,18 +502,25 @@ end
 # files of its last run (its summary; another dry run only with a PDEStudioCore whose summary lists no files). Fails
 # closed: a file that is gone now, or a list that can't be made, is an error (never a run left out of the report).
 function _panel_run_files(store::AbstractString)
-    names = if !isempty(manager.opened_files)
-        String[basename(f) for f in manager.opened_files]
+    data = joinpath(store, "data")
+    # (the paths as resolved: each one must be a file of the panel's store before only its name is kept, so the files
+    # checked, fingerprinted and reported are the files the panel read)
+    paths = if !isempty(manager.opened_files)
+        String.(manager.opened_files)
     elseif !isnothing(manager.run_file_list)
-        String[basename(f) for f in manager.run_file_list]
+        String.(manager.run_file_list)
     else
         found, why = _run_files(manager.active_config)
         isnothing(why) || error("panel not drawn: its run files can't be listed ($why)")
-        found
+        String[joinpath(data, n) for n in found]
     end
+    elsewhere = filter(f -> !_same_folder(dirname(normpath(abspath(f))), data), paths)
+    isempty(elsewhere) ||
+        error("panel not drawn: $(length(elsewhere)) of its run files were resolved outside its store's data folder " *
+              "$data: " * _short(join(elsewhere, ", "), 300))
+    names = String[basename(f) for f in paths]
     # (every panel draws stored data: a reference needs the domain of a stored run)
     isempty(names) && error("panel not drawn: it uses no run file of the store (nothing a report could fingerprint)")
-    data = joinpath(store, "data")
     gone = filter(n -> !isfile(joinpath(data, n)), names)
     isempty(gone) ||
         error("panel not drawn: $(length(gone)) of its run files are gone from $data after it was drawn: " *
@@ -581,8 +643,11 @@ one page, the page scaled uniformly to the manifest's width. Writes `out.png`, `
   afterwards; an open studio window is refused (close it with `reset_plotter!()`, or render in another Julia
   process). The active Makie backend is restored.
 - Read-only: computing and PDEStudioCore's conversion cache are off, the panels write nothing into the store
-  `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path);
-  the page's files go to `out` (keep it out of stores and source folders). A blueprint's Julia code runs as on *Load*:
+  `save_path` (the folder holding `data/` with the run files the panels use; by default the configured save path;
+  a panel with `save_path` in the manifest uses that store instead, relative to the manifest's folder, and the report
+  names each panel's `store`); the page's files go to `out` (keep it out of stores and source folders). Both stay off
+  for the whole load of a panel, also when its blueprint switches them on, and a blueprint that points the save path
+  at another folder than the panel's store fails the panel. A blueprint's Julia code runs as on *Load*:
   render only figures whose manifest, CSVs, blueprints, store and reports you trust.
 - A panel shows what its CSV chose, or fails: a field or other menu choice the data doesn't offer, a run that is
   missing or can't be read (also one of the stored runs it opened), a reference that can't be evaluated, a comparison
@@ -643,8 +708,9 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
     spec = _read_figure(path)
     fmts = _figure_formats(formats)
     base = _figure_base(spec.path, out)
-    store = abspath(save_path)
-    isdir(joinpath(store, "data")) ||
+    store = _norm_dir(abspath(save_path))   # (as a panel's own store: `runs/` and `runs` are the same folder)
+    # (needed by the panels without a store of their own in the manifest)
+    any(p -> isempty(p.store), spec.panels) && !isdir(joinpath(store, "data")) &&
         throw(ArgumentError("save_path = $(repr(save_path)) is no store: it has no data folder with run files " *
                             "(pass the folder the studio's save path points to)"))
     manager.is_open &&
@@ -675,7 +741,8 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             foreach(f -> _track!(track, "blueprint", f, p.id), _blueprint_files(p.csv))
         end
         foreach(t -> _fingerprint!(hasher, t.file), track.order)
-        stats0 = _store_stats(track.data)
+        # (the stores the panels use, each once: an unused render store isn't read)
+        foreach(st -> merge!(stats0, _store_stats(joinpath(st, "data"))), unique(normpath.(_store_of.(spec.panels, store))))
     end
 
     backend = Makie.current_backend()
@@ -721,12 +788,12 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             axes, run_files, style, compare, raster = try
                 try
                     _restore_window_settings!(session)
-                    _use_store!(store)
+                    _use_store!(_store_of(p, store))
                     Base.CoreLogging.with_logger(collector) do
                         reset_manager!()
                         launch_plotter()
                         drawn_axes = _render_panel_csv!(fig, target, p.csv)
-                        (drawn_axes, _panel_run_files(store), string(manager.widgets[:plot_style].selection[]),
+                        (drawn_axes, _panel_run_files(_store_of(p, store)), string(manager.widgets[:plot_style].selection[]),
                          _panel_compare(), _panel_raster(drawn_axes))
                     end
                 finally
@@ -742,7 +809,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             any(g -> p.id in g.members, spec.guides) && (guide_info[p.id] = _panel_guides(target))
             entry = Dict{String, Any}("id" => p.id, "csv" => p.csv, "csv_in_manifest" => p.given,
                                       "row" => p.row, "col" => p.col, "rowspan" => p.rowspan, "colspan" => p.colspan,
-                                      "tag" => p.tag, "style" => style, "rasterize" => raster,
+                                      "tag" => p.tag, "style" => style, "rasterize" => raster, "store" => _store_of(p, store),
                                       "axes" => length(axes), "run_files" => run_files,
                                       "font_files" => _panel_font_files(), "warnings" => unique(collector.warnings))
             if !isnothing(compare)
@@ -750,6 +817,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
             end
             # (a panel drawn with an equal aspect, `axis_general.aspect`: its height follows its limits)
             any(a -> a isa Axis && a.aspect[] isa DataAspect, axes) && (entry["aspect"] = "equal")
+            isempty(p.store) || (entry["save_path_in_manifest"] = p.store_given)
             isnothing(baseline) || _check_baseline_compare(spec, p, entry, baseline, store)
             push!(drawn, (axes, label, target))
             bp = _panel_blueprint(p.csv)
@@ -845,7 +913,9 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
                                                                [r["operation"] for r in report_guides], fitted),
                                           "loaded" => _loaded_versions(),
                                           "project" => something(Base.active_project(), ""),
-                                          "report_version" => _REPORT_VERSION, "digests" => digests),
+                                          # (4 only with a panel's own store: its run files have base "manifest")
+                                          "report_version" => all(p -> isempty(p.store), spec.panels) ? 3 : 4,
+                                          "digests" => digests),
             "page" => page, "panel" => report_panels)
         isempty(report_guides) || (report["guide"] = report_guides)
         digests && (report["digests"] = _digest_report(track, hasher, store))
@@ -855,7 +925,7 @@ function render_figure(path::AbstractString; out::Union{Nothing, AbstractString}
 
         # everything succeeded: the destinations checked again (now with the run and font files read), then the files
         # moved into place, the report last; a failing move puts back what was there
-        used = [joinpath(store, "data", rf["name"]) for e in report_panels for rf in e["run_files"]]
+        used = [joinpath(e["store"], "data", rf["name"]) for e in report_panels for rf in e["run_files"]]
         _check_destinations(spec, targets, unique([inputs; used; [f for e in report_panels for f in e["font_files"]]]))
         _publish!(files, targets, stage, keep_stage)
         return targets
@@ -1012,12 +1082,124 @@ function _fit_page!(fig, spec, tags, Wp, drawn, guides_drawn)
                    join(["$(side[i]) +$(pt[i]) pt" for i in 1:4 if edge[i] > 0], ", ") *
                    " (the page keeps its width, the panels are scaled to fit)")
     end
+    clash = _panel_text_clash(drawn)   # (texts of two panels on each other: e.g. facing end tick labels after a guide
+    if !isnothing(clash)               # collapsed and gave its space back)
+        i, j, ox, oy = clash
+        a, b = spec.panels[i], spec.panels[j]
+        side = (a.col + a.colspan - 1 < b.col || b.col + b.colspan - 1 < a.col) ? :col : :row
+        gap = side === :col ? spec.colgap : spec.rowgap
+        need = (side === :col ? ox : oy) * s / _LENGTH_UNITS[spec.unit]   # (the overlap in the manifest's unit)
+        hint = ceil(gap + 1.25 * need; sigdigits = 2)   # (a little more than the overlap: the page scale changes too)
+        collapsed = any(g -> g.collapse && (a.id in g.members || b.id in g.members), spec.guides)
+        error("figure $name: texts of panels \"$(a.id)\" and \"$(b.id)\" overlap on the page (e.g. their facing tick " *
+              "labels" * (collapsed ? ", after a collapsed guide gave its space back" : "") * "); nothing was " *
+              "written\n  repair: raise `$(side)gap` in the manifest's [figure] (e.g. $(side)gap = $hint, in " *
+              "$(spec.unit))" * (collapsed ? ", keep the guide's space (`collapse = false`)" : "") * ", or shorten " *
+              "the facing tick labels in the studio")
+    end
     over = _text_overhang(fig)   # (the final layout: text still over the edge, after the last step, fails)
     any(>(_EDGE_SLACK), over) &&
         error("figure $name: text of the page reaches over its edge by $(round(maximum(over); digits = 1)) units " *
               "even after widening the margin; nothing was written\n  repair: set `margin` in the manifest's " *
               "[figure] (e.g. margin = 0.2 cm), or shorten the outermost tick labels or titles in the studio")
     return s, W, ops
+end
+
+# The first two panels (indices in the manifest's order) whose texts (each tick label, title or label, also rotated
+# ones such as a y label) have glyphs closer than `_INK_CLEARANCE` units to each other on the page, with the shift
+# across and along that separates all their glyphs (by the clearance), in units; or `nothing`. Glyphs are measured
+# by their ink (FreeType's ink boxes, the glyph's own rotation applied): the font's line height and the advances of
+# blanks (trailing spaces, an empty label) don't count, so texts whose boxes overlap only in unused space pass.
+function _panel_text_clash(drawn)
+    texts = [_ink_boxes(_layout_blocks(target)) for (_, _, target) in drawn]
+    c = _INK_CLEARANCE
+    xnear(a, b) = min(a[3], b[3]) - max(a[1], b[1]) > -c
+    ynear(a, b) = min(a[4], b[4]) - max(a[2], b[2]) > -c
+    for i in eachindex(texts), j in (i + 1):lastindex(texts)
+        clash = false
+        for (ua, ga) in texts[i], (ub, gb) in texts[j]
+            xnear(ua, ub) && ynear(ua, ub) || continue   # (strings far apart: their glyphs are, too)
+            clash = any(a -> any(b -> xnear(a, b) && ynear(a, b), gb), ga)
+            clash && break
+        end
+        clash || continue
+        # (the shift of one panel's texts against the other's that separates all their glyphs by the clearance: across,
+        # every pair at the same height must clear, in the cheaper direction; along, every pair side by side)
+        right = left = up = down = 0.0
+        for (_, ga) in texts[i], (_, gb) in texts[j], a in ga, b in gb
+            if ynear(a, b)
+                right = max(right, a[3] - b[1] + c); left = max(left, b[3] - a[1] + c)
+            end
+            if xnear(a, b)
+                up = max(up, a[4] - b[2] + c); down = max(down, b[4] - a[2] + c)
+            end
+        end
+        return (i, j, min(right, left), min(up, down))
+    end
+    return nothing
+end
+
+const _INK_CLEARANCE = 0.5   # (units: glyphs of two panels closer than this touch on the page, antialiased)
+
+# The visible strings of the texts of `blocks` (units of the page figure), each as (the box around its glyphs, the
+# ink box [x0, y0, x1, y1] of each glyph that has ink); blanks have none, a string of only blanks is left out. A text
+# whose glyphs can't be read here is measured by its string boxes (advances included).
+function _ink_boxes(blocks)
+    out = Tuple{NTuple{4, Float64}, Vector{NTuple{4, Float64}}}[]
+    for b in blocks
+        hasproperty(b, :blockscene) || continue
+        sc = b.blockscene
+        sc.visible[] || continue
+        for p in sc.plots
+            p isa Makie.Text && p.visible[] || continue
+            strings = try
+                _glyph_ink_boxes(p)
+            catch e
+                e isa InterruptException && rethrow()
+                nothing
+            end
+            if isnothing(strings)
+                strings = Vector{NTuple{4, Float64}}[]
+                for bb in Makie.string_boundingboxes(p)
+                    lo, w = Makie.origin(bb), Makie.widths(bb)
+                    (w[1] > 0 && w[2] > 0 && all(isfinite, lo) && all(isfinite, w)) || continue
+                    push!(strings, [(lo[1], lo[2], lo[1] + w[1], lo[2] + w[2])])
+                end
+            end
+            for g in strings
+                isempty(g) && continue
+                push!(out, ((minimum(x[1] for x in g), minimum(x[2] for x in g), maximum(x[3] for x in g),
+                             maximum(x[4] for x in g)), g))
+            end
+        end
+    end
+    return out
+end
+
+# The ink boxes of the glyphs of a text plot, one list per string, in its marker space (as Makie places them: glyph
+# origin, rotation, offset and the string's position; cf. `Makie.glyph_boundingboxes`, which uses the advance and the
+# font's line height instead of the ink). Lines of LaTeX strings (fraction bars) aren't glyphs and aren't included.
+function _glyph_ink_boxes(p)
+    Makie.register_markerspace_positions!(p)
+    gi, ext, scales = p.glyphindices[], p.glyph_extents[], p.text_scales[]
+    offsets, rots, blocks, pos = p.marker_offset[], p.text_rotation[], p.text_blocks[], p.markerspace_positions[]
+    perblock = length(pos) == length(blocks)
+    return map(enumerate(blocks)) do (k, idxs)
+        boxes = NTuple{4, Float64}[]
+        for i in idxs
+            gi[i] == 0 && continue
+            ink = ext[i].ink_bounding_box
+            s = scales[i]
+            w, o = Makie.widths(ink) .* s, Makie.origin(ink) .* s
+            (w[1] > 0 && w[2] > 0) || continue   # (a blank: no ink)
+            bb = Makie.rotate_bbox(Rect3d(Point3d(o[1], o[2], 0), Vec3d(w[1], w[2], 0)), rots[i]) +
+                 Makie.to_ndim(Point3d, offsets[i], 0) + Makie.to_ndim(Point3d, perblock ? pos[k] : pos[i], 0)
+            lo, ww = Makie.origin(bb), Makie.widths(bb)
+            all(isfinite, lo) && all(isfinite, ww) || continue
+            push!(boxes, (lo[1], lo[2], lo[1] + ww[1], lo[2] + ww[2]))
+        end
+        boxes
+    end
 end
 
 const _EDGE_SLACK = 0.5   # (units a glyph box may reach over the page's edge: Makie's text boxes are float32 lengths)
@@ -1091,6 +1273,9 @@ function _top_protrusion(target)
     top = bb.origin[2] + bb.widths[2]
     return max(0.0, maximum((b[4] for b in _text_boxes(_layout_blocks(target))); init = top) - top)
 end
+
+# The store a panel's runs are looked up in: its own (`[[panel]] save_path`) or the render's
+_store_of(p::_FigurePanel, store::AbstractString) = isempty(p.store) ? store : p.store
 
 # Points the save path at `store` without creating folders in it (PDEStudioCore's `set_save_path!` creates `data/`
 # and `figures/`; the renderer writes nothing into a store)

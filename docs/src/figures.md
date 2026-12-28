@@ -75,6 +75,8 @@ col = 1
 colspan = 2             # spans both columns (optional, default 1)
 rowspan = 1             # rows it spans (optional, default 1)
 tag = "(c)"
+save_path = "../runs-2d"   # the store of this panel's runs, relative to the manifest's folder (optional; default:
+                           # render_figure's save_path; see "Where the data comes from")
 ```
 
 **What a manifest may contain, and why not more.** A plot is reproducible from its state CSV alone: drag the CSV (with
@@ -97,6 +99,10 @@ A manifest is checked before anything is drawn, and refused (an `ArgumentError` 
   counts like a panel; one at an edge adds its own row or column),
 - absolute CSV paths (relative paths keep the folder movable; `../` is fine), missing CSV files, and CSV files that hold
   no configuration (a look only: the studio's *Load* accepts these, but a panel names its own configuration),
+- a panel `save_path` that is empty, not a text, holds a NUL character, is absolute, missing, or no store (a folder
+  without `data/`), or goes up (`..`) through a link to another folder than the path says (`sym/../runs` with `sym` a
+  link: the file system would read `runs` beside the link's target, the path names `runs` beside `sym`; give the
+  path without going up through the link),
 - a file name without the suffix `.figure.toml`,
 - the problems of `[[guide]]` tables listed under *Shared legends and colourbars*.
 
@@ -110,10 +116,22 @@ The error lists the first 20 problems and counts the rest.
   render time: `save_path` of `render_figure`, by default the configured save path (`set_save_path!`). The save path
   recorded in a CSV is only informative. Point the studio and `render_figure` at the same store, so the figure shows
   what the studio shows.
+- **A store per panel** (optional): a panel with `save_path = "…"` in the manifest takes its runs from that store
+  instead, relative to the manifest's folder like `csv` (a figure that combines runs of several stores, one store per
+  panel; one panel still draws one configuration from one store). The store is checked when the manifest is read;
+  `render_figure`'s `save_path` then only serves the panels without one (and needn't be a store if every panel has
+  its own). Move such stores together with the manifest, or keep the relative path valid; the report records each
+  panel's `store` and, for these panels, `save_path_in_manifest`.
 - **Read-only:** `render_figure` computes nothing (computing is off: a missing run is an error) and its panels write
-  nothing into the store (PDEStudioCore's conversion cache is off while the panels are drawn). The page's own files go
-  where `out` (or the manifest) says, also into the store if you put them there: keep them out of stores and source
-  folders. The renderer can't keep a blueprint's Julia code from writing files.
+  nothing into the store (PDEStudioCore's conversion cache is off while the panels are drawn). This holds for the
+  whole load of a panel: a blueprint that calls `set_compute!(true)` or `enable_cache!(true)` still gets a dry run and
+  no conversion appended to a run file (both are switched off again before the run and before each load of run data).
+  The page's own files go where `out` (or the manifest) says, also into the store if you put them there: keep them
+  out of stores and source folders. The renderer can't keep a blueprint's Julia code from writing files itself.
+- **The store is bound.** Every run of a panel is looked up in its store (its own `save_path`, or `render_figure`'s),
+  for the whole load: a blueprint whose code points the save path at another folder (`set_save_path!`) fails the
+  panel, naming both folders, before anything is read from the other one. The run files a panel resolved are checked
+  to lie in its store's `data/` folder; the report, the digests and the checks after drawing use exactly these files.
 - **All of a panel's runs, or none.** A run missing from the store, a run file that can't be read (a failed task of
   the run) or a stored run the CSV opened that isn't there fails the panel; in the studio these are left out with a
   warning, in a figure they never are. The report's run files are those the panel's run actually used.
@@ -133,7 +151,14 @@ The error lists the first 20 problems and counts the rest.
   (e.g. a transform whose values are all NaN, a missing axis choice, a comparison subplot that can't be drawn) fails
   the panel with the studio's reason; only the studio's data plots and External Series count, not reference slopes or
   other lines of the look, and so does an error logged while the panel is drawn (a legend or colourbar
-  that can't be built).
+  that can't be built). A particle cloud counts only with a marker that can be seen: a finite position, a marker size
+  above 0, a colour that isn't transparent (also through the colour map: a map of transparent colours shows
+  nothing) and a place in the view: the marker, with its size around its position, must reach into the axis' visible
+  area (a marker crossing the edge counts). A cloud whose markers have size 0, whose colours are all transparent, or
+  whose particles all lie outside the axis limits, is a plot with only axes.
+- **The plot style the CSV names.** The studio falls back to the first style the data offers when a CSV asks for
+  another (e.g. `:particles_3d` for 2D particles); a panel fails instead, naming both styles. A CSV without the
+  `plot_style` row is drawn with the style the data gives, as before.
 - **Each panel starts from your settings.** The window's mode, dimensions and number of parameter sliders, PDEStudio-
   Core's target module, statistic registry and conversion cache, the error field, computing and the blueprints
   confirmed in this session are taken when `render_figure` starts; every panel starts from them, and whatever its CSV
@@ -260,7 +285,13 @@ collapse = true         # optional: give the space of the members' hidden colour
   the page scale grows). The drawn copy at an edge keeps the gap the members' guides had to their plot areas (so a
   colourbar doesn't touch the plots, also with `colgap = 0`). A legend inside the plot area took no space, so collapsing it changes nothing. Without the
   key (or with `false`) the space is kept, as described above. If only some panels of a row are members, their plot
-  areas may no longer line up with those of the others.
+  areas may no longer line up with those of the others. Panels that come closer may bring facing texts together (a
+  long last x tick label reaching under the next panel's first one, a long y label of the right panel crossing the left
+  panel's tick labels): texts of two panels whose glyphs touch on the page fail the render (with any guides, not only
+  collapsed ones), with a `colgap` (or `rowgap`) that separates them in the repair hint. The check measures the ink of
+  each glyph (rotated texts such as y labels included), not the text's box: the font's line height and blanks (a
+  label padded with spaces) don't count, and glyphs closer than half a unit count as touching. Lines of LaTeX labels
+  (fraction bars) aren't measured, and texts of one panel aren't compared with each other.
 
 **When guides agree.** The checks read the guides as the panels drew them, not the options in the CSVs:
 
@@ -339,14 +370,19 @@ checked against it.
   `path`, relative to the manifest's folder (`base = "manifest"`: the manifest, the panel CSVs, the files of their
   blueprint bundles: `blueprint.csv`, the configuration's source and the files it includes as PDEStudioCore records
   them; a file the code reads otherwise (`read`, a data file, package code) is not an input of the figure) or to the
-  store's `data/` folder (`base = "store"`: the run files the panels actually resolved), or absolute (`base = "file"`: a
+  store's `data/` folder (`base = "store"`: the run files the panels actually resolved; those of a panel with its
+  own `save_path` are relative to the manifest's folder, `base = "manifest"`), or absolute (`base = "file"`: a
   font file a panel names in `axis_general.font`, fingerprinted before the panel is drawn; installed fonts by name and
   Makie's theme are not files of the figure and not fingerprinted). A font file a panel CSV names that is gone fails the
   panel (the studio would draw the default font), also when an earlier render of the session cached it. Every panel also gets `csv_sha256`, a `sha256` per run file, its blueprint's `files` and its
-  `font_files`. The report says `report_version = 3` and `digests = true` in `[render]`. The manifest is read once: the
+  `font_files`. The report says `report_version = 3` (4 when a panel has its own `save_path`; older PDEStudio
+  versions refuse such a report as newer) and `digests = true` in `[render]`. The manifest is read once: the
   bytes drawn are the bytes fingerprinted.
 - **What the digests cover.** One entry per file (by its normalized path; a file several panels use is listed once,
-  read once before and once after drawing). A run file is hashed right after the first panel using it was drawn;
+  read once before and once after drawing). The one exception: a run file that one panel takes from its own
+  `save_path` and another from `render_figure`'s store (the same folder) has one entry per base (`manifest` and
+  `store`), each panel's under its own; the file is still read once before and once after drawing, and verification
+  checks both entries. A run file is hashed right after the first panel using it was drawn;
   until then only its time stamp, size and inode from the start of the render are compared, so a change undone in
   between, or a change in place that keeps size, inode and time stamp, can't be seen. Not covered: the Julia code and
   packages that draw (the report lists their versions), installed fonts and Makie's theme, and files a blueprint reads
@@ -373,8 +409,8 @@ checked against it.
     repair: if the changes are intended, render again with `digests = true` (without `verify`); …
   ```
 
-  A missing file is `observed missing`. A tree moved to another folder (manifest, CSVs and blueprints together) is
-  compared by content and passes; the move, another store and other package versions are listed as `notes`, which
+  A missing file is `observed missing`. A tree moved to another folder (manifest, CSVs and blueprints together, and
+  the panels' own stores if their `save_path` points into it) is compared by content and passes; the move, another store and other package versions are listed as `notes`, which
   don't fail the check (the versions of PDEStudio, PDEStudioCore, Makie and CairoMakie are information: the digests
   check the files, not the code that draws them). A report without digests, or of a newer report version, is refused
   with an `ArgumentError`, and so is a malformed one, before any file it names is opened: a `report_version` that
@@ -385,6 +421,16 @@ checked against it.
   without outputs, or panels other than those of the manifest it fingerprints (checked first, before any other file
   the report names is read). A CSV path written with `..` in the manifest (`../paper/heat.csv` beside it) is resolved
   against the folder the report recorded. Reports of version 2 (without output digests) are still verified.
+  In version 4 reports each panel's `store` must be recorded and be the folder its `save_path_in_manifest` names from
+  the recorded manifest folder (or the render's store for a panel without one), a panel lists each run file once, and
+  the manifest's `save_path` of every panel must be the report's `save_path_in_manifest` (both present or both
+  absent, the same folder): a report whose stores were redirected doesn't describe the manifest. The copies a version
+  4 report holds must agree as well: `render.store` and `digests.store` (the render's store), `render.manifest` and
+  the recorded manifest folder, and each run file's `sha256` and `bytes` in its panel with its digest entry. A link
+  before `..` is judged on the path as the manifest spells it (`via/../runs`), not on the report's spelling. The run files of a
+  panel's own store are looked up where its `save_path` leads from the manifest's folder now, as a render would read
+  them: a recorded path that now leads elsewhere (a tree moved away from a store named as `../old/runs`) is drift
+  ("not the file the panels read now"), also when the files there are unchanged.
 - **`render_figure(path; verify = report)`** (or `verify = true` for `<out>.render.toml`) runs that check first and
   fails before drawing on any drift; after drawing it checks once more against the same report (read once), and the
   input files the render used must be exactly those the report lists (a run file the report lists that the panels no

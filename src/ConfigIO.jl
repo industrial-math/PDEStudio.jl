@@ -531,10 +531,16 @@ export (`_record_extras!`). A dry run that records the missing runs (`manager.mi
 function _run_simulations(config::SimulationConfig; kwargs...)
     # (`set_compute!(false)`: a dry run, the missing runs are listed; stored runs opened as the configuration are never
     # computed: nothing is written into their files)
-    compute = _COMPUTE[] && isempty(manager.opened_files)
+    # (the permission is read before the sources run: a source that calls `set_compute!(true)` sets what later runs
+    # get, never this one)
+    may_compute = _COMPUTE[] && isempty(manager.opened_files)
     within = _blueprint_within(config)
     isnothing(within) || _check_blueprint(manager.blueprint)
     _record_extras!(config, include_sources(config.sources; within = within))
+    # (a read-only panel load: the sources that just ran may have switched computing or the cache on, or set another
+    # save path; a dry run in the panel's store, or nothing)
+    _panel_guard!()
+    compute = may_compute && isempty(manager.opened_files) && !_panel_read_only()
     summary = run_all_simulations(config; kwargs..., dry_run = !compute, load_sources = false)
     manager.missing_runs = compute ? ParamDict[] : copy(summary.ran)
     # (what the run resolved, for publication figures: its failed tasks and the files it found)
@@ -576,6 +582,58 @@ function set_compute!(on::Bool = true)
     return on
 end
 const _COMPUTE = Ref(true)
+
+# --- read-only panel loads (publication figures) ------------------------------------------------------------------
+# A panel of `render_figure` loads its state file with the store bound and nothing written: while `_PANEL_GUARD[]` holds
+# the store (normalized, absolute) of the panel being loaded (`_with_panel_guard`), every operation that would compute,
+# convert or look up runs (`_run_simulations` after its sources ran, the blueprint's build, each load of run data:
+# `_load_run_data`) first calls `_panel_guard!`, which turns computing and PDEStudioCore's conversion cache off again
+# (also when the panel's code switched them on after the load started: it is a dry run, and nothing is appended to a
+# run file) and refuses a save path that the panel's code pointed at another store. The first refusal is kept
+# (`_PANEL_GUARD_ERROR`): an error thrown inside a load that the studio turns into a warning still fails the panel.
+const _PANEL_GUARD = Ref{Union{Nothing, String}}(nothing)
+const _PANEL_GUARD_ERROR = Ref{Union{Nothing, ErrorException}}(nothing)
+
+_panel_read_only() = !isnothing(_PANEL_GUARD[])
+
+# Whether two folders are the same one (lexically, or the same folder on disk through a link)
+_same_folder(a::AbstractString, b::AbstractString) =
+    normpath(a) == normpath(b) || (isdir(a) && isdir(b) && samefile(a, b))
+
+function _panel_guard!()
+    store = _PANEL_GUARD[]
+    isnothing(store) && return nothing
+    _COMPUTE[] && (_COMPUTE[] = false)
+    isdefined(PDEStudioCore, :_ENABLE_CONV_CACHE) && PDEStudioCore._ENABLE_CONV_CACHE[] === true && enable_cache!(false)
+    isnothing(_PANEL_GUARD_ERROR[]) || throw(_PANEL_GUARD_ERROR[])
+    now = normpath(abspath(get_save_path()))
+    _same_folder(now, store) && return nothing
+    _PANEL_GUARD_ERROR[] = ErrorException(
+        "panel not drawn: its code (the blueprint or a source it runs) set the save path to $now, but the panel's " *
+        "runs are looked up in its store $store: a panel's runs come from the store the figure names (refused, " *
+        "nothing was read from $now). Remove `set_save_path!` from the code, or give the folder as the panel's " *
+        "`save_path` in the manifest")
+    throw(_PANEL_GUARD_ERROR[])
+end
+
+# Runs `f()` as a read-only panel load bound to `store` (nested loads keep the outer binding); afterwards the guard is
+# off again, also after an error
+function _with_panel_guard(f, store::AbstractString)
+    isnothing(_PANEL_GUARD[]) || return f()
+    _PANEL_GUARD[], _PANEL_GUARD_ERROR[] = normpath(abspath(store)), nothing
+    try
+        r = f()
+        _panel_guard!()   # (the end of the load: the binding held throughout)
+        return r
+    catch e
+        e isa InterruptException && rethrow()
+        # (a refusal turned into a warning by the load, followed by another error: the refusal is the cause)
+        isnothing(_PANEL_GUARD_ERROR[]) || throw(_PANEL_GUARD_ERROR[])
+        rethrow()
+    finally
+        _PANEL_GUARD[], _PANEL_GUARD_ERROR[] = nothing, nothing
+    end
+end
 
 # Writes what a blueprint folder holds into its `blueprint.csv`: the sources in their order, the other files, what
 # builds the configuration (`file`: the last source; `code`: nothing in the folder, the CSV or a function it names
@@ -835,6 +893,7 @@ function _csv_config(parsed::Dict, raw, filepath::AbstractString)
     end
     blueprint = _blueprint(parsed, raw, filepath)
     base, included = isnothing(blueprint) ? (nothing, String[]) : _build_blueprint(blueprint, basename(filepath))
+    _panel_guard!()   # (a read-only panel load: what the blueprint's code switched)
     _note_missing_statistics!(parsed, filepath)   # (after the blueprint, which may register them)
     _note_missing_run_files!(parsed, filepath)
     has_rows = haskey(parsed, "Simulation") || haskey(parsed, "Object")

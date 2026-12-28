@@ -1,3 +1,7 @@
+# PDEStudioCore's `load_sim_data`, after the guard of a read-only panel load (`_panel_guard!`: the conversion cache
+# off, the panel's store bound)
+_load_run_data(args...) = (_panel_guard!(); load_sim_data(args...))
+
 """
     _template_data(sim_config::SimulationConfig)
 
@@ -15,7 +19,7 @@ function _template_data(sim_config::SimulationConfig)
             does_sim_data_exist(params) || continue
             try
                 # Load via :raw to bypass any resolution requirements
-                return load_sim_data(params, Val(:raw))
+                return _load_run_data(params, Val(:raw))
             catch e
                 _is_interrupt(e) && rethrow()
                 @warn "Failed to load template domain for $m_name." exception = (e, catch_backtrace())
@@ -179,7 +183,8 @@ _is_interrupt(e) = e isa InterruptException ||
 
 function _load_for_display(params::ParamDict, domain, mode::Val)
     try
-        mode === Val(:eulerian) || return load_sim_data(params, mode)
+        _panel_guard!()   # (before the run's file is looked up)
+        mode === Val(:eulerian) || return _load_run_data(params, mode)
         dim_keys, time_dim = Tuple(domain.dim_keys), domain.time_dim
         info = isdefined(PDEStudioCore, :get_sim_data_info) ? (try get_sim_data_info(params) catch; nothing end) : nothing
         # (the run's own axes and time axis, from its metadata: a dataset with other axes than the template's, e.g.
@@ -197,7 +202,7 @@ function _load_for_display(params::ParamDict, domain, mode::Val)
             # (particle data over other axes: at most its own number of points, as before)
             res = Tuple(min(r, Int(n)) for (r, n) in zip(res, info.shape))
         end
-        isnothing(time_dim) && return load_sim_data(params, mode, res)
+        isnothing(time_dim) && return _load_run_data(params, mode, res)
         return _load_snapshots(params, res, findfirst(==(time_dim), dim_keys); raw, info)
     catch e
         _is_interrupt(e) && rethrow()
@@ -293,9 +298,9 @@ function _load_snapshots(params::ParamDict, res::Tuple, D::Int; raw = Ref{Any}(n
         isnothing(nt) && (nt = _stored_steps(_stored_raw!(raw, params), D))
         manager.stored_time_counts[key] = nt
     end
-    nt == 0 && return load_sim_data(params, Val(:eulerian), res)
+    nt == 0 && return _load_run_data(params, Val(:eulerian), res)
     # (PDEStudioCore keeps the stored times when the time resolution is their number, for grids and particles)
-    nt <= res[D] && return load_sim_data(params, Val(:eulerian), Base.setindex(res, nt, D))
+    nt <= res[D] && return _load_run_data(params, Val(:eulerian), Base.setindex(res, nt, D))
     idx = _spread_indices(nt, res[D])
     sub = _select_snapshots(_stored_raw!(raw, params), idx)
     sub_res = Base.setindex(res, length(idx), D)
@@ -304,7 +309,7 @@ end
 
 # The stored data of `params` (`load_sim_data(params, Val(:raw))`), read once per load into `raw`
 function _stored_raw!(raw::Ref{Any}, params)
-    isnothing(raw[]) && (raw[] = load_sim_data(params, Val(:raw)))
+    isnothing(raw[]) && (raw[] = _load_run_data(params, Val(:raw)))
     return raw[]
 end
 
