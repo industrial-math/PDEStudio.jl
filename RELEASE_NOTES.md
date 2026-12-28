@@ -19,7 +19,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
 - New: figure panels can name their own store (`[[panel]] save_path`, relative to the manifest); reports of such
   figures are `report_version = 4`, which older versions don't read.
 - Changed: `render_figure` now fails a panel whose blueprint points the save path at another store, and pages whose
-  panels' texts overlap (e.g. facing tick labels after `collapse = true`; the error suggests a `colgap`); computing
+  panels' texts touch (their glyphs, also rotated y labels: e.g. facing tick labels after `collapse = true`; the
+  error suggests a `colgap`), and panels whose particles all lie outside the axis limits; computing
   and the conversion cache stay off for the whole load of a panel, also when its blueprint switches them on.
 
 ## 0.9.7 - 2026-12-27

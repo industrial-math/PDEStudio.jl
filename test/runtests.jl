@@ -10573,8 +10573,8 @@ ingroup("figures-2") && @testset "Figure handover fixes B: store binding, read-o
     report(files) = P.TOML.parsefile(only(filter(endswith(".render.toml"), files)))
     sha(f) = bytes2hex(open(P.SHA.sha256, f))
     snapshot(dir) = Dict(f => read(joinpath(dir, f)) for f in readdir(dir))
-    function manifest(name, panels; extra = "", guides = "")
-        body = "[figure]\nversion = 1\nunit = \"pt\"\nwidth = 534\n$extra\n"
+    function manifest(name, panels; extra = "", guides = "", width = 534)
+        body = "[figure]\nversion = 1\nunit = \"pt\"\nwidth = $width\n$extra\n"
         for (id, csv, r, c, sp) in panels
             body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = $r\ncol = $c\n" * (isnothing(sp) ? "" : "save_path = $(repr(sp))\n")
         end
@@ -10808,6 +10808,7 @@ ingroup("figures-2") && @testset "Figure handover fixes B: store binding, read-o
         only(r1["panel"])["save_path_in_manifest"] = "sym/../runsA"
         me = only(filter(e -> e["role"] == "manifest", r1["digests"]["file"]))
         me["path"] = "amb.figure.toml"; me["sha256"] = sha(amb); me["bytes"] = filesize(amb)
+        r1["render"]["manifest"] = amb
         ra = joinpath(mktempdir(), "amb.render.toml"); open(io -> P.TOML.print(io, r1), ra, "w")
         v = verify_figure(amb; report = ra)
         @test !v.ok && occursin("is ambiguous", only(v.drift).observed)
@@ -10861,16 +10862,42 @@ ingroup("figures-2") && @testset "Figure handover fixes B: store binding, read-o
         set_save_path!(caller)
         guide(collapse) = "\n[[guide]]\nid = \"bar\"\nkind = \"colorbar\"\nmembers = [\"a\", \"b\"]\nedge = \"right\"\ncollapse = $collapse\n"
         panels = [("a", "ticks.csv", 1, 1, "runsA"), ("b", "ticks.csv", 1, 2, "runsA")]
+        # the glyphs, not their boxes (T77): a long last tick label whose T touches the next panel's ordinary 0.0, and a
+        # right panel's long y label (rotated) crossing the left panel's last tick label, are refused; a label padded
+        # with blanks whose ink is far from the next panel's passes, and so do the ordinary labels
+        text = read(joinpath(paper, "ticks.csv"), String)
+        variant(name, tick; ylabel = nothing) =
+            (t = replace(text, "END OF INTERVAL" => tick);
+             isnothing(ylabel) || (t = replace(t, "UI,labels,y_label,default" => "UI,labels,y_label,$ylabel"));
+             write(joinpath(paper, name * ".csv"), t); name * ".csv")
+        @test occursin("UI,labels,y_label,default", text)
+        plain = variant("t77plain", "1.0")
+        vertical = variant("t77vertical", "1.0"; ylabel = "Pressure measured along the vertical coordinate (Pascal)")
+        cm = 72 / 2.54
+        for (name, tick, b, width, extra, refused) in
+                (("t77pad", "END OF TEST", plain, 19cm, "", true),
+                 ("t77spaces", "1.0" * repeat(" ", 20), plain, 19cm, "", false),
+                 ("t77ordinary", "1.0", plain, 19cm, "", false),
+                 ("t77rotated", "LAST STEP", vertical, 24cm, "colgap = 0", true))
+            mm = manifest(name, [("a", variant(name, tick), 1, 1, "runsA"), ("b", b, 1, 2, "runsA")];
+                          guides = guide(true), width = width, extra = extra)
+            err = errtext(() -> render_figure(mm; formats = [:png]))
+            @test occursin("texts of panels \"a\" and \"b\" overlap", err) == refused
+            @test isfile(joinpath(paper, name * ".png")) == !refused
+            refused && @test occursin(r"colgap = [0-9.]+", err)
+        end
         m = manifest("ends", panels; guides = guide(true))
         err = errtext(() -> render_figure(m; formats = [:png]))
         @test occursin("texts of panels \"a\" and \"b\" overlap", err) && occursin("collapsed guide", err)
         @test !isfile(joinpath(paper, "ends.png"))
-        hint = parse(Float64, match(r"colgap = ([0-9.e+-]+)", err).captures[1])
+        hm = match(r"colgap = ([0-9.e+-]+)", err)
+        @test !isnothing(hm)
+        hint = isnothing(hm) ? 1.0 : parse(Float64, hm.captures[1])   # (no hint: the tests below still run)
         @test hint > 0
         # the hint's gap, and keeping the guide's space, both separate the labels: no x tick label of a meets one of b
-        # (each label's box on the page, taken here from the axes' tick label plots), a's last ends left of b's first
-        tickboxes(ax) = [(o = Makie.origin(bb); w = Makie.widths(bb); (o[1], o[2], o[1] + w[1], o[2] + w[2]))
-                         for bb in Makie.string_boundingboxes(ax.xaxis.elements[:ticklabels])]
+        # (the ink of each label's glyphs on the page, as the check measures it), a's last ends left of b's first
+        tickboxes(ax) = [(minimum(x[1] for x in g), minimum(x[2] for x in g), maximum(x[3] for x in g), maximum(x[4] for x in g))
+                         for g in P._glyph_ink_boxes(ax.xaxis.elements[:ticklabels]) if !isempty(g)]
         meets(a, b) = min(a[3], b[3]) > max(a[1], b[1]) && min(a[4], b[4]) > max(a[2], b[2])
         gaps = Float64[]
         P._FIGURE_PAGE_HOOK[] = fig -> begin
@@ -10899,6 +10926,135 @@ ingroup("figures-2") && @testset "Figure handover fixes B: store binding, read-o
         @test FT.FTFont(fa).family_name == FT.FTFont(fz).family_name && FT.FTFont(fa).style_name == FT.FTFont(fz).style_name
         @test P._same_value(id(fa), id(fcopy))
         @test !P._same_value(id(fa), id(fz))
+    end
+    fresh_studio!()
+end
+
+ingroup("figures-2") && @testset "Figure handover fixes 2: compute permission, report spelling, clipped clouds, v4 copies (T77, headless)" begin
+    # Fix round 2 after the re-check of PR #92 (plans/2026-12-28-recheck-1.md): the click that may not compute, a report
+    # whose store is spelled without the link of the manifest, clouds outside the view, the copies of a v4 report, and
+    # stores written with a trailing separator. (The glyph overlap cases are in the gap test of "fixes B".)
+    P = PDEStudio
+    TOML = P.TOML
+    fresh_studio!()
+    set_figure_path!(mktempdir())
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+    @eval function t77_cloud(p)
+        g = range(0.0, 1.0, length = p[:k])
+        x = vec([SVector(a, b) for a in g, b in g])
+        u = [SVector(q[1] + q[2]) for q in x]
+        return create_sim_data([x, x], [u, u], [0.0, 1.0], p)
+    end
+    @eval t77_cfg(k = 6) = SimulationConfig(create_param_dict(:k => k, :sim_func_name => :t77_cloud),
+                                            create_method_dict(:a => create_param_dict()), [:a])
+    datafiles(store) = isdir(joinpath(store, "data")) ? filter(endswith(".jld2"), readdir(joinpath(store, "data"))) : String[]
+
+    @testset "1: a source that calls set_compute!(true) doesn't make the click that ran it compute" begin
+        store = mktempdir(); set_save_path!(store)
+        launch_plotter()
+        c = t77_cfg()
+        src = joinpath(mktempdir(), "session.jl"); write(src, "set_compute!(true)\n")
+        c.sources = [src]
+        set_sim_config!(c)
+        set_compute!(false)
+        studio_press!(:run)
+        @test isempty(datafiles(store))                    # (nothing computed, nothing written)
+        @test length(P.manager.missing_runs) == 1          # (the run is listed as missing)
+        @test P._COMPUTE[]                                 # (the source's setting is what later clicks get)
+        studio_press!(:run)
+        @test length(datafiles(store)) == 1 && isempty(P.manager.missing_runs)
+        reset_plotter!(); reset_manager!(); set_compute!(true)
+    end
+
+    # fixtures: a store with a run, a panel CSV, a second store of the same name in another folder
+    root = mktempdir()
+    paper = joinpath(root, "paper"); store = joinpath(paper, "runs"); mkpath(paper)
+    set_save_path!(store)
+    launch_plotter(t77_cfg(); style = :particles_2d)
+    studio_export(joinpath(paper, "px"); formats = [:png])
+    # (4: the same cloud with the x axis limits beyond its particles, and with one column of them in view)
+    studio_option!(:x_axis_nd, :lims, [2.0, 3.0]); studio_export(joinpath(paper, "outside"); formats = [:png])
+    studio_option!(:x_axis_nd, :lims, [-0.1, 0.01]); studio_export(joinpath(paper, "sliver"); formats = [:png])
+    reset_plotter!(); reset_manager!(); set_compute!(true)
+    set_save_path!(mktempdir())
+    function manifest(name, panels)
+        body = "[figure]\nversion = 1\nunit = \"pt\"\nwidth = 400\n"
+        for (id, csv, c, sp) in panels
+            body *= "\n[[panel]]\nid = \"$id\"\ncsv = \"$csv\"\nrow = 1\ncol = $c\n" * (isnothing(sp) ? "" : "save_path = $(repr(sp))\n")
+        end
+        file = joinpath(paper, name * ".figure.toml")
+        write(file, body)
+        return file
+    end
+    rewrite(f, file) = (r = TOML.parsefile(file); f(r); open(io -> TOML.print(io, r), file, "w"); file)
+
+    @testset "2: the link before `..` is judged on the manifest's spelling, not on the report's" begin
+        mkpath(joinpath(paper, "via"))
+        m = manifest("via", [("a", "px.csv", 1, "via/../runs")])
+        render_figure(m; formats = [:png], digests = true)
+        rfile = joinpath(paper, "via.render.toml")
+        @test verify_figure(m).ok
+        # `via` becomes a link to other/data, beside which is another store `runs`: `via/../runs` now reads other/runs
+        mkpath(joinpath(paper, "other", "data")); cp(store, joinpath(paper, "other", "runs"))
+        rm(joinpath(paper, "via")); symlink(joinpath(paper, "other", "data"), joinpath(paper, "via"))
+        v = verify_figure(m)
+        @test !v.ok && any(d -> occursin("is ambiguous", d.observed), v.drift)
+        # the report edited to spell the store `runs` (the same folder lexically), manifest and digests untouched
+        rewrite(r -> (only(r["panel"])["save_path_in_manifest"] = "runs"), rfile)
+        v = verify_figure(m)
+        @test !v.ok && any(d -> occursin("its save_path \"via/../runs\" is ambiguous", d.observed), v.drift)
+        res = render_figures([m]; formats = [:png], digests = true, only_stale = true, io = devnull)
+        @test only(res.rows).status === :failed && occursin("is ambiguous", only(res.rows).error)
+        rm(joinpath(paper, "via")); mkpath(joinpath(paper, "via"))
+    end
+
+    @testset "4: a cloud whose particles all lie outside the view is refused; one column in view is drawn" begin
+        err = errtext(() -> render_figure(manifest("outsidefig", [("a", "outside.csv", 1, "runs")]); formats = [:png]))
+        @test occursin("panel \"a\"", err) && occursin("nothing is plotted", err)
+        @test !isfile(joinpath(paper, "outsidefig.png"))
+        @test isfile(first(render_figure(manifest("sliverfig", [("a", "sliver.csv", 1, "runs")]); formats = [:png])))
+    end
+
+    @testset "5: the copies of a v4 report agree: render and digests store, inherited panels, manifest, run files" begin
+        m = manifest("both", [("a", "px.csv", 1, "runs"), ("b", "px.csv", 2, nothing)])
+        render_figure(m; save_path = store, formats = [:png], digests = true)
+        rfile = joinpath(paper, "both.render.toml")
+        good = TOML.parsefile(rfile)
+        @test good["render"]["report_version"] == 4
+        @test verify_figure(m; save_path = store).ok
+        other = joinpath(paper, "other", "runs")
+        cases = [(r -> (r["render"]["store"] = other), "render.store ="),
+                 (r -> (r["panel"][2]["store"] = r["digests"]["store"] = other), "render.store ="),
+                 (r -> (r["render"]["manifest"] = joinpath(other, "both.figure.toml")), "render.manifest ="),
+                 (r -> delete!(first(r["panel"][1]["run_files"]), "sha256"), "repeats sha256 = nothing"),
+                 (r -> (first(r["panel"][1]["run_files"])["bytes"] = 0), "bytes = 0"),
+                 (r -> delete!(first(r["panel"][2]["run_files"]), "bytes"), "bytes = nothing")]
+        for (edit, fragment) in cases
+            r = deepcopy(good); edit(r)
+            f = joinpath(mktempdir(), "both.render.toml"); open(io -> TOML.print(io, r), f, "w")
+            @test occursin(fragment, errtext(() -> verify_figure(m; report = f, save_path = store)))
+        end
+        # (version 3 keeps its own rules: no store copies compared)
+        m3 = manifest("three", [("a", "px.csv", 1, nothing)])
+        r3 = TOML.parsefile(last(render_figure(m3; save_path = store, formats = [:png], digests = true)))
+        @test r3["render"]["report_version"] == 3
+        r3["render"]["store"] = other
+        f3 = joinpath(mktempdir(), "three.render.toml"); open(io -> TOML.print(io, r3), f3, "w")
+        @test verify_figure(m3; report = f3, save_path = store).ok
+    end
+
+    @testset "6: one directory form for stores, with the platform's separators" begin
+        @test P._norm_dir("/a/b/") == "/a/b" && P._norm_dir("/") == "/" && P._norm_dir("a/./b//") == "a/b"
+        # (Windows' separators, given to the helper: a trailing `\` goes, a drive's root stays)
+        win = ('/', '\\')
+        @test P._norm_dir("runs\\"; seps = win) == "runs" && P._norm_dir("runs/\\"; seps = win) == "runs"
+        @test P._norm_dir("C:\\"; seps = win) == "C:\\" && P._norm_dir("runs\\"; seps = ('/',)) == "runs\\"
+        @test P._PATH_SEPS == (Sys.iswindows() ? win : ('/',))
+        # a store given with a trailing separator, in the manifest and to render_figure: recorded without it, verified
+        m = manifest("slash", [("a", "px.csv", 1, "runs/"), ("b", "px.csv", 2, nothing)])
+        r = TOML.parsefile(last(render_figure(m; save_path = store * "/", formats = [:png], digests = true)))
+        @test all(p -> p["store"] == store, r["panel"]) && r["render"]["store"] == store == r["digests"]["store"]
+        @test verify_figure(m; save_path = store * "/").ok && verify_figure(m; save_path = store).ok
     end
     fresh_studio!()
 end

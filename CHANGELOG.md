@@ -32,8 +32,9 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   particles show no value (no particle, or every value missing) fails like a plot with only axes. The render report
   records per panel `rasterize` (the export's resolution factor of rasterised plots in the PDF and SVG, 0 for vectors)
   and, when it is on, `raster_dpi`, the resolution of those images on the page (additive keys). 3D clouds and the
-  other styles are still refused. A cloud whose markers have size 0 or whose colours are all transparent (also
-  through the colour map) fails the same way, and a panel whose CSV asks for a particle style the data doesn't offer
+  other styles are still refused. A cloud whose markers have size 0, whose colours are all transparent (also
+  through the colour map) or whose particles all lie outside the axis limits (a marker crossing the edge counts) fails
+  the same way, and a panel whose CSV asks for a particle style the data doesn't offer
   (`:particles_3d` for 2D particles) fails instead of falling back to another style.
 - **A store per figure panel.** `[[panel]] save_path = "…"` in a figure manifest takes that panel's runs from its own
   store instead of `render_figure`'s `save_path`, relative to the manifest's folder like `csv` (absolute paths, a
@@ -45,9 +46,11 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   `save_path` needn't be a store when every panel has its own. Verification looks up such a panel's run files where
   its `save_path` leads from the manifest's folder now (a recorded path that now leads elsewhere is drift), and a
   version 4 report must agree with the manifest's stores: each panel's `store` recorded, a `save_path` of the manifest
-  only where the report has `save_path_in_manifest` (the same folder), each run file once. A `save_path` holding a NUL
-  character, or one going up (`..`) through a link to another folder than the path says, is refused with the
-  manifest's other problems.
+  only where the report has `save_path_in_manifest` (the same folder), each run file once, and its copies the same
+  (`render.store` and `digests.store`, `render.manifest` and the manifest folder, each run file's `sha256` and `bytes`
+  with its digest entry). A `save_path` holding a NUL character, or one going up (`..`) through a link to another
+  folder than the path says, is refused with the manifest's other problems; verification judges the link on the
+  path as the manifest spells it. Stores given with a trailing separator (also Windows' `\`) are recorded without it.
 
 ### Changed
 
@@ -70,8 +73,9 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   cached), and the caller's settings come back afterwards as before.
 - **Figure pages refuse panels whose texts overlap.** Panels brought closer (a colourbar collapsed with `collapse =
   true`, a small `colgap`) could draw a long tick label of one panel over the first tick label of the next; the page
-  passed because both lay inside it. Horizontal texts (tick labels, titles) of two panels that overlap now fail the
-  render with a `colgap` or `rowgap` that separates them.
+  passed because both lay inside it. Texts (tick labels, titles, also rotated y labels) of two panels whose glyphs
+  touch now fail the render with a `colgap` or `rowgap` that separates them; the check measures the glyphs' ink, so
+  a label padded with spaces or boxes overlapping only in the font's line height pass.
 - **A digested figure reads only the stores its panels use.** `render_figure(...; digests = true)` took the time
   stamps of every run file of its `save_path` even when every panel has a store of its own, so an unreadable unused
   store failed the render; it now reads each store the panels use once. A run file listed under two bases (a panel's

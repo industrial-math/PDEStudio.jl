@@ -152,8 +152,10 @@ The error lists the first 20 problems and counts the rest.
   the panel with the studio's reason; only the studio's data plots and External Series count, not reference slopes or
   other lines of the look, and so does an error logged while the panel is drawn (a legend or colourbar
   that can't be built). A particle cloud counts only with a marker that can be seen: a finite position, a marker size
-  above 0 and a colour that isn't transparent (also through the colour map: a map of transparent colours shows
-  nothing). A cloud whose markers have size 0, or whose colours are all transparent, is a plot with only axes.
+  above 0, a colour that isn't transparent (also through the colour map: a map of transparent colours shows
+  nothing) and a place in the view: the marker, with its size around its position, must reach into the axis' visible
+  area (a marker crossing the edge counts). A cloud whose markers have size 0, whose colours are all transparent, or
+  whose particles all lie outside the axis limits, is a plot with only axes.
 - **The plot style the CSV names.** The studio falls back to the first style the data offers when a CSV asks for
   another (e.g. `:particles_3d` for 2D particles); a panel fails instead, naming both styles. A CSV without the
   `plot_style` row is drawn with the style the data gives, as before.
@@ -284,9 +286,12 @@ collapse = true         # optional: give the space of the members' hidden colour
   colourbar doesn't touch the plots, also with `colgap = 0`). A legend inside the plot area took no space, so collapsing it changes nothing. Without the
   key (or with `false`) the space is kept, as described above. If only some panels of a row are members, their plot
   areas may no longer line up with those of the others. Panels that come closer may bring facing texts together (a
-  long last x tick label reaching under the next panel's first one): texts of two panels that overlap on the page fail
-  the render (with any guides, not only collapsed ones), with a `colgap` (or `rowgap`) that separates them in the
-  repair hint.
+  long last x tick label reaching under the next panel's first one, a long y label of the right panel crossing the left
+  panel's tick labels): texts of two panels whose glyphs touch on the page fail the render (with any guides, not only
+  collapsed ones), with a `colgap` (or `rowgap`) that separates them in the repair hint. The check measures the ink of
+  each glyph (rotated texts such as y labels included), not the text's box: the font's line height and blanks (a
+  label padded with spaces) don't count, and glyphs closer than half a unit count as touching. Lines of LaTeX labels
+  (fraction bars) aren't measured, and texts of one panel aren't compared with each other.
 
 **When guides agree.** The checks read the guides as the panels drew them, not the options in the CSVs:
 
@@ -419,7 +424,10 @@ checked against it.
   In version 4 reports each panel's `store` must be recorded and be the folder its `save_path_in_manifest` names from
   the recorded manifest folder (or the render's store for a panel without one), a panel lists each run file once, and
   the manifest's `save_path` of every panel must be the report's `save_path_in_manifest` (both present or both
-  absent, the same folder): a report whose stores were redirected doesn't describe the manifest. The run files of a
+  absent, the same folder): a report whose stores were redirected doesn't describe the manifest. The copies a version
+  4 report holds must agree as well: `render.store` and `digests.store` (the render's store), `render.manifest` and
+  the recorded manifest folder, and each run file's `sha256` and `bytes` in its panel with its digest entry. A link
+  before `..` is judged on the path as the manifest spells it (`via/../runs`), not on the report's spelling. The run files of a
   panel's own store are looked up where its `save_path` leads from the manifest's folder now, as a render would read
   them: a recorded path that now leads elsewhere (a tree moved away from a store named as `../old/runs`) is drift
   ("not the file the panels read now"), also when the files there are unchanged.
