@@ -132,7 +132,9 @@ must stay byte-identical to `_render_panel!`'s (tested). Facts the seam relies o
   to unshared guides silently; the legend's entry identities come from `manager.legend_ids`.
 - Digests, verification and batches (phase 4, `src/FigureVerify.jl`): `digests = true` fingerprints the input files
   (SHA-256 of the bytes, one report entry per normalized path although a file is read more than once, paths relative to
-  the manifest's folder or the store's `data/`); they are file-change fingerprints, never described as fingerprints of
+  the manifest's folder or the store's `data/`; the one exception: a run file used through a panel's own store and as
+  the render's store has one entry per base, both with the fingerprint of the one read before and the one after
+  drawing); they are file-change fingerprints, never described as fingerprints of
   the plotted values, of the drawing code, or of files a blueprint reads by other means than Core's tracked includes.
   Reports are trusted local provenance (checked for consistency, not authenticated) and hold absolute paths.
   `verify_figure` reads files only (no studio, no writes). A render with digests reads the inputs before and after
