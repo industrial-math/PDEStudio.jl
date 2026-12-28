@@ -1033,7 +1033,33 @@ function _ui_tick_format(ui, signed::Bool)
     off = get(ui, :scale_offset, 0.0)
     off != 0.0 && return _OffsetLabels(Float64(off), signed)
     fmt = get(ui, :tick_format, "default")
-    return fmt == "default" ? Makie.automatic : fmt
+    # (a format that can't label numbers, e.g. "{" kept by a look or state written before it was checked: the
+    # automatic labels instead of a formatter that fails every drawing)
+    return fmt == "default" || !_valid_tick_format(fmt) ? Makie.automatic : fmt
+end
+
+const _TICK_FORMAT_CHECKS = Dict{String, Bool}()   # (format => whether it labels numbers; checked once each)
+const _TICK_FORMAT_LOCK = ReentrantLock()            # (a leaf lock: nothing else is taken while it is held)
+
+# Whether `fmt` is a tick format the axes can label every tick value with: "default", or a format string of Makie
+# (`Format.format`, e.g. "{:.2f}", "{:.1e} m") that formats fractional, negative and large numbers ("{" or "{:d}" fail)
+function _valid_tick_format(fmt)
+    fmt isa AbstractString || return false
+    fmt == "default" && return true
+    key = String(fmt)
+    known = lock(() -> get(_TICK_FORMAT_CHECKS, key, nothing), _TICK_FORMAT_LOCK)
+    isnothing(known) || return known
+    ok = try
+        all(l -> l isa AbstractString, Makie.get_ticklabels(key, [0.5, -2.25, 1.0e10, 0.0]))
+    catch e
+        _is_interrupt(e) && rethrow()
+        false
+    end
+    lock(_TICK_FORMAT_LOCK) do
+        length(_TICK_FORMAT_CHECKS) >= 256 && empty!(_TICK_FORMAT_CHECKS)
+        _TICK_FORMAT_CHECKS[key] = ok
+    end
+    return ok
 end
 
 # The labels of a `scale_offset`: the offset, and each tick's deviation from it ("1.0 + 2.0e-03")
