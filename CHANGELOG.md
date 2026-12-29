@@ -4,6 +4,29 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- **`render_figure` refuses panels whose data all lies outside the axis limits.** The view test that clouds had
+  (0.9.8) now covers every data plot of a 2D axis: lines, scatter lines, stairs and bands need a segment in the view
+  (a segment crossing the view between two points outside it counts), heatmaps, images, surfaces and contours a finite
+  cell in it. A panel where only some curves lie outside (a zoom) is drawn as before; whatever can't be read (3D axes
+  other than clouds, a value a log scale can't show) counts as shown. A single export (*Export*, `studio_export`) of
+  such a plot is still written, with a warning naming the plot and the reason.
+- **`reset_plotter!` says what it does.** Its info line was "Plotter state completely cleared!", but it only closes the
+  window and keeps the configuration, the look options (axis limits, ...), labels and External Series on purpose. The
+  line and the docstring now say so and point to `reset_manager!()`, the full reset; the figure and agent docs say to
+  use it between two panels of a script. No change in behaviour.
+
+### Fixed
+
+- **The refusal of an empty panel names the true reason.** A panel whose particles (or other values) all lie outside
+  the axis limits was refused with the studio's status line ("only axes: no value that can be drawn; the studio says:
+  …"), which said nothing about the cause; it now says "all particles lie outside the axis limits (x: a…b, y: c…d)"
+  (or "all values lie …"). Plots without any value that can be drawn keep the old message.
+- **`render_figure` draws panels with a zoom inset.** The inset's axis was counted as a plot of its own whose curves
+  (copies of its subplot's) were no data, so every panel with an inset was refused ("nothing is plotted in plot 2 of
+  2"). Insets are now left out of the check.
+
 ## 0.9.8 - 2026-12-28
 
 ### Added
