@@ -18,11 +18,16 @@ configuration (one panel), and you edit a panel there.
    Julia's working directory: give an absolute path, or use the path it returns.
 2. **List the panels in a manifest** next to them (`paper/fig3.figure.toml`, see below).
 3. **Close the studio and render:** `reset_plotter!()` (the renderer refuses to run while a studio is open, also a
-   headless one), then `render_figure("paper/fig3.figure.toml")` writes `fig3.png`, `fig3.pdf` and the render report
-   `fig3.render.toml` next to the manifest.
+   headless one; it only closes the window, see below), then `render_figure("paper/fig3.figure.toml")` writes
+   `fig3.png`, `fig3.pdf` and the render report `fig3.render.toml` next to the manifest.
 4. **Edit a panel** by opening its CSV in the studio (*Load*, or `set_sim_config!(abspath("paper/panels/heat.csv"))` and *Run
    Simulation*), changing what you want and exporting it again under the same name. The next `render_figure` uses it;
    the other panels stay exactly as they were.
+
+Between two panels of one script, start the next one with `reset_manager!()`, not only `reset_plotter!()`:
+`reset_plotter!` closes the window but keeps the look options (axis limits, styles, ...), labels and External Series
+for the next `launch_plotter`, so the second panel would inherit the limits and series of the first. `reset_manager!`
+clears them (the save and figure paths and the mode stay).
 
 ```julia
 using PDEStudio
@@ -155,7 +160,13 @@ The error lists the first 20 problems and counts the rest.
   above 0, a colour that isn't transparent (also through the colour map: a map of transparent colours shows
   nothing) and a place in the view: the marker, with its size around its position, must reach into the axis' visible
   area (a marker crossing the edge counts). A cloud whose markers have size 0, whose colours are all transparent, or
-  whose particles all lie outside the axis limits, is a plot with only axes.
+  whose particles all lie outside the axis limits, is a plot with only axes. Every other data plot of a 2D axis must
+  also show something inside the axis limits: a line or band with a segment in the view (a segment crossing the view
+  between two points outside it counts), a heatmap or surface with a finite cell in it. Values outside the limits
+  fail the panel with that reason and the limits ("all values lie outside the axis limits (x: 5.0…6.0, y: …)", for a
+  cloud "all particles lie …"); a plot where only some curves are outside (a zoom) is drawn. Whatever can't be read
+  (3D axes other than clouds, a value a log scale can't show) counts as shown. A single export (*Export*,
+  `studio_export`) of such a plot is written, with the same reason as a warning.
 - **The plot style the CSV names.** The studio falls back to the first style the data offers when a CSV asks for
   another (e.g. `:particles_3d` for 2D particles); a panel fails instead, naming both styles. A CSV without the
   `plot_style` row is drawn with the style the data gives, as before.

@@ -17,6 +17,11 @@ stores the simulations; each note says when a release needs a newer one. Before 
   different; state files and presets keep their stored colours.
 - New: `studio_data(p).series`, and External Series in `studio_rates` and `studio_export_data` (a paper's errors get
   their observed orders like the study's).
+- Stricter: `render_figure` refuses a panel in which a plot's lines, bands, heatmaps or particles all lie outside the
+  axis limits, and says so with the limits; `studio_export` writes such a plot with a warning. Check limits kept from
+  an earlier plot.
+- `reset_plotter!()` only closes the window (options, limits, labels and External Series stay, as before; its info
+  line said otherwise). Use `reset_manager!()` between two panels of a script.
 
 ## 0.9.8 - 2026-12-28
 

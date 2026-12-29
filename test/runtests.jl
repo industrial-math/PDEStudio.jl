@@ -9352,6 +9352,104 @@ ingroup("figures-1") && @testset "Particle styles in render_figure: clouds, 1D p
     fresh_studio!()
 end
 
+ingroup("figures-1") && @testset "Panels with all data outside the axis limits, reset_plotter! message (N4, N5, N1, headless)" begin
+    # Task T80 (plans/2026-12-29-handover-098-triage.md §3.1, §3.2): the view test covers every data plot of a 2D axis,
+    # the refusal names the limits, a single export warns; reset_plotter! says it keeps the look
+    P = PDEStudio
+    M = P.CairoMakie
+    fresh_studio!()
+    errtext(f) = try f(); "" catch e; e isa InterruptException && rethrow(); sprint(showerror, e) end
+
+    # 1. The view of each kind of data plot, in a drawn axis
+    function viewof(build; kind = M.Axis, kw...)
+        f = M.Figure(); ax = kind(f[1, 1]; kw...)
+        build(ax)
+        P.Makie.update_state_before_display!(f)
+        return P._axis_data_view(ax)
+    end
+    lim(ax) = M.limits!(ax, 5, 6, 5, 6)
+    xs = collect(0.0:0.1:1.0)
+    @test viewof(ax -> (M.lines!(ax, xs, sin.(xs)); lim(ax))) === :outside
+    @test viewof(ax -> (M.lines!(ax, xs, 5.5 .+ 0 .* xs); M.limits!(ax, 0, 1, 5, 6))) === :shown
+    @test viewof(ax -> (M.lines!(ax, [0.0, 10.0], [0.0, 10.0]); lim(ax))) === :shown       # (crosses the view, ends outside)
+    @test viewof(ax -> (M.lines!(ax, [0.0, 10.0], [10.0, 0.0]); M.limits!(ax, 8, 9, 8, 9))) === :outside  # (passes it by)
+    @test viewof(ax -> (M.lines!(ax, [5.5, NaN, 0.0], [5.5, NaN, 0.0]); lim(ax))) === :shown  # (a single point inside)
+    @test viewof(ax -> (M.scatterlines!(ax, xs, xs); lim(ax))) === :outside
+    @test viewof(ax -> (M.stairs!(ax, xs, xs); lim(ax))) === :outside
+    @test viewof(ax -> (M.band!(ax, xs, 0 .* xs, 1 .+ 0 .* xs); lim(ax))) === :outside
+    @test viewof(ax -> (M.band!(ax, xs, 0 .* xs, 10 .+ 0 .* xs); M.limits!(ax, 0, 1, 5, 6))) === :shown  # (the view inside the band)
+    @test viewof(ax -> (M.heatmap!(ax, 0:0.5:1, 0:0.5:1, rand(3, 3)); lim(ax))) === :outside
+    @test viewof(ax -> (M.heatmap!(ax, 0:1:10, 0:1:10, rand(11, 11)); lim(ax))) === :shown
+    z = fill(NaN, 11, 11); z[1, 1] = 1.0   # (the only finite cell at (0, 0))
+    @test viewof(ax -> (M.heatmap!(ax, 0:1:10, 0:1:10, z); lim(ax))) === :outside
+    @test viewof(ax -> (M.image!(ax, P.Makie.:(..)(0, 1), P.Makie.:(..)(0, 1), rand(3, 3)); lim(ax))) === :outside
+    @test viewof(ax -> (M.contourf!(ax, 0:0.5:1, 0:0.5:1, rand(3, 3)); lim(ax))) === :outside
+    @test viewof(ax -> (M.scatter!(ax, xs, xs); lim(ax))) === :outside_particles
+    @test viewof(ax -> (M.scatter!(ax, xs, xs; label = "External Series"); lim(ax))) === :outside
+    @test viewof(ax -> (M.scatter!(ax, xs, xs); M.lines!(ax, xs, xs); lim(ax))) === :outside
+    @test viewof(ax -> (M.lines!(ax, xs, sin.(xs)); M.lines!(ax, [5.5, 5.6], [5.5, 5.6]); lim(ax))) === :shown  # (one curve in view)
+    @test viewof(ax -> M.lines!(ax, [1.0, 2.0], [NaN, NaN])) === :empty
+    # (log scale: the projection handles it; a value it can't show counts as seen)
+    @test viewof(ax -> (M.lines!(ax, xs, 1 .+ xs); M.limits!(ax, 0, 1, 10, 1000)); yscale = log10) === :outside
+    @test viewof(ax -> (M.lines!(ax, xs, 1 .+ 100 .* xs); M.limits!(ax, 0, 1, 10, 1000)); yscale = log10) === :shown
+    @test viewof(ax -> (M.lines!(ax, xs, xs .- 0.5); M.limits!(ax, 0, 1, 10, 1000)); yscale = log10) === :shown
+    # (3D axes: only clouds are tested)
+    @test viewof(ax -> (M.lines!(ax, xs, xs, xs); M.limits!(ax, 5, 6, 5, 6, 5, 6)); kind = M.Axis3) === :shown
+    @test P._axis_shows_values(begin
+        f = M.Figure(); ax = M.Axis(f[1, 1]); M.lines!(ax, [1.0, 2.0], [NaN, 1.0]); ax
+    end)
+
+    # 2. Panels: a line plot with limits beyond its curves is refused with the limits; a zoom into one is drawn. The
+    # single export writes it, with a warning.
+    root = mktempdir()
+    store = joinpath(root, "store"); paper = joinpath(root, "paper"); mkpath(paper)
+    set_save_path!(store)
+    studio_headless!()
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    studio_option!(:y_axis_1d, :lims, [5.0, 6.0])
+    @test_logs (:warn, r"Export: nothing is plotted in plot 1 of 1 \(all values lie outside the axis limits \(x: .*y: 5\.0…6\.0\)") match_mode = :any studio_export(joinpath(paper, "lines_out"); formats = [:png])
+    @test isfile(joinpath(paper, "lines_out.png"))
+    studio_option!(:y_axis_1d, :lims, [0.5, 0.6])
+    studio_export(joinpath(paper, "lines_zoom"); formats = [:png])
+    # (a cloud whose particles all lie outside)
+    @eval Main t80_lattice(p) = (g = range(0.05, 0.95, length = 10);
+        x0 = vec([SVector(a, b) for a in g, b in g]); create_sim_data(x0, [sin(2π * q[1]) for q in x0], p))
+    reset_manager!(); set_save_path!(store)
+    launch_plotter(SimulationConfig(Dict{Symbol, Any}(:sim_func_name => :t80_lattice)); style = :particles_2d)
+    studio_option!(:x_axis_nd, :lims, [2.0, 3.0])
+    @test_logs (:warn, r"Export: nothing is plotted in plot 1 of 1 \(all particles lie outside the axis limits \(x: 2\.0…3\.0") match_mode = :any studio_export(joinpath(paper, "cloud_out"); formats = [:png])
+    reset_manager!(); set_save_path!(store)
+    function manifest(name, csv)
+        file = joinpath(paper, name * ".figure.toml")
+        write(file, "[figure]\nversion = 1\nwidth = 8\n[[panel]]\nid = \"a\"\ncsv = \"$csv\"\nrow = 1\ncol = 1\n")
+        return file
+    end
+    state(name) = only(filter(f -> startswith(f, name * ".") && (endswith(f, ".csv") || endswith(f, ".toml")) &&
+                                   !endswith(f, ".figure.toml"), readdir(paper)))
+    err = errtext(() -> render_figure(manifest("fig_out", state("lines_out")); formats = [:png]))
+    @test occursin("panel \"a\"", err) && occursin("nothing is plotted in plot 1 of 1", err)
+    @test occursin("all values lie outside the axis limits (x: ", err) && occursin("y: 5.0…6.0", err)
+    @test !occursin("the studio says", err)
+    @test !isfile(joinpath(paper, "fig_out.png"))
+    err = errtext(() -> render_figure(manifest("fig_cloud", state("cloud_out")); formats = [:png]))
+    @test occursin("all particles lie outside the axis limits (x: 2.0…3.0", err) && !isfile(joinpath(paper, "fig_cloud.png"))
+    @test isfile(first(render_figure(manifest("fig_zoom", state("lines_zoom")); formats = [:png])))
+    # (a zoom inset is no plot of its own: its copied curves aren't the studio's data plots; such panels were refused)
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    studio_inset!((0.1, 0.3), (0.0, 1.0); position = :lt, size = 0.3)
+    logs, _ = Test.collect_test_logs(() -> studio_export(joinpath(paper, "inset"); formats = [:png]))
+    @test !any(r -> occursin("nothing is plotted", string(r.message)), logs)
+    reset_manager!(); set_save_path!(store)
+    @test isfile(first(render_figure(manifest("fig_inset", state("inset")); formats = [:png])))
+
+    # 3. reset_plotter! only closes the window, and says so
+    launch_plotter(test_heat_1d(); style = :lines_1d)
+    studio_option!(:y_axis_1d, :lims, [5.0, 6.0])
+    @test_logs (:info, r"Studio window closed \(options, labels and External Series are kept: reset_manager!\(\) clears them\)") reset_plotter!()
+    @test !occursin("completely cleared", string(@doc reset_plotter!)) && occursin("reset_manager!", string(@doc reset_plotter!))
+    fresh_studio!()
+end
+
 ingroup("figures-2") && @testset "Figure digests, verification and batches: verify_figure, render_figures (headless)" begin
     # Phase 4 of the publication figures (plans/2026-12-25-review-publication-plan.md §1, §3, §5): opt-in SHA-256
     # file-change fingerprints in the render report, explicit verification against a report without rendering, a
