@@ -46,16 +46,22 @@ styles**, or with `studio_option!(:plot_style, key, value)`). They are part of t
 written before them loads with their defaults.
 
 *   **Marker unit (`:marker_unit`):** `:px` (default) draws `marker_size` in pixels; `:spacing` in units of the
-    particle spacing of the drawn run, in data space, so the cloud covers the same part of the plot at every export
-    size. The spacing is PDEStudioCore's `domain.spacing`: for particles the equivalent spacing `(V/N)^(1/DS)` of the
-    box of the particle positions and the largest particle count (for a lattice a little less than the lattice
-    distance, since the box ends at the outer particles), for a grid the geometric mean of its node distances. The size
-    is the marker's drawn extent for Makie's built-in marker shapes (symbols such as `:circle`, `:rect`, `:utriangle`,
-    `:cross`): at `1` (`studio_option!(:plot_style, :marker_size, 1.0)`) a circle is one spacing in diameter and
-    squares (`:rect`) one spacing wide, so the markers of a lattice about touch. A character marker (`'o'`) is sized
-    as a glyph of that font size and draws smaller than one spacing. Markers in data space
-    are ellipses on an axis whose x and y scales differ, and in 3D they get smaller with the distance from the camera.
-    With a sweep over the particle count each run uses its own spacing.
+    particle spacing of the drawn particles, in data space, so the cloud covers the same part of the plot at every
+    export size. For particles the spacing is the median distance of a drawn particle to its nearest neighbour (in
+    the step drawn, before a clip; exact for a lattice, also when the cloud doesn't fill its box or has holes), for a
+    grid the geometric mean of its node distances; with fewer than two distinct particles it is PDEStudioCore's
+    `domain.spacing`. The size is the marker's drawn extent for Makie's built-in marker shapes (symbols such as
+    `:circle`, `:rect`, `:utriangle`, `:cross`): at `1` (`studio_option!(:plot_style, :marker_size, 1.0)`) a circle is
+    one spacing in diameter, so the circles of a lattice touch, and squares (`:rect`) tile the lattice without seams:
+    they are drawn larger by `PDEStudio.RECT_OVERLAP` (3 %) of a spacing plus half a figure unit (1/192 inch) on 2D
+    axes, since squares that only touch show thin lines of the background in PNG and in PDF viewers (with colours
+    that are partly transparent the overlap shows as darker lines). On a 2D axis the automatic limits include the half
+    marker at the border, so the outer squares are drawn whole. A cloud whose spacing varies in space can't tile with
+    one size. A character marker (`'o'`) is sized as a glyph of that font size and draws smaller than one spacing.
+    Markers in data space are stretched on an axis whose x and y scales differ, and in 3D they get smaller with the
+    distance from the camera. With a sweep over the particle count each run uses its own spacing. Switching to
+    `:spacing` keeps `marker_size` as it is (a loaded file draws as stored): a size above 3, such as the pixel default
+    8, is now that many spacings, and the status line and the log say so.
 *   **Categorical colours (`:categorical`):** `true` gives each distinct value of the shown field (e.g. the integer
     `tags` of the boundary patches) its own colour and a legend entry in place of the colorbar. The colours are the
     first ones of a short colour list such as `:Set1_9` or `:tab10` (`:color_map`), otherwise evenly spaced along the

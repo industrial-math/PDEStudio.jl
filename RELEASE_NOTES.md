@@ -6,6 +6,12 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Changed pictures: markers in particle spacings (`marker_unit = :spacing`) use the nearest-neighbour distance of the
+  drawn particles; squares of size 1 now tile without seams, and the axis limits include the half square at the
+  border. Pictures made with `:spacing` since 0.9.7 get markers a few per cent larger and slightly wider limits; one
+  that needed a size such as 1.05 or 1.3 to close the seams can go back to 1. A cloud that doesn't fill its box gets
+  its real spacing (before possibly much larger or smaller markers).
+- New: switching to `:spacing` with a `marker_size` above 3 (the pixel default 8) warns; the size isn't changed.
 - Stricter: `render_figure` refuses a panel in which a plot's lines, bands, heatmaps or particles all lie outside the
   axis limits, and says so with the limits; `studio_export` writes such a plot with a warning. Check limits kept from
   an earlier plot.

@@ -5398,9 +5398,10 @@ any(ingroup, UI_TEST_GROUPS) && @testset "PDEStudio: UI Rendering Integration" b
         @test length(pts()) == 72                                        # (the slab: the two layers at z = 5/12, 7/12)
         type_into!(:clip_axis, ":none")
         @test length(pts()) == 216
-        # markers in spacings
-        type_into!(:marker_unit, ":spacing")
-        @test prim().markerspace[] === :data
+        # markers in spacings (the pixel size 8 kept: a warning in the status line and the log, the size unchanged)
+        @test_logs (:warn, r"particle spacings") match_mode = :any type_into!(:marker_unit, ":spacing")
+        @test prim().markerspace[] === :data && manager.ui[:plot_style][:marker_size] == 8
+        @test studio_state().status.level === :warn && occursin("8 spacings wide", studio_state().status.text)
         press_row!(:marker_unit)                                         # (↺: back to the default)
         @test manager.ui[:plot_style][:marker_unit] === :px && prim().markerspace[] === :pixel
         # categorical colours: the on/off button of the row; the legend replaces the colorbar
@@ -5662,6 +5663,87 @@ ingroup("rendering") && @testset "Bug hunt 2026-12-08: plot rendering (headless)
     @test occursin("upwind", md) && !occursin("Exact", md)
     csv = read(studio_export_data(joinpath(mktempdir(), "conv.csv")), String)
     @test occursin("upwind", csv) && !occursin("Exact", csv)
+end
+
+ingroup("rendering") && @testset "Squares in spacings tile: nearest-neighbour spacing, overlap, border, size warning (N2, N6, headless)" begin
+    # 0.9.8 drew markers in spacings with PDEStudioCore's `(V/N)^(1/DS)`, a fence-post short for a lattice (2.5 % for
+    # n = 40) and far off for a cloud that doesn't fill its box; squares that only touch showed seams; the axis limits cut
+    # the border squares in half; switching to spacings kept the pixel size 8 without a word.
+    fresh_studio!()
+    nn = PDEStudio._nn_spacing
+    g = [SVector(0.1i, 0.1j) for i in 0:9 for j in 0:9]
+    @test isapprox(nn(g), 0.1; rtol = 1e-9)
+    @test isapprox(nn(vcat(g, g)), 0.1; rtol = 1e-9)                                  # (particles at the same place)
+    @test isapprox(nn([SVector(0.1i, 0.1j, 0.1k) for i in 0:5 for j in 0:5 for k in 0:5]), 0.1; rtol = 1e-9)
+    @test isapprox(nn(vcat(g, [SVector(50.0, 50.0)])), 0.1; rtol = 1e-9)              # (a far particle: the median)
+    @test isapprox(nn([Point2f(0.1i, 0.05) for i in 0:20]), 0.1; rtol = 1e-5)         # (a row: one dimension)
+    @test isnan(nn([SVector(0.0, 0.0)])) && isnan(nn([SVector(1.0, 1.0), SVector(1.0, 1.0)]))
+    # shape: :full (an n × n lattice, no bounds), :disk (the lattice points in a disk: the box isn't filled)
+    @eval Main function tile_lattice_2d(p)
+        n = p[:n]; h = 1 / n
+        xs = [SVector(i * h, j * h) for i in 0:n-1 for j in 0:n-1]
+        p[:shape] === :disk && filter!(q -> (q[1] - 0.5)^2 + (q[2] - 0.5)^2 < 0.45^2, xs)
+        return create_sim_data(xs, [1 + 0.2 * sin(2π * q[1]) + 0.3 * q[2] for q in xs], p)
+    end
+    cfg(n, shape) = SimulationConfig(Dict{Symbol, Any}(:sim_func_name => :tile_lattice_2d, :n => n, :shape => shape))
+    ps() = manager.ui[:plot_style]
+    ax() = PDEStudio._plot_axes()[1]
+    # the largest step from a pixel to the lighter of its neighbours two pixels away inside the cloud: a seam
+    function seam(path)
+        img = PDEStudio.Makie.FileIO.load(path)
+        gr = [Float64(PDEStudio.Makie.Colors.Gray(c)) for c in img]
+        H, W = size(gr)
+        return maximum(max(gr[y, x] - max(gr[y, x-2], gr[y, x+2]), gr[y, x] - max(gr[y-2, x], gr[y+2, x]))
+                       for y in round(Int, 0.4H):round(Int, 0.5H), x in round(Int, 0.4W):round(Int, 0.5W))
+    end
+    dir = mktempdir()
+    for (n, shape, cm) in ((40, :full, 6.0), (40, :disk, 6.0), (120, :full, 4.0))
+        launch_plotter(cfg(n, shape); style = :particles_2d)
+        # N6: the pixel size 8 kept after switching to spacings: a warning, the size unchanged
+        @test_logs (:warn, r"particle spacings") match_mode = :any studio_option!(:plot_style, :marker_unit, :spacing)
+        @test ps()[:marker_size] == 8
+        studio_option!(:plot_style, :markers, Any[:rect]); studio_option!(:plot_style, :marker_size, 1.0)
+        # N2: the spacing of the drawn particles is the lattice spacing (0.9.8: 0.024375 and 0.0294 for n = 40)
+        @test isapprox(manager.marker_spacing[1], 1 / n; rtol = 1e-5)
+        # the half square at the border inside the limits (0.9.8: the limits at the particle centres)
+        e = PDEStudio._drawn_marker_extent(ps(), 1)
+        @test isapprox(e, (1 + PDEStudio.RECT_OVERLAP) / n; rtol = 1e-5)
+        lims = ax().finallimits[]
+        x0 = shape === :full ? 0.0 : minimum(q -> q[1], only(values(manager.caches[1])).obs_pts[])
+        @test lims.origin[1] <= x0 - e / 2 + 1e-6 && lims.origin[1] > x0 - e
+        shape === :full && @test lims.origin[2] <= -e / 2 + 1e-6 && lims.origin[1] + lims.widths[1] >= (n - 1) / n + e / 2 - 1e-6
+        # the squares tile: no seams at two resolutions (0.9.8: about 0.4 at size 1)
+        for dpi in (150, 317)
+            p = studio_export(joinpath(dir, "tile_$(n)_$(shape)_$dpi"); formats = [:png], axis_size = (cm, cm, :cm), dpi = dpi)[1]
+            @test seam(p) < 0.05
+        end
+        reset_manager!()
+    end
+    # the limits follow a marker size in spacings (a replot); in pixels nothing changes
+    launch_plotter(cfg(10, :full); style = :particles_2d)
+    studio_option!(:plot_style, :marker_size, 1.0)
+    @test_logs studio_option!(:plot_style, :marker_unit, :spacing)                     # (size 1: no warning)
+    @test PDEStudio._plot_axes()[1].finallimits[].origin[1] ≈ -0.05 atol = 1e-6       # (circles: half a spacing)
+    studio_option!(:plot_style, :marker_size, 2.0)
+    @test ax().finallimits[].origin[1] ≈ -0.1 atol = 1e-6
+    # squares keep their overlap through a change of the look alone (the look step sets the size again)
+    studio_option!(:plot_style, :markers, Any[:rect]); studio_option!(:plot_style, :marker_size, 1.0)
+    rect_size() = to_value(only(values(manager.caches[1])).primitives[:scatter_2d].markersize)
+    e10 = 0.1 * (1 + PDEStudio.RECT_OVERLAP) / PDEStudio._marker_extent(:rect)
+    @test length(rect_size()) == 2 && all(m -> e10 < m < 1.2e10, rect_size())
+    studio_option!(:plot_style, :color_map, :plasma)
+    @test length(rect_size()) == 2 && all(m -> e10 < m < 1.2e10, rect_size())
+    studio_option!(:plot_style, :markers, Any[:circle]); studio_option!(:plot_style, :marker_size, 2.0)
+    # a size in spacings above 3 set on its own is meant: no warning; a stored look loads with its own values
+    @test_logs studio_option!(:plot_style, :marker_size, 6.0)
+    look = joinpath(dir, "look.csv")
+    write(look, "Category,Scope,Parameter,Value\nUI,plot_style,marker_unit,:spacing\nUI,plot_style,marker_size,8.0\n")
+    studio_option!(:plot_style, :marker_unit, :px)
+    PDEStudio.load_and_apply_csv!(look); manager.triggers[:Layout][] += 1
+    @test ps()[:marker_unit] === :spacing && ps()[:marker_size] == 8.0
+    studio_option!(:plot_style, :marker_unit, :px)
+    @test ax().finallimits[].origin[1] > -0.05                                         # (pixels: no margin of markers)
+    reset_manager!()
 end
 
 ingroup("rendering") && @testset "Grids at their own points: the display resolution as a limit (B4, headless)" begin
@@ -6234,7 +6316,7 @@ ingroup("rendering") && @testset "Particle pictures: markers in spacings, catego
                             create_method_dict(:a => create_param_dict()), [:a]; varied = create_varied_dict(:K => [6, 12]))
     cfg3 = SimulationConfig(create_param_dict(:K => 8, :sim_func_name => :pp_lattice_3d),
                             create_method_dict(:a => create_param_dict()), [:a])
-    spacing(K) = (1 - 1 / K) / K   # (the box of the particle centres over the particle count, per dimension)
+    spacing(K) = 1 / K   # (the nearest-neighbour distance of the drawn particles; PDEStudioCore's spacing is (1 - 1/K)/K)
     ps() = manager.ui[:plot_style]
 
     # --- (a) marker size in particle spacings ---
@@ -6367,7 +6449,7 @@ ingroup("rendering") && @testset "Markers in spacings: size 1 is the drawn exten
     end
     cfg = SimulationConfig(create_param_dict(:K => 10, :sim_func_name => :ms_lattice_2d),
                            create_method_dict(:a => create_param_dict()), [:a])
-    h = (1 - 1 / 10) / 10            # (the spacing PDEStudioCore gives this lattice)
+    h = 1 / 10                       # (the nearest-neighbour distance of the lattice; PDEStudioCore says (1 - 1/10)/10)
     ext = PDEStudio._marker_extent
     @test isapprox(ext(:circle), 0.705; atol = 1e-3) && isapprox(ext(:rect), 0.6314; atol = 1e-3)
     @test ext('o') == 1.0 && ext(:no_such_marker) == 1.0   # (no bounding box: the size as given)
@@ -6380,14 +6462,16 @@ ingroup("rendering") && @testset "Markers in spacings: size 1 is the drawn exten
     studio_option!(:plot_style, :marker_unit, :spacing)
     studio_option!(:plot_style, :marker_size, 1.0)
     @test sc().markerspace[] === :data && ps()[:markers][1] === :circle && isapprox(drawn(), h; rtol = 1e-5)
-    # the extent of each marker: squares of size 1 tile the lattice (an option change, the look step)
+    # the extent of each marker: squares of size 1 tile the lattice (an option change, the look step; squares overlap by
+    # `RECT_OVERLAP` and half a figure unit, so the drawn size is a little larger)
     studio_option!(:plot_style, :markers, Any[:rect, :circle])
-    @test isapprox(drawn(), h; rtol = 1e-5) && isapprox(msz(), h / ext(:rect); rtol = 1e-5)
+    o = 1 + PDEStudio.RECT_OVERLAP
+    @test isapprox(PDEStudio._drawn_marker_extent(ps(), 1), o * h; rtol = 1e-5) && h * o < drawn() < h * (o + 0.05)
     studio_option!(:plot_style, :marker_size, 0.5)
-    @test isapprox(drawn(), 0.5h; rtol = 1e-5)
-    # in the picture: a circle of size 1 is one spacing across (the rows through the centres: runs of coloured pixels
-    # as long as the diameter, their starts one lattice distance 1/K apart; spacing / distance = 1 - 1/K)
-    studio_option!(:plot_style, :markers, Any[:circle, :rect]); studio_option!(:plot_style, :marker_size, 1.0)
+    @test isapprox(PDEStudio._drawn_marker_extent(ps(), 1), 0.5o * h; rtol = 1e-5) && 0.5o * h < drawn() < h * (0.5o + 0.05)
+    # in the picture: a circle of size 0.8 is 0.8 spacings across (the rows through the centres: runs of coloured pixels
+    # as long as the diameter, their starts one lattice distance 1/K apart; at size 1 they touch and the runs join)
+    studio_option!(:plot_style, :markers, Any[:circle, :rect]); studio_option!(:plot_style, :marker_size, 0.8)
     studio_set!(:plot_width => 400, :plot_height => 400)
     img = PDEStudio.Makie.FileIO.load(studio_snapshot(joinpath(mktempdir(), "m.png")))
     coloured(c) = (r = (Float64(c.r), Float64(c.g), Float64(c.b)); maximum(r) - minimum(r) > 0.15)
@@ -6402,12 +6486,14 @@ ingroup("rendering") && @testset "Markers in spacings: size 1 is the drawn exten
         end
         return out
     end
-    rows = [runs(view(img, j, :)) for j in axes(img, 1)]
-    dpx = maximum(r -> isempty(r) ? 0 : maximum(last, r), rows)
-    centre = rows[findfirst(r -> count(x -> last(x) >= dpx - 1, r) >= 5, rows)]
-    starts = [first(x) for x in centre if last(x) >= dpx - 1]
-    pitch = sum(diff(starts)) / (length(starts) - 1)
-    @test isapprox(dpx / pitch, 1 - 1 / 10; rtol = 0.06)     # (0.63 before: 0.705 of it)
+    # (the colourbar is a run of its own in each row: the median run of a row and the median distance of the starts)
+    med(v) = sort(v)[(length(v) + 1) ÷ 2]
+    rows = filter(r -> length(r) >= 5, [runs(view(img, j, :)) for j in axes(img, 1)])
+    dpx = maximum(r -> med(last.(r)), rows)
+    centre = rows[findfirst(r -> med(last.(r)) == dpx, rows)]
+    starts = [first(x) for x in centre if abs(last(x) - dpx) <= 1]
+    pitch = med(diff(starts))
+    @test isapprox(dpx / pitch, 0.8; rtol = 0.06)            # (0.9.8: 0.72, PDEStudioCore's spacing; before: 0.705 of that)
     # a look written before (the same keys) loads and draws in the new meaning
     dir = mktempdir(); old = joinpath(dir, "old_look.csv")
     write(old, "Category,Scope,Parameter,Value\nUI,plot_style,marker_unit,:spacing\nUI,plot_style,marker_size,1.0\n")
@@ -9112,12 +9198,13 @@ ingroup("figures-1") && @testset "Particle styles in render_figure: clouds, 1D p
         @test describe(axes) == drawn
     end
     @test readdir(data_dir) == files_before && sums() == sums_before
-    # the drawn markers: pixels, or data units of one spacing (size 1: the circle's drawn extent, B10)
+    # the drawn markers: pixels, or data units of one spacing (size 1: the circle's drawn extent, B10; the spacing is the
+    # nearest-neighbour distance 1/12 of the drawn particles, N2)
     fresh!(); launch_plotter()
     fig = Figure(); gl = fig[1, 1] = GridLayout()
     sc = only(p for p in first(P._render_panel_csv!(fig, gl, cloud_sp.file)).scene.plots if p isa Scatter)
     ms = to_value(sc.markersize)
-    @test to_value(sc.markerspace) === :data && (ms isa Real ? ms : first(ms)) ≈ (1 - 1 / 12) / 12 / P._marker_extent(:circle)
+    @test to_value(sc.markerspace) === :data && (ms isa Real ? ms : first(ms)) ≈ 1 / 12 / P._marker_extent(:circle)
     @test P._colour_plot(first(P._plot_axes_of(gl))) === sc                 # (it carries the colour map)
     fig = Figure(); gl = fig[1, 1] = GridLayout()
     ax = first(P._render_panel_csv!(fig, gl, cloud_cat.file))

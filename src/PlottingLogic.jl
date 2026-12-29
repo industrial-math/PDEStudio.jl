@@ -92,9 +92,9 @@ function _handle_plot_trigger!(
         data_tuples, valid_methods = _fetch_series(Val(manager.mode[]), data, local_methods, _build_param_indices, mutated_sel_vals, x_sel, y_sel, z_sel, u_obs, target_c_int; style = T)
             isempty(valid_methods) && continue
             # (particle pictures: the clip of the 3D particles, the spacing of the drawn run for the markers)
+            _record_spacing!(i, data, valid_methods, mutated_sel_vals, data_tuples)
             data_tuples, clip_box = _apply_clip(T, data_tuples, data, valid_methods, mutated_sel_vals)
             _keep_clip_box!(axes[i], clip_box)
-            _record_spacing!(i, data, valid_methods, mutated_sel_vals)
             
             data_tuples = apply_outlier_mask(axes[i], data_tuples, valid_methods, is_3d_axis)
             data_tuples = apply_log_mask(axes[i], data_tuples)
@@ -157,6 +157,9 @@ function _handle_plot_trigger!(
                 
                 use_x = _with_series(is_linked ? global_x_slices : plot_x_slices[i], :x)
                 use_y = _with_series(is_linked && manager.compare_state[1] !== :fields ? global_y_slices : plot_y_slices[i], :y)
+            # (markers in spacings: the half marker at the border inside the limits)
+            use_x = _with_marker_margin(use_x, T, i, _axis_ui(:x_axis))
+            use_y = _with_marker_margin(use_y, T, i, _axis_ui(:y_axis))
                 
                 # Check safe log scales instantly
                 min_x = _safe_extrema(use_x)[1]
@@ -337,9 +340,9 @@ function _handle_data_trigger!(
         u_obs = _subplot_field(u_sel, i)   # (Compare: fields)
             data_tuples, valid_methods = _fetch_series(Val(manager.mode[]), data, local_methods, _build_param_indices, mutated_sel_vals, x_sel, y_sel, z_sel, u_obs, target_c_int; style = T)
         isempty(valid_methods) && continue
+        _record_spacing!(i, data, valid_methods, mutated_sel_vals, data_tuples)
         data_tuples, clip_box = _apply_clip(T, data_tuples, data, valid_methods, mutated_sel_vals)
         _keep_clip_box!(axes[i], clip_box)
-        _record_spacing!(i, data, valid_methods, mutated_sel_vals)
         
         data_tuples = apply_outlier_mask(axes[i], data_tuples, valid_methods, is_3d_axis)
         data_tuples = apply_log_mask(axes[i], data_tuples)
@@ -397,6 +400,9 @@ function _handle_data_trigger!(
             
             use_x = _with_series(is_linked ? global_x_slices : plot_x_slices[i], :x)
             use_y = _with_series(is_linked && manager.compare_state[1] !== :fields ? global_y_slices : plot_y_slices[i], :y)
+            # (markers in spacings: the half marker at the border inside the limits)
+            use_x = _with_marker_margin(use_x, T, i, _axis_ui(:x_axis))
+            use_y = _with_marker_margin(use_y, T, i, _axis_ui(:y_axis))
             
             min_x = _safe_extrema(use_x)[1]
             min_y = _safe_extrema(use_y)[1]
@@ -492,7 +498,7 @@ function _handle_ui_trigger!(::Val{T}, master_fig, plot_layout, axes, has_colorb
                     # Pass the computed cr_obs
                     apply_ui_style!(key, prim, ui_app, c, cr_obs; index = m_idx)
                     # (the particle styles: markers in pixels or spacings)
-                    key in PARTICLE_PICTURE_STYLES && (prim.markersize[] = first(_particle_marker(ui_app, i)))
+                    key in PARTICLE_PICTURE_STYLES && _set_particle_markersize!(prim, ui_app, i)
                 end
             end
             

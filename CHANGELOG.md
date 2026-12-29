@@ -6,6 +6,21 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ### Changed
 
+- **Markers in particle spacings tile.** `marker_unit = :spacing` measures the spacing of particles as the median
+  nearest-neighbour distance of the drawn particles (the step drawn) instead of PDEStudioCore's `domain.spacing`
+  (`(V/N)^(1/DS)` of the box of the positions: a fence-post short for a lattice, 2.5 % for 40 × 40, and far off for a
+  cloud that doesn't fill its box); grids keep their node distance. Squares (`:rect`) overlap their neighbours by
+  `RECT_OVERLAP` (3 %) of a spacing plus half a figure unit on 2D axes, so size 1 tiles a lattice without seams in PNG
+  and PDF (before: thin lines of the background, closed only at about 1.05). On 2D axes the automatic limits include
+  the half marker at the border (before: the outer squares were cut in half), and changing `marker_size` in spacings
+  redraws the limits. Pictures with markers in spacings change: markers a few per cent larger on a lattice, other
+  limits.
+
+### Added
+
+- **Warning for a pixel size kept in spacings.** Switching `marker_unit` to `:spacing` while `marker_size` is above 3
+  (the default is 8 pixels) warns in the status line and the log that the markers are now that many spacings wide;
+  the size isn't changed (state files draw as stored).
 - **`render_figure` refuses panels whose data all lies outside the axis limits.** The view test that clouds had
   (0.9.8) now covers every data plot of a 2D axis: lines, scatter lines, stairs and bands need a segment in the view
   (a segment crossing the view between two points outside it counts), heatmaps, images, surfaces and contours a finite

@@ -1702,7 +1702,8 @@ function _after_editor_change!(cat, scope, key, target)
         # (an axis is either logarithmic or symlog: switching one on switches the other off)
         key === :symlog && target[key] === true && haskey(target, :log_scale) && (target[:log_scale] = false)
         key === :log_scale && target[key] === true && haskey(target, :symlog) && (target[:symlog] = false)
-        if key in REPLOT_OPTIONS
+        # (a marker size in particle spacings also moves the axis limits, which include the half marker at the border)
+        if key in REPLOT_OPTIONS || (key === :marker_size && scope === :plot_style && _marker_in_spacings(target))
             manager.triggers[:Plot][] += 1
         else
             manager.triggers[:UI][] += 1
@@ -2741,7 +2742,7 @@ function _apply_editor_input!(cat, scope, key, target, s::AbstractString, tb)
         failures = manager.render_failures
         _after_editor_change!(cat, scope, key, target)
         # (a drawing that failed reports itself in the status line: keep that)
-        manager.render_failures == failures && _status!(_change_message(cat, scope, key, target), :ok)
+        manager.render_failures == failures && _change_status!(cat, scope, key, target)
         return true
     catch e
         @warn "Failed to apply parameter '$key': $(s)" exception=(e, catch_backtrace())
@@ -2787,6 +2788,27 @@ function _change_message(cat, scope, key, target)
     return cat === :simulation ? "$where. Run Simulation to apply." : where
 end
 
+# The status line after an editor change: the change, and a warning where the new value likely isn't meant
+function _change_status!(cat, scope, key, target)
+    msg = _change_message(cat, scope, key, target)
+    note = cat === :ui ? _marker_unit_note(key, target) : nothing
+    isnothing(note) && return _status!(msg, :ok)
+    @warn "$note: `marker_size` is now in particle spacings, the size was kept (about 1 draws markers that touch: " *
+          "studio_option!(:plot_style, :marker_size, 1.0))"
+    return _status!("$msg; $note (marker_size is in spacings now)", :warn)
+end
+
+# The size the markers keep is in particle spacings after switching `marker_unit` to `:spacing`: a pixel size such as
+# the default 8 draws markers of 8 spacings that cover their neighbours. A note when the markers are larger than
+# `MARKER_SPACING_WARN` spacings; the size itself isn't changed (a loaded file draws as stored).
+const MARKER_SPACING_WARN = 3
+function _marker_unit_note(key, target)
+    key === :marker_unit && get(target, :marker_unit, :px) === :spacing || return nothing
+    ms = get(target, :marker_size, nothing)
+    (ms isa Real && ms > MARKER_SPACING_WARN) || return nothing
+    return "markers $(isinteger(ms) ? Int(ms) : ms) spacings wide"
+end
+
 # The button of a row: apply a preset, toggle a Bool, or restore the default.
 function _editor_row_action!(cat, scope, key, target, tb)
     action = _row_action(cat, scope, target, key)
@@ -2799,7 +2821,7 @@ function _editor_row_action!(cat, scope, key, target, tb)
             target[key] = !target[key]
             failures = manager.render_failures
             _after_editor_change!(cat, scope, key, target)
-            manager.render_failures == failures && _status!(_change_message(cat, scope, key, target), :ok)
+            manager.render_failures == failures && _change_status!(cat, scope, key, target)
         elseif action === :cycle   # the next choice (after the last one: the first)
             choices = _row_choices(key)
             i = findfirst(isequal(get(target, key, nothing)), choices)
