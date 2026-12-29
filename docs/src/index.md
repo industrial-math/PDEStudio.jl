@@ -93,7 +93,7 @@ See [File Operations](file_ops.md) for the details.
 | [`set_mode!`](@ref)`(:eulerian / :lagrangian)` | The data behind the styles (grid / particles); set by choosing a particle or another plot style. |
 | [`set_allowed_dims!`](@ref)`(dims)`, [`set_max_params!`](@ref)`(n)` | Structural limits: the dimensions (axes, default `(:x, :y, :z, :t)`; `@launch` adds the axes of the data) and the number of parameter sliders. |
 | [`set_resolution!`](@ref)`(dim, n)` | Display resolution of a dimension, used exactly (unset, it is a limit in space: coarser grids are drawn at their own points, finer ones resampled; in time, the most stored snapshots shown; also *Files → Resolution ›*). |
-| [`reset_plotter!`](@ref)`()`, [`reset_manager!`](@ref)`()` | Closes the window / resets the whole studio without restarting Julia. |
+| [`reset_plotter!`](@ref)`()`, [`reset_manager!`](@ref)`()` | Closes the window (the configuration, look options, labels and External Series are kept) / resets the whole studio without restarting Julia. |
 
 ---
 
