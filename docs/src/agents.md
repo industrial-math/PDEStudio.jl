@@ -28,6 +28,10 @@ With a visible window (GLMakie, or WGLMakie in a browser) the same functions wor
 snapshots itself; without a display, and in a browser, CairoMakie renders them. CairoMakie can't draw volumes: a
 snapshot of a volume plot then shows the empty axes, and the status line says so.
 
+[`reset_plotter!`](@ref)`()` only closes the window: the configuration, the look options (axis limits, styles, ...),
+labels and External Series are kept for the next `launch_plotter`. Between two independent plots of a script, e.g.
+two panels of a figure, use [`reset_manager!`](@ref)`()`, which clears them.
+
 ## Stored runs
 
 Runs in the store can be opened without the solver or the configuration that made them: they become one
