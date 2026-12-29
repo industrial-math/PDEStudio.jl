@@ -4,6 +4,8 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## 0.9.9 - 2026-12-29
+
 ### Changed
 
 - **Markers in particle spacings tile.** `marker_unit = :spacing` measures the spacing of particles as the median
