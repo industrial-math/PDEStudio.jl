@@ -84,7 +84,10 @@ Controls (studio_set! / studio_press!):
   compute with what is shown instead of reading it from an image. With *Lines* (`:line_target`) over time or a swept
   parameter, the curves are keyed `Symbol("method##k")` (method `method` at the `k`-th value of the lines);
   `studio_data(p).labels` and `studio_state().plots[p].labels` give the legend's name of each key (e.g.
-  `"explicit, R = 0.6"`), and `describe_studio` prints it next to the key.
+  `"explicit, R = 0.6"`), and `describe_studio` prints it next to the key. `studio_data(p).series` holds the External
+  Series the subplot draws (`label => (x, y, errors)`, the points as added; see *Data from outside* below).
+- With the 1D line styles `describe_studio` notes "line_styles inactive: dashed_lines = false" while the curves are
+  drawn solid: the `line_styles` list is used only with `studio_option!(:plot_style, :dashed_lines, true)`.
 
 ## Looking at it
 
@@ -112,7 +115,10 @@ In a headless studio (`studio_headless!()`) nothing is opened in an image viewer
 **Convergence rates and tables:** [`studio_rates`](@ref) gives the local log-log slopes of the 1D curves of a
 subplot (for an error over `N` the observed order is the negative slope), `describe_studio` lists them when the x
 axis is a swept parameter, and [`studio_export_data`](@ref) writes the plotted numbers with them, as Markdown
-(`"convergence.md"`: a table per subplot) or CSV.
+(`"convergence.md"`: a table per subplot) or CSV. The External Series a 1D subplot draws (a paper's errors, below)
+are included: in `studio_rates` under `Symbol(label)` (`Symbol("label (series)")` if a method already has that
+key), in the tables after the methods under their labels, so the observed order of a paper's data is read like the
+study's (`studio_rates()[Symbol("SL7 (paper)")]`).
 
 **Data from outside:** [`studio_add_series!`](@ref) draws a small table in the plot's coordinates, e.g. a paper's
 errors next to the study's (`studio_set!(:x_axis => :N, :u_axis => :l1error); studio_add_series!("SL7 (paper)", Ns,
@@ -238,8 +244,8 @@ from the limits; `studio_state().plots[i].aspect` is `:equal` where it is drawn,
 isn't (1D, 3D, log axes).
 
 Ticks of one's own on any axis scope: `studio_option!(:x_axis_1d, :ticks, [0.01, 0.1, 1, 10, 1000])` and
-`studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => raw"$\infty$"))` (e.g. Kn = ∞ run at 1000; the other ticks
-keep the axis's labels). `[]` and an empty `Dict` give the automatic ticks back.
+`studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => "∞"))` (e.g. Kn = ∞ run at 1000; the other ticks
+keep the axis's labels; the plain "∞" lines up with them, a math `raw"$\infty$"` sits a few pixels higher). `[]` and an empty `Dict` give the automatic ticks back.
 
 1D curves can be drawn transformed, without changing the data: `studio_option!(:y_axis_1d, :transform, kind)` with
 `kind` one of `:none`, `:abs`, `:change` (`u − u₀`), `:relative_change` (`u / u₀ − 1`), `:abs_relative_change`,

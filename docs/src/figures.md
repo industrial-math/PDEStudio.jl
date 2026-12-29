@@ -479,6 +479,73 @@ exit(r.outcome)
 Render in the same project environment you check with; the report records the versions that drew each figure. A
 changed package version is a note, not drift: after changing the environment, rebuild without `only_stale`.
 
+### Recipes
+
+**Aligning the plot areas of a row.** A panel's own legend (or colourbar) takes room in its cell, so in a row whose
+panels have legends of different widths the plot areas don't line up. Either share the legend: a `[[guide]]` of kind
+`"legend"` at an edge of the page or in a cell of its own (*Shared legends and colourbars*; with `collapse = true`
+the members give the room of their hidden legends back), or put each legend inside its plot before exporting the
+panel (*Legend* `top` with *Legend Placement* `right`: `studio_set!(:legend_base => :top, :legend_add => :right)`).
+Anything else (a legend of one panel placed beside another) needs a script of its own.
+
+**Colourbar gap.** The space between a plot and its colourbar is the look option `colorbar_gap` (*Axis General*,
+in px, default 16). On 3D plots it is measured from the box the axis is fitted into, so the default gap looks wide
+there; set a smaller one, or a negative one to move the colourbar closer, before exporting the panel:
+`studio_option!(:axis_general, :colorbar_gap, 4)`. It is stored in the panel's state file like any look option.
+
+**A preset per journal.** PDEStudio ships no journal styles; keep one look preset per journal in the project instead.
+A look preset is a state file, and a hand-written one may hold only the rows it sets, so applying it changes
+nothing else (not the plot style, the labels or the camera). Put it into the presets folder of the save path,
+`<save path>/Presets/jcp.toml`:
+
+```toml
+[meta]
+format = "pdestudio-state"
+version = 1
+
+[metadata.Preset]
+description = "J. Comput. Phys.: 7 cm × 5 cm axes, 8 pt text, PDF"
+type = "visual"
+
+[ui.axis_general]
+font_size = 10.7        # 8 pt in the PDF (a unit is 0.75 pt)
+title_size = 10.7
+label_size = 10.7
+ticklabel_size = 9.3    # 7 pt
+font = "default"
+
+[ui.plot_style]
+line_width = 1.33       # 1 pt
+
+[ui.export]
+axis_size = [7.0, 5.0, "cm"]
+save_formats = ["pdf", "png"]
+```
+
+Apply it to each panel before exporting it: `set_plot_preset!(:jcp)` (or *Files → Look → Presets ›*), then
+`studio_export("panel_a")`. Built-in presets and hand-written ones are incremental; start from the default look
+(`set_plot_preset!()`) if an earlier preset set other options. Keep the file under version control with the paper.
+
+**A figure of tables only** (values from a paper or a measurement, no simulation): the studio plots a configuration,
+so make the table one. A one-line solver returns the table as 1D grid data, one method per table:
+
+```julia
+table_data(p) = create_sim_data(collect(Float64, p[:xs]), collect(Float64, p[:ys]), p)
+cfg = SimulationConfig(create_param_dict(:xs => [16, 32, 64, 128], :ys => zeros(4), :sim_func_name => :table_data),
+                       create_method_dict(:SL7  => create_param_dict(:ys => [2e-2, 5.1e-3, 1.3e-3, 3.2e-4]),
+                                          :MOOD => create_param_dict(:ys => [3e-2, 4e-3, 5e-4, 6.5e-5])), [:SL7, :MOOD])
+launch_plotter(cfg; style = :scatter_lines)
+set_label!(:x, "N"); set_label!(:Solution, "L¹ error")
+studio_option!(:x_axis_1d, :log_scale, true); studio_option!(:y_axis_1d, :log_scale, true)
+studio_rates()                        # the observed orders, as for computed errors
+studio_export("table_panel")          # a panel state file for render_figure
+```
+
+As for any solver, define `table_data` in a file of the configuration's sources, so the panel's state file can run it
+again elsewhere (see *Blueprints and Realizations* in [File Operations](file_ops.md)). Tables of more than 100 points need
+`set_resolution!(:x, length(xs))`. To draw a few published values next to computed ones instead, use External Series
+(`studio_add_series!`).
+
 ### Limits (version 1)
 
 - **Plot styles:** lines (1D, also comparison grids, blueprints and stored runs), flat heatmaps and heatmap
