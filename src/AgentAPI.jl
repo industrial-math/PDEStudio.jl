@@ -745,6 +745,12 @@ function describe_studio(io::IO = stdout)
             println(io, "  ", m, ": ", note)
         end
     end
+    # (the line style list is only drawn with `dashed_lines`: say so where the style has both)
+    st_ui = manager.ui[:plot_style]
+    if :dashed_lines in get(STYLE_DEPENDENCIES, _base_style(s.style), Symbol[]) && st_ui[:dashed_lines] !== true
+        println(io, "Line styles: line_styles inactive: dashed_lines = false (every curve solid; ",
+                "studio_option!(:plot_style, :dashed_lines, true) draws line_styles = ", _short(repr(st_ui[:line_styles]), 80), ")")
+    end
     for p in s.plots
         lims = p.is_3d ? "x ∈ $(_fmt_lims(p.xlims)), y ∈ $(_fmt_lims(p.ylims)), z ∈ $(_fmt_lims(p.zlims)); " *
                          "azimuth $(p.azimuth)°, elevation $(p.elevation)°" :
@@ -1560,7 +1566,9 @@ display resolution). Use it to compute with what is shown instead of reading it 
 the legend calls curve `m`: with *Lines* over time or a swept parameter (`:line_target`) the curves are keyed
 `Symbol("method##k")`, method `method` at the `k`-th value of the lines (e.g. `Symbol("explicit##2")`, labelled
 `"explicit, R = 0.6"`), and [`studio_rates`](@ref), [`studio_state`](@ref) and [`describe_studio`](@ref) use the same
-keys.
+keys. `series[label]` holds the External Series the subplot draws ([`studio_add_series!`](@ref)) as `(x, y, errors)`:
+the points as given, `y` in the vertical variable (the dependent field of a 1D plot, the y variable of a 2D plot),
+`errors` the `(down, up)` of each point or `nothing`; empty when the subplot doesn't show their axes.
 """
 function studio_data(plot::Integer = 1)
     n = length(_plot_axes())
@@ -1573,8 +1581,32 @@ function studio_data(plot::Integer = 1)
             (points = deepcopy(c.obs_pts[]), u = deepcopy(c.obs_u[]))
     end
     a = studio_state().axes
-    return (plot = plot, variables = a, methods = data, labels = Dict{Symbol, String}(m => frontend_key(m) for m in keys(data)))
+    return (plot = plot, variables = a, methods = data, labels = Dict{Symbol, String}(m => frontend_key(m) for m in keys(data)),
+            series = _subplot_series(plot))
 end
+
+# The External Series subplot `plot` draws, in their order: label => (x, y, errors) (an ordered list of pairs)
+_subplot_series_list(plot::Integer) =
+    [label => (x = x, y = u, errors = errs)
+     for (label, x, u, errs) in _shown_series(_subplot_field(manager.widgets[:u_axis].selection, plot)[])]
+_subplot_series(plot::Integer) = haskey(manager.widgets, :u_axis) ?
+    Dict{String, Any}(_subplot_series_list(plot)) : Dict{String, Any}()
+
+# Whether the plot style shown is a 1D style (curves over x; External Series are curves of the dependent field)
+_style_is_1d() = (st = _base_style(manager.active_plot_type); get(PLOT_DIM_MAP, st, 1) == 1 && !is_surface(st))
+
+# The External Series of 1D subplot `plot` as curves `label => (x, u)` sorted by x, in their order (none in 2D plots)
+function _series_curves(plot::Integer)
+    (_style_is_1d() && haskey(manager.widgets, :u_axis)) || return Pair{String, Tuple{Vector{Float64}, Vector{Float64}}}[]
+    return [label => _curve_points((x = s.x, u = s.y)) for (label, s) in _subplot_series_list(plot)]
+end
+
+# The name of a curve in an export: the legend's name of a method or line, the label of an External Series
+_series_name(m) = m isa AbstractString ? String(m) : frontend_key(m)
+
+# The key of the series `label` in `studio_rates`: `Symbol(label)`, or `Symbol("label (series)")` where a curve of
+# the studio already has that key
+_series_rate_key(label, taken) = (k = Symbol(label); k in taken ? Symbol(label, " (series)") : k)
 
 """
     studio_rates(plot = 1) -> Dict{Symbol, Vector{Float64}}
@@ -1585,7 +1617,9 @@ The local slopes of the curves of 1D subplot `plot` on log-log axes, per method 
 coordinate that isn't positive and finite give `NaN`, as do points drawn at the floor of a log axis (`log_floor`).
 [`describe_studio`](@ref) lists them when the x axis is a swept
 parameter; [`studio_export_data`](@ref) writes them with the plotted numbers. The keys are those of
-[`studio_data`](@ref) (with *Lines*: `Symbol("method##k")`), whose `labels` give the legend's name of each.
+[`studio_data`](@ref) (with *Lines*: `Symbol("method##k")`), whose `labels` give the legend's name of each. The
+External Series the subplot draws ([`studio_add_series!`](@ref), e.g. the errors a paper reports) are included under
+`Symbol(label)` (`Symbol("label (series)")` if a method or line already has that key).
 """
 function studio_rates(plot::Integer = 1)
     out = Dict{Symbol, Vector{Float64}}()
@@ -1593,6 +1627,10 @@ function studio_rates(plot::Integer = 1)
         xu = _curve_points(c)
         isnothing(xu) && continue
         out[m] = _loglog_slopes(_off_floor(xu...)...)
+    end
+    taken = Set(keys(out))
+    for (label, xu) in _series_curves(plot)
+        out[_series_rate_key(label, taken)] = _loglog_slopes(_off_floor(xu...)...)
     end
     return out
 end
@@ -1621,7 +1659,8 @@ _loglog_slopes(x, u) = [x[k] > 0 && x[k + 1] > 0 && u[k] > 0 && u[k + 1] > 0 && 
     studio_export_data(path; plot = :all) -> String
 
 Writes the numbers the 1D subplots draw: per subplot and method (or line) the points `x`, `u` and the local log-log
-slope from the previous point ([`studio_rates`](@ref); none at the first point, as in a convergence table). `path` ending in `.md` gives Markdown tables, one per subplot under
+slope from the previous point ([`studio_rates`](@ref); none at the first point, as in a convergence table), followed
+by the External Series the subplot draws ([`studio_add_series!`](@ref)), under their labels. `path` ending in `.md` gives Markdown tables, one per subplot under
 its title, with a column of values and of slopes per method when they share the x values; any other path a CSV file
 with the columns `plot, title, series, x, u, slope`. Returns the path.
 
@@ -1647,12 +1686,14 @@ function studio_export_data(path::AbstractString; plot = :all)
         curves = [(m, _curve_points(c)) for (m, c) in studio_data(p).methods]
         # (a series without a finite point, e.g. the reference method of an error statistic, draws nothing: left out)
         drawn((x, u)) = any(i -> isfinite(x[i]) && isfinite(u[i]), eachindex(x))
-        curves = sort!([(m, xu) for (m, xu) in curves if !isnothing(xu) && drawn(xu)],
+        curves = sort!(Any[(m, xu) for (m, xu) in curves if !isnothing(xu) && drawn(xu)],
                        by = c -> something(_style_index(c[1]), typemax(Int)))
+        # (then the External Series, in their order, named by their labels)
+        append!(curves, [(label, xu) for (label, xu) in _series_curves(p) if !isnothing(xu) && drawn(xu)])
         title = states[p].title
         if !md
             for (m, (x, u)) in curves, (k, s) in enumerate([NaN; _loglog_slopes(_off_floor(x, u)...)])
-                println(io, p, ",", _csv_field(title), ",", _csv_field(frontend_key(m)), ",", x[k], ",", u[k], ",", s)
+                println(io, p, ",", _csv_field(title), ",", _csv_field(_series_name(m)), ",", x[k], ",", u[k], ",", s)
             end
             continue
         end
@@ -1663,7 +1704,7 @@ function studio_export_data(path::AbstractString; plot = :all)
                               "listed as ", _md_num(yfloor), "; they have no slope\n")
         if !isempty(curves) && all(c -> c[2][1] == curves[1][2][1], curves)   # (shared x: one row per x)
             x = curves[1][2][1]
-            println(io, "| $xname | ", join(("$(frontend_key(m)) | slope" for (m, _) in curves), " | "), " |")
+            println(io, "| $xname | ", join(("$(_series_name(m)) | slope" for (m, _) in curves), " | "), " |")
             println(io, "|", repeat("---|", 1 + 2 * length(curves)))
             slopes = [[NaN; _loglog_slopes(_off_floor(xu...)...)] for (_, xu) in curves]
             for k in eachindex(x)
@@ -1673,7 +1714,7 @@ function studio_export_data(path::AbstractString; plot = :all)
         else
             println(io, "| series | $xname | $uname | slope |\n|---|---|---|---|")
             for (m, (x, u)) in curves, (k, s) in enumerate([NaN; _loglog_slopes(_off_floor(x, u)...)])
-                println(io, "| ", frontend_key(m), " | ", _md_num(x[k]), " | ", _md_num(u[k]), " | ", k == 1 ? "" : _md_num(s), " |")
+                println(io, "| ", _series_name(m), " | ", _md_num(x[k]), " | ", _md_num(u[k]), " | ", k == 1 ? "" : _md_num(s), " |")
             end
         end
         println(io)

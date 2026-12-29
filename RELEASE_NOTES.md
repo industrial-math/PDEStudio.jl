@@ -12,6 +12,11 @@ stores the simulations; each note says when a release needs a newer one. Before 
   that needed a size such as 1.05 or 1.3 to close the seams can go back to 1. A cloud that doesn't fill its box gets
   its real spacing (before possibly much larger or smaller markers).
 - New: switching to `:spacing` with a `marker_size` above 3 (the pixel default 8) warns; the size isn't changed.
+- Changed pictures: the default colours are `[(:black, 0.8), :blue, :teal, :darkgoldenrod, :deeppink, :saddlebrown]`
+  (no yellow, legible on white, apart for colour-blind readers). New sessions with three or more curves look
+  different; state files and presets keep their stored colours.
+- New: `studio_data(p).series`, and External Series in `studio_rates` and `studio_export_data` (a paper's errors get
+  their observed orders like the study's).
 
 ## 0.9.8 - 2026-12-28
 

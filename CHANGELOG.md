@@ -15,12 +15,32 @@ All notable changes to PDEStudio.jl are documented here. The format follows [Kee
   the half marker at the border (before: the outer squares were cut in half), and changing `marker_size` in spacings
   redraws the limits. Pictures with markers in spacings change: markers a few per cent larger on a lattice, other
   limits.
+- **Default colours legible on white.** The default `colors` of the methods and External Series are
+  `[(:black, 0.8), :blue, :teal, :darkgoldenrod, :deeppink, :saddlebrown]` instead of `[(:black, 0.8), :blue, :green,
+  :orange, :purple, :yellow]`: `:yellow` (contrast 1.07 : 1 on white) and `:orange` (1.97 : 1) are gone, every colour
+  has a contrast of at least 3 : 1 on white, and any two stay apart with simulated red-green and blue-yellow colour
+  blindness (CIEDE2000 ≥ 15; the old list: 10 for orange and yellow). Default pictures with three or more curves
+  change colour; state files and look presets keep the colours they store (exports write `colors`). The `:darkmode`
+  preset is unchanged.
+- **Documentation.** `line_styles` and `dashed_lines` (the list is used only with `dashed_lines = true`) and the
+  default colours; ticks: use the plain character "∞" in `tick_labels` (a math `$\infty$` sits a few pixels higher than
+  the other tick labels; the examples use it); a component's name labels the y axis only for data with several
+  components (one component: `set_label!(:Solution, …)`); recipes in *Publication Figures*: aligning the plot areas
+  of a row (a shared `[[guide]]` or legends inside the plot), `colorbar_gap` (wide by default on 3D plots), a look
+  preset per journal, a figure of tables only (the one-line configuration `create_sim_data(xs, ys, params)`).
 
 ### Added
 
 - **Warning for a pixel size kept in spacings.** Switching `marker_unit` to `:spacing` while `marker_size` is above 3
   (the default is 8 pixels) warns in the status line and the log that the markers are now that many spacings wide;
   the size isn't changed (state files draw as stored).
+- **External Series in the plotted numbers.** `studio_data(p)` has a new entry `series` (`label => (x, y, errors)`,
+  the External Series the subplot draws); `studio_rates(p)` includes their log-log slopes under `Symbol(label)`
+  (`Symbol("label (series)")` if a method or line has that key), so `describe_studio` lists them too, and
+  `studio_export_data` writes them after the methods under their labels (1D plots). Additive: the method entries are
+  unchanged.
+- **`describe_studio` notes inactive line styles.** For the 1D line styles it prints "line_styles inactive:
+  dashed_lines = false" while `dashed_lines` is off (the `line_styles` list is drawn only with it).
 
 ## 0.9.8 - 2026-12-28
 

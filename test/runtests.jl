@@ -5746,6 +5746,70 @@ ingroup("rendering") && @testset "Squares in spacings tile: nearest-neighbour sp
     reset_manager!()
 end
 
+ingroup("rendering") && @testset "Usability 0.9.8: line styles note, default colours, External Series in the numbers (N7, headless)" begin
+    fresh_studio!()
+    P = PDEStudio
+    # N7: `line_styles` are drawn only with `dashed_lines`; describe_studio says so where the style has both
+    launch_plotter(test_advection_1d(); style = :lines_1d)
+    @test manager.ui[:plot_style][:dashed_lines] === false
+    @test occursin("line_styles inactive: dashed_lines = false", sprint(describe_studio))
+    studio_option!(:plot_style, :dashed_lines, true)
+    @test !occursin("line_styles inactive", sprint(describe_studio))
+    studio_option!(:plot_style, :dashed_lines, false)
+    studio_set!(:plot_style => :heatmap); studio_press!(:update_plot)
+    @test !occursin("line_styles inactive", sprint(describe_studio))   # (a style without line styles: no note)
+
+    # default colours: no yellow, every colour legible on white (contrast ≥ 3, as WCAG asks of graphics), and
+    # distinct also for red-green colour blindness (CIEDE2000 ≥ 15 between any two, simulated deuteranopia)
+    C = P.Makie.Colors
+    defaults = P.MASTER_UI_DICT[:plot_style][:colors]
+    @test !(:yellow in defaults) && length(defaults) == 6
+    rgb(c) = (c0 = P.Makie.to_color(c); C.RGB(C.red(c0), C.green(c0), C.blue(c0)))
+    lin(v) = v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055)^2.4
+    contrast(c) = 1.05 / (0.2126lin(C.red(c)) + 0.7152lin(C.green(c)) + 0.0722lin(C.blue(c)) + 0.05)
+    @test all(c -> contrast(rgb(c)) >= 3, defaults[2:end])   # (the first: black at 0.8)
+    cols = rgb.(defaults[2:end])
+    @test minimum(C.colordiff(C.deuteranopic(a), C.deuteranopic(b)) for (i, a) in enumerate(cols) for b in cols[i+1:end]) >= 15
+    @test manager.ui[:plot_style][:colors] == defaults
+    # a state file keeps the colours it stores (the old default list, with yellow)
+    old = Any[(:black, 0.8), :blue, :green, :orange, :purple, :yellow]
+    studio_set!(:plot_style => :lines_1d); studio_press!(:update_plot)
+    studio_option!(:plot_style, :colors, deepcopy(old))
+    csv = only(filter(endswith(".csv"), studio_export("old_colours"; formats = :png)))
+    studio_option!(:plot_style, :colors, deepcopy(defaults))
+    P.load_and_apply_csv!(csv); manager.triggers[:Layout][] += 1
+    @test manager.ui[:plot_style][:colors] == old
+    studio_option!(:plot_style, :colors, deepcopy(defaults))
+
+    # External Series in studio_data, studio_rates and studio_export_data
+    set_stat_preset!("hyperbolic")
+    launch_plotter(test_advection_1d(); style = :scatter_lines)
+    studio_set!(:x_axis => :cfl, :u_axis => :l1error)
+    studio_set!(:t => 1.0)
+    studio_add_series!("paper", [0.25, 0.5, 1.0], [0.4, 0.1, 0.025]; errors = [0.01, 0.01, 0.005])
+    d = studio_data(1)
+    @test collect(keys(d.series)) == ["paper"] && d.series["paper"].x == [0.25, 0.5, 1.0] &&
+          d.series["paper"].y == [0.4, 0.1, 0.025] && d.series["paper"].errors == [(0.01, 0.01), (0.01, 0.01), (0.005, 0.005)]
+    @test !haskey(d.methods, :paper)   # (the methods as before)
+    r = studio_rates(1)
+    @test r[:paper] ≈ [-2.0, -2.0] && all(m -> haskey(r, m), keys(d.methods))
+    @test occursin("paper: log-log slopes -2, -2", sprint(describe_studio))
+    md = read(studio_export_data(joinpath(mktempdir(), "s.md")), String)
+    @test occursin("| paper | 0.25 | 0.4 |  |", md) && occursin("| paper | 1 | 0.025 | -2 |", md)
+    csvl = readlines(studio_export_data(joinpath(mktempdir(), "s.csv")))
+    @test any(==("1,$(P._csv_field(studio_state().plots[1].title)),paper,0.5,0.1,-2.0"), csvl)
+    @test count(l -> occursin(",paper,", l), csvl) == 3
+    # a label that is also a method's key: its own key in studio_rates
+    studio_add_series!("upwind", [0.25, 1.0], [1.0, 0.0625])
+    r = studio_rates(1)
+    @test r[Symbol("upwind (series)")] ≈ [-2.0] && haskey(r, :upwind) && length(r[:upwind]) == 3
+    # series under other axes are not drawn, hence not in the numbers
+    studio_set!(:x_axis => :x, :u_axis => :Solution)
+    @test isempty(studio_data(1).series) && !haskey(studio_rates(1), :paper)
+    studio_clear_series!()
+    reset_manager!()
+end
+
 ingroup("rendering") && @testset "Grids at their own points: the display resolution as a limit (B4, headless)" begin
     fresh_studio!()
     P = PDEStudio
