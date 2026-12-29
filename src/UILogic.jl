@@ -3148,11 +3148,13 @@ function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager
             error("the plots could not be drawn for the panel (" * _short(_status_text(), 120) * ")")
         # (every plot of the panel shows values: not only axes, e.g. a transform whose values are all NaN, a missing
         # axis selection or a comparison subplot without a method that can be drawn)
-        data_plots = _panel_data_plots(axes)
-        empty_axes = findall(ax -> !_axis_shows_values(ax, data_plots), axes)
+        checked = _subplot_axes(axes, target)
+        data_plots = _panel_data_plots(checked)
+        views = [_axis_data_view(ax, data_plots) for ax in checked]
+        empty_axes = findall(!=(:shown), views)
         isempty(empty_axes) ||
-            error("panel not drawn: nothing is plotted in plot $(join(empty_axes, ", ")) of $(length(axes)) (only axes: " *
-                  "no value that can be drawn; the studio says: " * _short(_status_text(), 200) * ")")
+            error("panel not drawn: nothing is plotted in plot $(join(empty_axes, ", ")) of $(length(checked)) (" *
+                  _empty_axes_reason(checked, views, empty_axes) * ")")
         # (the next plot step deletes the legends of categories it finds here: these belong to the panel now)
         empty!(manager.category_legends)
         return axes
@@ -3168,22 +3170,82 @@ function _render_panel!(fig::Figure, target::GridLayout; axis_size = get(manager
     end
 end
 
+# The subplots among the axes drawn into `layout`: without the zoom insets (`_draw_insets!`), which show copies of
+# their subplot's curves and are no plot of their own
+function _subplot_axes(axes, layout)
+    insets = get(manager.inset_axes, objectid(layout), Any[])
+    return Any[ax for ax in axes if !any(ia -> ia === ax, insets)]
+end
+
 # The plot types that show data (a panel's axis must have one with a finite value; text, reference lines and markers
 # of the look don't count)
 const _DATA_PLOT_TYPES = (:lines, :scatter, :scatterlines, :heatmap, :surface, :image, :contour, :contourf, :contour3d,
                           :mesh, :meshscatter, :band, :stairs, :barplot, :volume)
 
-# Whether a drawn axis shows at least one value that can be drawn (a finite point or cell of a data plot). With
-# `data` (the panel's data plots, `_panel_data_plots`), only those count: a reference slope or line of the look is a
-# `lines` plot as well, but no data.
-function _axis_shows_values(ax, data = nothing)
+# Whether a drawn axis shows at least one value that can be drawn (a finite point or cell of a data plot, inside the
+# axis limits where that can be read: `_axis_data_view`). With `data` (the panel's data plots, `_panel_data_plots`), only
+# those count: a reference slope or line of the look is a `lines` plot as well, but no data.
+_axis_shows_values(ax, data = nothing) = _axis_data_view(ax, data) === :shown
+
+# How a drawn axis shows its data plots (see `_axis_shows_values`): `:shown` when a value that can be drawn lies in
+# its view, `:outside_particles` / `:outside` when there are such values but all lie outside the axis limits (only
+# particle clouds among those plots / other plots too), `:empty` when there is no value that can be drawn. The view is
+# tested for every data plot of a 2D axis and for scatters; whatever can't be read counts as shown, so the test can
+# miss an empty axis but never refuse one that shows something.
+function _axis_data_view(ax, data = nothing)
     plots = Any[]
     stack = Any[p for p in ax.scene.plots if isnothing(data) || p in data]
     while !isempty(stack)
         p = pop!(stack)
         Makie.plotkey(p) in _DATA_PLOT_TYPES ? push!(plots, p) : append!(stack, p.plots)
     end
-    return any(_plot_shows_values, plots)
+    flat = ax isa Makie.Axis
+    outside = Any[]
+    for p in plots
+        v = _plot_view(p, flat)
+        v === :shown && return :shown
+        v === :outside && push!(outside, p)
+    end
+    isempty(outside) && return :empty
+    particles = all(p -> p isa Scatter && !_is_external_series(p), outside)
+    return particles ? :outside_particles : :outside
+end
+
+function _is_external_series(p)
+    try
+        return to_value(p.label) == "External Series"
+    catch e
+        e isa InterruptException && rethrow()
+        return false
+    end
+end
+
+# The reason given when the axes `idx` of a panel show nothing (their `_axis_data_view`s in `views`): values outside the
+# axis limits name the limits; no value at all quotes the studio's status line
+function _empty_axes_reason(axes, views, idx)
+    parts = map(idx) do i
+        v = views[i]
+        what = v === :empty ? "only axes: no value that can be drawn" :
+               (v === :outside_particles ? "all particles lie" : "all values lie") * " outside the axis limits" *
+               _limits_text(axes[i])
+        length(idx) > 1 ? "plot $i: $what" : what
+    end
+    s = join(parts, "; ")
+    any(i -> views[i] === :empty, idx) && (s *= "; the studio says: " * _short(_status_text(), 200))
+    return s
+end
+
+# The limits of an axis as text, " (x: a…b, y: c…d)", or "" when they can't be read
+function _limits_text(ax)
+    try
+        r = to_value(ax.finallimits)
+        o, w = r.origin, r.widths
+        num(x) = string(round(Float64(x); sigdigits = 4))
+        return " (" * join(("$n: $(num(o[k]))…$(num(o[k] + w[k]))" for (k, n) in zip(eachindex(o), ("x", "y", "z"))), ", ") * ")"
+    catch e
+        e isa InterruptException && rethrow()
+        return ""
+    end
 end
 
 # The plots of the studio's data just drawn into `axes`: the primitives of the plot caches (`Render.jl`) and the
@@ -3204,18 +3266,143 @@ function _panel_data_plots(axes)
     end
     return out
 end
-function _plot_shows_values(p)
-    p isa Scatter && return _scatter_shows_values(p)
-    v = try
-        last(p.converted[])   # (the values: the points of a line, the matrix of a heatmap or surface)
+_plot_shows_values(p, flat::Bool = true) = _plot_view(p, flat) === :shown
+
+# How a data plot shows its values: `:shown`, `:outside` (finite values, none in the view) or `:empty` (no finite
+# value). `flat`: the plot is in a 2D axis (only there the view of other plots than scatters is tested).
+function _plot_view(p, flat::Bool = true)
+    p isa Scatter && return _scatter_view(p)
+    conv = try
+        p.converted[]   # (the arguments: the points of a line, x, y and the matrix of a heatmap or surface)
     catch e
         e isa InterruptException && rethrow()
-        return true   # (a plot whose values can't be read here: not counted as empty)
+        return :shown   # (a plot whose values can't be read here: not counted as empty)
     end
-    v isa AbstractArray || return true
-    isempty(v) && return false
-    eltype(v) <: Real && return any(isfinite, v)
-    return any(x -> x isa Union{Real, Makie.VecTypes} ? all(isfinite, x) : true, v)
+    v = last(conv)   # (the values: the points of a line, the matrix of a heatmap or surface)
+    v isa AbstractArray || return :shown
+    isempty(v) && return :empty
+    finite = eltype(v) <: Real ? any(isfinite, v) : any(x -> x isa Union{Real, Makie.VecTypes} ? all(isfinite, x) : true, v)
+    finite || return :empty
+    flat || return :shown
+    return _values_in_view(p, conv) === false ? :outside : :shown
+end
+
+# Whether a data plot of a 2D axis draws something inside the axis limits (its scene, in pixels: the values projected
+# with the axis' scale and limits, so log and symlog scales are handled), or `nothing` when that can't be read here.
+# Lines and scatter lines: the segment between two neighbouring finite points meets the view (a segment crossing the
+# view with both ends outside counts), stairs: the box of two such points overlaps it, or a finite point without
+# finite neighbours lies in it; bands: the box of two
+# neighbouring pairs of lower and upper points; heatmaps, images, surfaces and contours: the extent of their finite
+# cells. The view is widened by the line width and marker size and a few pixels; a position the projection can't
+# give (beyond a log scale) counts as seen.
+function _values_in_view(p, conv)
+    try
+        to_value(p.space) === :data || return nothing
+        w, h = Float64.(Makie.widths(Makie.viewport(Makie.parent_scene(p))[]))
+        (w > 0 && h > 0) || return nothing
+        size1(k) = (x = try
+            to_value(getproperty(p, k))
+        catch e
+            e isa InterruptException && rethrow()
+            nothing
+        end; x isa Real && isfinite(x) ? Float64(x) : x isa Makie.VecTypes ? Float64(maximum(x)) : 0.0)
+        pad = 3.0 + max(size1(:linewidth), size1(:markersize))
+        inbox(a, b) = max(a[1], b[1]) >= -pad && min(a[1], b[1]) <= w + pad &&
+                      max(a[2], b[2]) >= -pad && min(a[2], b[2]) <= h + pad
+        # (a straight segment, as lines draw it on the screen also on log scales, meets the widened view: Liang-Barsky)
+        function crosses(a, b)
+            t0, t1 = 0.0, 1.0
+            d = (b[1] - a[1], b[2] - a[2])
+            for (q, r) in ((-d[1], a[1] + pad), (d[1], w + pad - a[1]), (-d[2], a[2] + pad), (d[2], h + pad - a[2]))
+                if q == 0
+                    r < 0 && return false
+                else
+                    t = r / q
+                    q < 0 ? (t0 = max(t0, t)) : (t1 = min(t1, t))
+                    t0 > t1 && return false
+                end
+            end
+            return true
+        end
+        fin(q) = all(isfinite, q)
+        key = Makie.plotkey(p)
+        is2(x) = x isa AbstractVector && eltype(x) <: Makie.VecTypes && all(q -> length(q) == 2, x)
+        if key in (:lines, :scatterlines, :stairs) && length(conv) == 1 && is2(conv[1])
+            P = conv[1]
+            S = _project_points(p, P)
+            n = length(P)
+            for i in 1:n
+                fin(P[i]) || continue
+                if i < n && fin(P[i + 1])
+                    (fin(S[i]) && fin(S[i + 1])) || return true
+                    (key === :stairs ? inbox(S[i], S[i + 1]) : crosses(S[i], S[i + 1])) && return true
+                elseif !(i > 1 && fin(P[i - 1]))   # (a point without finite neighbours)
+                    fin(S[i]) || return true
+                    inbox(S[i], S[i]) && return true
+                end
+            end
+            return false
+        elseif key === :band && length(conv) == 2 && is2(conv[1]) && is2(conv[2]) && length(conv[1]) == length(conv[2])
+            L, U = conv
+            SL, SU = _project_points(p, L), _project_points(p, U)
+            n = length(L)
+            for i in 1:n
+                ok(j) = fin(L[j]) && fin(U[j])
+                ok(i) || continue
+                js = i < n && ok(i + 1) ? (i, i + 1) : (i,)
+                all(j -> fin(SL[j]) && fin(SU[j]), js) || return true
+                xs = [q[1] for j in js for q in (SL[j], SU[j])]
+                ys = [q[2] for j in js for q in (SL[j], SU[j])]
+                inbox((minimum(xs), minimum(ys)), (maximum(xs), maximum(ys))) && return true
+            end
+            return false
+        elseif key in (:heatmap, :image, :surface, :contour, :contourf) && length(conv) == 3 && conv[3] isa AbstractMatrix
+            x, y, z = conv
+            cell(c) = !(c isa Real) || isfinite(c)
+            I = findall(i -> any(cell, view(z, i, :)), axes(z, 1))
+            J = findall(j -> any(cell, view(z, :, j)), axes(z, 2))
+            (isempty(I) || isempty(J)) && return false
+            # (the extent of the finite cells, a little more: the coordinates of the cells next to them, whether
+            # `x` and `y` give the centres or the edges of the cells)
+            function extent(c, idx, n)
+                if c isa AbstractVector{<:Real} && length(c) in (n, n + 1)
+                    lo, hi = c[max(first(idx) - 1, 1)], c[min(last(idx) + 1, length(c))]
+                    return min(lo, hi), max(lo, hi)
+                end
+                vals = [Float64(q) for q in c if q isa Real && isfinite(q)]   # (a matrix of a surface, the end points of an image)
+                isempty(vals) && return nothing
+                return extrema(vals)
+            end
+            ex, ey = extent(x, I, size(z, 1)), extent(y, J, size(z, 2))
+            (isnothing(ex) || isnothing(ey)) && return nothing
+            S = _project_points(p, [Makie.Point2d(a, b) for a in ex for b in ey])
+            all(fin, S) || return true
+            xs, ys = first.(S), last.(S)
+            return inbox((minimum(xs), minimum(ys)), (maximum(xs), maximum(ys)))
+        end
+        return nothing
+    catch e
+        e isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
+# `Makie.plot_to_screen` of the points `P` of the plot `p`; a point the projection can't take (e.g. a value <= 0 on a
+# log scale) gets the position (NaN, NaN)
+function _project_points(p, P)
+    try
+        return Makie.plot_to_screen(p, collect(P))
+    catch e
+        e isa InterruptException && rethrow()
+    end
+    return map(P) do q
+        try
+            Makie.Point2d(Makie.plot_to_screen(p, [q])[1])
+        catch e
+            e isa InterruptException && rethrow()
+            Makie.Point2d(NaN, NaN)
+        end
+    end
 end
 
 # Whether a scatter draws a marker that can be seen: a point at a finite position, with a marker of positive size,
@@ -3223,15 +3410,19 @@ end
 # transparent, or the colour of missing values when that isn't transparent; a colour of its own that isn't
 # transparent, as the categories give a value without one), and the plot not fully transparent. A cloud with no
 # particle, whose values are all missing, whose markers have size 0 or whose colours are all transparent shows nothing.
-function _scatter_shows_values(p)
+_scatter_shows_values(p) = _scatter_view(p) === :shown
+
+# The same as `_plot_view`: `:shown`, `:outside` (markers that would show, none reaching into the axis limits) or
+# `:empty`
+function _scatter_view(p)
     pts, col, nanc, ms, cmap, cr = try
         last(p.converted[]), to_value(p.color), Makie.to_color(to_value(p.nan_color)), to_value(p.markersize),
         to_value(p.colormap), to_value(p.colorrange)
     catch e
         e isa InterruptException && rethrow()
-        return true   # (a scatter whose values can't be read here: not counted as empty)
+        return :shown   # (a scatter whose values can't be read here: not counted as empty)
     end
-    pts isa AbstractArray || return true
+    pts isa AbstractArray || return :shown
     opt(k) = try
         to_value(getproperty(p, k))
     catch e
@@ -3239,13 +3430,13 @@ function _scatter_shows_values(p)
         nothing
     end
     alpha = opt(:alpha)
-    alpha isa Real && !(alpha > 0) && return false
+    alpha isa Real && !(alpha > 0) && return :empty
     placed(x) = x isa Union{Real, Makie.VecTypes} ? all(isfinite, x) : true
     sized(m) = m isa Real ? isfinite(m) && m > 0 : m isa Makie.VecTypes ? all(x -> isfinite(x) && x > 0, m) : true
     persize = ms isa AbstractVector && length(ms) == length(pts)
-    persize || sized(ms) || return false
+    persize || sized(ms) || return :empty
     inview = _scatter_in_view(p, pts, ms, persize)   # (`nothing`: the view can't be read, every point counts)
-    shown(i) = placed(pts[i]) && (!persize || sized(ms[i])) && (isnothing(inview) || inview[i])
+    shown(i, v = true) = placed(pts[i]) && (!persize || sized(ms[i])) && (!v || isnothing(inview) || inview[i])
     visible(c) = try
         Makie.alpha(Makie.to_color(c)) > 0
     catch
@@ -3272,9 +3463,10 @@ function _scatter_shows_values(p)
     end
     seen(c::Real) = isfinite(c) ? mapped(c) : Makie.alpha(nanc) > 0
     seen(c) = visible(c)
-    col isa AbstractArray || return seen(col) && any(shown, eachindex(pts))   # (one colour for all)
-    length(col) == length(pts) || return any(shown, eachindex(pts))
-    return any(i -> shown(i) && seen(col[i]), eachindex(pts))
+    drawn(i, v) = shown(i, v) && (!(col isa AbstractArray) ? seen(col) :   # (one colour for all)
+                                   length(col) == length(pts) ? seen(col[i]) : true)
+    any(i -> drawn(i, true), eachindex(pts)) && return :shown
+    return any(i -> drawn(i, false), eachindex(pts)) ? :outside : :empty
 end
 
 # Which markers of a scatter reach into the visible area of its axis (its scene, in pixels: the position projected
@@ -3710,6 +3902,15 @@ function _setup_export_interactions!(master_fig::Figure, plot_layout::GridLayout
             # (a figure whose plots could not be drawn is not written: the status line of the plot step says why)
             manager.render_failures == failures ||
                 error("the plots could not be drawn for the export (" * _short(_status_text(), 120) * ")")
+            # (a plot that shows nothing, e.g. all its values outside the axis limits, is exported, with a warning:
+            # `render_figure` refuses such a panel)
+            let checked = _subplot_axes(export_axes, export_layout), data_plots = _panel_data_plots(checked)
+                views = [_axis_data_view(ax, data_plots) for ax in checked]
+                empty_axes = findall(!=(:shown), views)
+                isempty(empty_axes) ||
+                    @warn "Export: nothing is plotted in plot $(join(empty_axes, ", ")) of $(length(checked)) (" *
+                          _empty_axes_reason(checked, views, empty_axes) * "); the files are written all the same"
+            end
             dpi_val = get(manager.ui[:export], :dpi, 300)
 
             manager.is_exporting = true

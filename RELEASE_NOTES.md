@@ -6,6 +6,12 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+- Stricter: `render_figure` refuses a panel in which a plot's lines, bands, heatmaps or particles all lie outside the
+  axis limits, and says so with the limits; `studio_export` writes such a plot with a warning. Check limits kept from
+  an earlier plot.
+- `reset_plotter!()` only closes the window (options, limits, labels and External Series stay, as before; its info
+  line said otherwise). Use `reset_manager!()` between two panels of a script.
+
 ## 0.9.8 - 2026-12-28
 
 - New: `studio_option!(:axis_general, :aspect, :equal)` (or *UI → Axis General → aspect*) draws 2D plots with equal

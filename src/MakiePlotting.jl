@@ -516,8 +516,13 @@ end
 """
     reset_plotter!()
 
-Safely resets the Makie rendering engine. 
-It systematically closes the active display screen, clears the `Figure` cache, and explicitly detaches all reactive `ObserverFunction` listeners to prevent memory leaks and ghost updates during hot reloads.
+Closes the studio window: closes the active display screen, empties its `Figure`, stops a running animation and
+detaches the window's reactive listeners (no ghost updates or leaks during hot reloads).
+
+It is not a full reset: the bound configuration, the look options (axis limits, styles, ...), labels and External
+Series are kept on purpose, so the next [`launch_plotter`](@ref) shows them again. For a clean studio, e.g. between
+two panels of a script, use [`reset_manager!`](@ref)`()`: it closes the window too and clears all of that (the save
+and figure paths, the mode, the allowed dimensions and the number of parameter sliders stay).
 """
 function reset_plotter!()
     fig = manager.master_fig
@@ -571,7 +576,7 @@ function reset_plotter!()
     manager.tab_area = nothing
     manager.plot_window_initialized[] = false
 
-    @info "Plotter state completely cleared!"
+    @info "Studio window closed (options, labels and External Series are kept: reset_manager!() clears them)"
 end
 
 function launch_plotter(builder::Function; kwargs...)
