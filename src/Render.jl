@@ -533,13 +533,17 @@ end
 function _particle_scatter!(ax, pts, vals, cr_obs, raster, T::Symbol, plot_idx::Int)
     ui_app = manager.ui[:plot_style]
     ms, space = _particle_marker(ui_app, plot_idx)
+    ms, base = _rect_overlap_size(ax, ms, space, ui_app)
     field = _subplot_field(manager.widgets[:u_axis].selection, plot_idx)[]
-    if _decide_categories!(T, plot_idx, to_value(vals), field)
-        return scatter!(ax, pts; color = lift(u -> _category_colors(u, plot_idx), vals), markersize = ms,
-                        markerspace = space, marker = ui_app[:markers][1], rasterize = raster)
+    sc = if _decide_categories!(T, plot_idx, to_value(vals), field)
+        scatter!(ax, pts; color = lift(u -> _category_colors(u, plot_idx), vals), markersize = ms,
+                 markerspace = space, marker = ui_app[:markers][1], rasterize = raster)
+    else
+        scatter!(ax, pts; color = vals, colormap = ui_app[:color_map], colorrange = cr_obs, markersize = ms,
+                 markerspace = space, marker = ui_app[:markers][1], rasterize = raster)
     end
-    return scatter!(ax, pts; color = vals, colormap = ui_app[:color_map], colorrange = cr_obs, markersize = ms,
-                    markerspace = space, marker = ui_app[:markers][1], rasterize = raster)
+    isnothing(base) || (_RECT_SIZES[sc] = base)
+    return sc
 end
 
 function initialize_base_plot!(plot_layout::GridLayout, ax, active_methods, data_tuples, x_key, y_key, z_key, u_key, title_str, ::Val{:scatter_1d}, plot_idx::Int)
@@ -778,10 +782,11 @@ end
 # PARTICLE PICTURES: MARKERS IN SPACINGS, CATEGORICAL COLOURS, CLIP
 # =============================================================================
 # Options of `plot_style` for the 2D and 3D scatter styles (`PARTICLE_PICTURE_STYLES`):
-# - `marker_unit = :spacing` draws `marker_size` in units of the particle spacing of the drawn run (its
-#   `domain.spacing`: the equivalent particle spacing `(V/N)^(1/DS)` of particle data, the node distance of a grid) in
-#   data space, so the picture is the same at every export size (size 1: the marker's drawn extent is one spacing);
-#   `:px` (default) in pixels.
+# - `marker_unit = :spacing` draws `marker_size` in units of the particle spacing of the drawn particles (the median
+#   nearest-neighbour distance of the particles drawn, `_nn_spacing`; the node distance of a grid; `domain.spacing` when
+#   neither can be measured) in data space, so the picture is the same at every export size (size 1: the marker's drawn
+#   extent is one spacing; squares overlap their neighbours by `RECT_OVERLAP` so they tile without seams, and the axis
+#   limits of a 2D axis include the half marker at the border); `:px` (default) in pixels.
 # - `categorical = true` gives each distinct value of the shown field one colour of the colormap and a legend entry
 #   (named by `set_value_label!(field, value => name)`) in place of the colorbar; at most `MAX_CATEGORIES` values.
 # - `clip_axis`/`clip_value`/`clip_side`/`clip_thickness` (`studio_clip!`): the 3D particles drawn are those on one
@@ -811,12 +816,74 @@ function _drawn_spacing(data, methods, vals)
     return exp(sum(log, sp) / length(sp))
 end
 
-# Records the spacing of the run drawn in subplot `i` (the base method's, as drawn by the particle styles)
-function _record_spacing!(i, data, methods, vals)
+# Records the spacing of the particles drawn in subplot `i` (the base method's, as drawn by the particle styles): the
+# median nearest-neighbour distance of the particles of `data_tuples` (the drawn step, before the clip) for particle
+# data, else (a grid, or fewer than two distinct particles) the spacing of the run (`_drawn_spacing`). PDEStudioCore's
+# `domain.spacing` of particles is `(V/N)^(1/DS)` with `V` the box of the positions: an n × n lattice spans (n-1)·h, so
+# it is a fence-post short (2.5 % for n = 40), and a cloud that doesn't fill its box gets a spacing that is far off.
+function _record_spacing!(i, data, methods, vals, data_tuples = nothing)
     isempty(methods) && return nothing
-    base = methods[get_base_method_index(manager.ui[:plot_style], methods)]
-    manager.marker_spacing[i] = _drawn_spacing(data, Symbol[base], vals)
+    b = get_base_method_index(manager.ui[:plot_style], methods)
+    h = NaN
+    # (measured only for markers in spacings: a cell list over every particle at each slider step)
+    if _marker_in_spacings(manager.ui[:plot_style]) && manager.mode[] === :lagrangian && !isnothing(data_tuples) &&
+       !isempty(data_tuples) && b <= length(data_tuples[1])
+        pts = data_tuples[1][b]
+        pts isa AbstractVector && !isempty(pts) && first(pts) isa Union{Point, Tuple, StaticVector} && (h = _nn_spacing(pts))
+    end
+    isfinite(h) || (h = _drawn_spacing(data, Symbol[methods[b]], vals))
+    manager.marker_spacing[i] = h
     return nothing
+end
+
+const _NO_PARTICLES = Int[]
+# The most particles whose nearest neighbour `_nn_spacing` looks up (evenly spread over the cloud; all of them in smaller ones)
+const _NN_SAMPLES = 4096
+
+# The median distance of a particle of `pts` to its nearest neighbour (particles at the same place don't count), from a
+# cell list: exact for a lattice, independent of the box the particles fill. `NaN` with fewer than two distinct particles.
+function _nn_spacing(pts)
+    D = length(first(pts))
+    P = NTuple{D, Float64}[ntuple(d -> Float64(p[d]), D) for p in pts if all(isfinite, p)]
+    return length(P) < 2 ? NaN : _nn_spacing(P)
+end
+function _nn_spacing(P::Vector{NTuple{D, Float64}}) where D
+    n = length(P)
+    lo = ntuple(d -> minimum(p[d] for p in P), D)
+    ext = ntuple(d -> maximum(p[d] for p in P) - lo[d], D)
+    on = [d for d in 1:D if ext[d] > 0]
+    isempty(on) && return NaN
+    tol = 1e-9 * maximum(ext)                                  # (closer than this: the same place)
+    c = max((prod(ext[d] for d in on) / n)^(1 / length(on)), tol)   # (the cell: about one spacing of an even cloud)
+    cell(p) = ntuple(d -> ext[d] > 0 ? floor(Int, (p[d] - lo[d]) / c) : 0, D)
+    grid = Dict{NTuple{D, Int}, Vector{Int}}()
+    for (k, p) in enumerate(P)
+        push!(get!(() -> Int[], grid, cell(p)), k)
+    end
+    ncell = ntuple(d -> ext[d] > 0 ? floor(Int, ext[d] / c) + 1 : 1, D)
+    rmax = maximum(ncell)
+    dists = Float64[]
+    for k in 1:max(1, n ÷ _NN_SAMPLES):n
+        p, ck, best = P[k], cell(P[k]), Inf
+        for r in 1:rmax
+            # (the cells of Chebyshev distance r from the particle's cell; a particle beyond them is at least r·c away)
+            for off in Iterators.product(ntuple(d -> ext[d] > 0 ? (-r:r) : (0:0), D)...)
+                maximum(abs, off) == r || r == 1 || continue
+                for j in get(grid, ck .+ off, _NO_PARTICLES)
+                    j == k && continue
+                    q = P[j]
+                    dd = sqrt(sum(ntuple(d -> (p[d] - q[d])^2, D)))
+                    dd > tol && dd < best && (best = dd)
+                end
+            end
+            best <= r * c && break
+        end
+        isfinite(best) && push!(dists, best)
+    end
+    isempty(dists) && return NaN
+    sort!(dists)
+    m = length(dists)
+    return isodd(m) ? dists[(m + 1) ÷ 2] : (dists[m ÷ 2] + dists[m ÷ 2 + 1]) / 2
 end
 
 # The extent of `marker` drawn at `markersize = 1`: the larger side of its own bounding box (Makie draws `:circle` with a
@@ -830,13 +897,78 @@ function _marker_extent(marker)
     return (isfinite(w) && w > 0) ? Float64(w) : 1.0
 end
 
+"""
+    RECT_OVERLAP
+
+How much larger than `marker_size` spacings the `:rect` markers of the particle styles are drawn when
+`marker_unit = :spacing`: by this fraction of the side, plus `RECT_OVERLAP_PX` figure units (1/96 inch, a pixel at
+96 dpi) on the axes of 2D plots. Squares that only touch show thin seams, because the renderer smooths both edges of a
+shared pixel (in PNG and in PDF viewers); with the overlap, squares of size 1 tile a lattice without seams, and the
+colour boundaries move by a few hundredths of a spacing. Colours with transparency show the overlap as darker lines.
+"""
+const RECT_OVERLAP = 0.03
+"""
+    RECT_OVERLAP_PX
+
+The part of the overlap of `:rect` markers in particle spacings (`RECT_OVERLAP`) that is fixed on the page: half a
+figure unit (1/192 inch; at the default 300 dpi of the exports 1.6 pixels, enough to close the seams between squares
+of a few pixels).
+"""
+const RECT_OVERLAP_PX = 0.5
+
+# The drawn extent of the particle markers of subplot `i` in data units (`NaN` in pixels or without a spacing): the
+# marker size in spacings times the spacing, plus the overlap of squares
+function _drawn_marker_extent(ui_app, i::Int)
+    _marker_in_spacings(ui_app) || return NaN
+    h = get(manager.marker_spacing, i, NaN)
+    isfinite(h) || return NaN
+    return Float64(ui_app[:marker_size]) * h * (ui_app[:markers][1] === :rect ? 1 + RECT_OVERLAP : 1.0)
+end
+
 # Marker size and `markerspace` of the particle styles in subplot `i`; in spacings a size of 1 is a marker whose drawn
-# extent is one spacing (a circle of one spacing in diameter, squares that tile the lattice)
+# extent is one spacing (a circle of one spacing in diameter, squares that tile the lattice: `RECT_OVERLAP`)
 function _particle_marker(ui_app, i::Int)
     ms = Float32(ui_app[:marker_size])
     _marker_in_spacings(ui_app) || return ms, :pixel
-    h = get(manager.marker_spacing, i, NaN)
-    return Float32(ms * (isfinite(h) ? h : 1.0) / _marker_extent(ui_app[:markers][1])), :data
+    e = _drawn_marker_extent(ui_app, i)
+    isfinite(e) || (e = ms * (ui_app[:markers][1] === :rect ? 1 + RECT_OVERLAP : 1.0))
+    return Float32(e / _marker_extent(ui_app[:markers][1])), :data
+end
+
+# The marker size `ms` of a particle style drawn on `ax`: `:rect` in data space on a 2D axis also overlaps its neighbours
+# by `RECT_OVERLAP_PX` figure units, an observable of the axis's limits and size (the same marker on the window and on an
+# export of another size), and the observable of the size in data units (`nothing` for other markers), which
+# `_particle_scatter!` keeps in `_RECT_SIZES` for `_set_particle_markersize!`.
+const _RECT_SIZES = WeakKeyDict{Any, Observable{Float32}}()
+function _rect_overlap_size(ax, ms, space, ui_app)
+    (space === :data && ax isa Axis && ui_app[:markers][1] === :rect) || return ms, nothing
+    base = Observable{Float32}(ms)
+    ext = Float32(_marker_extent(:rect))
+    size = lift(base, ax.scene.viewport, ax.finallimits) do m, vp, lims
+        w, v = Makie.widths(lims), Makie.widths(vp)
+        o(k) = (v[k] > 0 && isfinite(w[k])) ? Float32(RECT_OVERLAP_PX * abs(w[k]) / v[k]) / ext : 0.0f0
+        Vec2f(m + o(1), m + o(2))
+    end
+    return size, base
+end
+
+# Sets the marker size of the particle scatter `prim` of subplot `i` (the look step)
+function _set_particle_markersize!(prim, ui_app, i::Int)
+    ms = first(_particle_marker(ui_app, i))
+    base = get(_RECT_SIZES, prim, nothing)
+    isnothing(base) ? (prim.markersize[] = ms) : (base[] = ms)
+    return nothing
+end
+
+# The axis data of a 2D particle picture widened by half the drawn marker at both ends (markers in spacings: the
+# squares at the border are drawn whole); `slices` unchanged otherwise
+function _with_marker_margin(slices, T::Symbol, i::Int, ui_axis)
+    T === :scatter_2d || return slices
+    r = _drawn_marker_extent(manager.ui[:plot_style], i) / 2
+    (isfinite(r) && r > 0 && _axis_kind(ui_axis) === :linear) || return slices
+    lo, hi = _safe_extrema(slices)
+    (isfinite(lo) && isfinite(hi)) || return slices
+    return vcat(Any[s for s in slices], Any[[lo - r, hi + r]])
 end
 
 # --- categorical colours ---

@@ -1465,7 +1465,7 @@ function studio_option!(scope::Symbol, key::Symbol, value)
         throw(ArgumentError("plot_style.categorical = true refused: $reason (see `MAX_CATEGORIES`)"))
     end
     # (a drawing that failed reports itself in the status line: keep that)
-    manager.render_failures == failures && _status!(_change_message(:ui, scope, key, target), :ok)
+    manager.render_failures == failures && _change_status!(:ui, scope, key, target)
     return _status_text()
 end
 
