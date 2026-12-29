@@ -395,7 +395,9 @@ function create_master_ui_dict()
     master[:z_axis_3d] = axis_dict(0.05, AXIS3_Z_LABEL_OFFSET)
     
     master[:plot_style] = Dict{Symbol, Any}(
-        :colors          => [(:black,.8), :blue, :green, :orange, :purple, :yellow],
+        # (each legible on white, contrast ≥ 3:1; any two apart also with simulated colour blindness, CIEDE2000 ≥ 15.
+        # State files store `colors`, so this list draws new sessions only; until 0.9.8 it ended in :orange, :purple, :yellow)
+        :colors          => [(:black,.8), :blue, :teal, :darkgoldenrod, :deeppink, :saddlebrown],
         :color_map       => :viridis,
         :color_range     => Any[],
         :line_width      => 3.0,

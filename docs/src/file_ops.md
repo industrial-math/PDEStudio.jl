@@ -334,7 +334,7 @@ x_label = "default"
 
 [ui.plot_style]
 color_map = "viridis"
-colors = [["black", 0.8], "blue", "green", "orange", "purple", "yellow"]
+colors = [["black", 0.8], "blue", "teal", "darkgoldenrod", "deeppink", "saddlebrown"]
 line_styles = ["solid", "dash", "dot", ["dash", "dense"], ["dot", "dense"]]
 line_width = 3.0
 markers = ["circle", "rect", "utriangle", "dtriangle", "cross"]
