@@ -16,8 +16,16 @@ The standard, classical two-axis line plot. It maps a single independent variabl
 
 **Supported Style Dependencies:**
 *   **Colors (`:colors`):** Assigns distinct categorical colors to each active numerical method.
-*   **Line Styles (`:line_styles`):** Differentiates methods using stroke patterns (e.g., `:solid`, `:dash`, `:dot`).
-*   **Dashed Lines (`:dashed_lines`):** A boolean toggle to enable or disable the application of `line_styles`.
+    The default list is `[(:black, 0.8), :blue, :teal, :darkgoldenrod, :deeppink, :saddlebrown]`: every colour is legible
+    on white (contrast at least 3:1) and the colours stay apart for red-green colour blindness; after the sixth the
+    list starts again. A state file or look preset keeps the colours it stores (files of 0.9.8 and earlier: the old
+    default, which ended in `:yellow`); set `colors` to change them.
+*   **Line Styles (`:line_styles`):** Differentiates methods using stroke patterns (e.g., `:solid`, `:dash`, `:dot`),
+    the `k`-th method the `k`-th entry. The list is drawn only with `dashed_lines = true`.
+*   **Dashed Lines (`:dashed_lines`):** Draws the methods in `line_styles` (`true`) or all of them solid (`false`, the
+    default; also set by the `:publication` preset). So a `line_styles` list alone changes nothing:
+    `studio_option!(:plot_style, :dashed_lines, true)` turns it on, and `describe_studio` notes "line_styles
+    inactive: dashed_lines = false" while it is off.
 *   **Reference Lines (`:reference`):** Reference slopes `C xᵖ` for the exponents given (e.g., `[-1, -2]` for convergence rates over `N`), labelled `slope −2`. Each slope runs just below the curve whose slope on the log-log plot is closest to it, over that curve's range; the labels are placed clear of each other, of the other slopes and of the curves where the plot leaves room.
 
 For lines with markers at the data points (e.g., a convergence plot over a swept parameter), use **Scatter Lines**

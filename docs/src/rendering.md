@@ -198,7 +198,7 @@ two more options:
 | Option | Values | Draws |
 |:-------|:-------|:------|
 | `ticks` | a list of numbers; `[]` (default): automatic | ticks at exactly these values (those inside the limits) |
-| `tick_labels` | `Dict(value => "text")`; empty (default): none | the text at the tick of that value; math in dollar signs (`"\$\\infty\$"`) |
+| `tick_labels` | `Dict(value => "text")`; empty (default): none | the text at the tick of that value (`"∞"`); math in dollar signs (`"\$\\pi/2\$"`) |
 
 The typical use is a value that has no place on the axis, e.g. a Knudsen number ∞ in a sweep over `Kn`: run it at a
 finite stand-in value (1000) and relabel its tick. The data is drawn where it is; nothing is broken or stored:
@@ -206,8 +206,13 @@ finite stand-in value (1000) and relabel its tick. The data is drawn where it is
 ```julia
 studio_option!(:x_axis_1d, :log_scale, true)
 studio_option!(:x_axis_1d, :ticks, [0.01, 0.1, 1, 10, 1000])
-studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => raw"$\infty$"))
+studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => "∞"))
 ```
+
+* **Use the plain character "∞", not math.** A math label (`raw"$\infty$"`) sits a few pixels higher than the other
+  tick labels of the axis (Makie aligns a math text by its own glyph box, plain text by the font's line), and it is
+  drawn in the math font. The plain character `"∞"` (and `"−∞"`) lines up with the other ticks and uses their font.
+  Keep math for labels that need it (`raw"$\pi/2$"`, fractions, sub- and superscripts).
 
 * **The other ticks keep their labels**: the axis's format (Makie's, the powers of ten of a log axis, `≤` at a log
   floor, the symlog labels, a `tick_format` or `scale_offset`; on 3D axes too). `tick_labels` alone relabels the
@@ -223,7 +228,7 @@ studio_option!(:x_axis_1d, :tick_labels, Dict(1000 => raw"$\infty$"))
   on fractional ticks) is refused with a message, and one kept by an older look or state file draws the automatic
   labels. `describe_studio` lists both.
 * **In the UI tab** type a list (`[0.01, 1000]`) or a dictionary (`Dict(1000 => "∞")`; for math escape the dollar
-  signs as the row shows them, `Dict(1000 => "\$\\infty\$")`). `[]` and `Dict()` go back to automatic.
+  signs as the row shows them, `Dict(1.5708 => "\$\\pi/2\$")`). `[]` and `Dict()` go back to automatic.
 * **Stored in the look**, in state CSV and TOML files (`UI, x_axis_1d, ticks` and `tick_labels`; in TOML a list and
   `[value, text]` pairs, with a `[types]` entry when the keys aren't floats, e.g. `Dict(1000 => …)` gives
   `"Dict{Int64, String}"`) and in look presets. An export written before the options existed draws automatic ticks.
