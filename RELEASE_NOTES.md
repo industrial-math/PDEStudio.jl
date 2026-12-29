@@ -6,6 +6,8 @@ stores the simulations; each note says when a release needs a newer one. Before 
 
 ## Unreleased
 
+## 0.9.9 - 2026-12-29
+
 - Changed pictures: markers in particle spacings (`marker_unit = :spacing`) use the nearest-neighbour distance of the
   drawn particles; squares of size 1 now tile without seams, and the axis limits include the half square at the
   border. Pictures made with `:spacing` since 0.9.7 get markers a few per cent larger and slightly wider limits; one
