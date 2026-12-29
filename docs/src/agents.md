@@ -214,7 +214,8 @@ studio_option!(:labels, :title, "Heat equation")
 ```
 
 Particle pictures (see *Particle Pictures* on the [Scatter](render/scatter.md) page): markers in particle spacings
-(`studio_option!(:plot_style, :marker_unit, :spacing)` with a `marker_size` of about 1), one colour and a legend entry
+(`studio_option!(:plot_style, :marker_unit, :spacing)`, then a `marker_size` of about 1: the size is kept when
+switching, and a warning says when it is larger than 3 spacings), one colour and a legend entry
 per value of a field such as `tags` (`studio_option!(:plot_style, :categorical, true)`, names by
 `set_value_label!(:tags, 1 => "inlet")`, listed by [`studio_categories`](@ref)), and the clip of a 3D particle plot
 ([`studio_clip!`](@ref)`(:y, 0.0; side = :above)`, `thickness` for a slab, [`studio_clear_clip!`](@ref)); `studio_data`
